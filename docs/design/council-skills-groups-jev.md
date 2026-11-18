@@ -964,16 +964,21 @@ connectors may provide alternatives for some.
 class Router(Protocol):
     def route(self, facts: TicketFacts, templates: Sequence[Template]) -> RouteDecision | None: ...
 
+
 class SkillSource(Protocol):
     name: str
-    def list_skills(self) -> Sequence[SkillRecord]: ...          # name, description, body | None, sha256
+
+    def list_skills(self) -> Sequence[SkillRecord]: ...  # name, description, body | None, sha256
+
 
 class MemberDirectory(Protocol):
     def members(self, group: str) -> Sequence[Member] | None: ...
 
+
 class BudgetLedger(Protocol):
-    def reserve(self, ticket_id: str, usd: float) -> str | None: ...   # reservation id
+    def reserve(self, ticket_id: str, usd: float) -> str | None: ...  # reservation id
     def release(self, reservation_id: str) -> None: ...
+
 
 class Mirror(Protocol):
     def council(self, ticket: Ticket, result: CouncilOutcome, ballots: Sequence[Ballot]) -> None: ...
