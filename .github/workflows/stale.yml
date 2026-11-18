@@ -1,0 +1,47 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+name: stale
+
+# The daily schedule does the real work. Push/PR runs are dry runs (debug-only) so config changes are exercised.
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  stale:
+    name: Mark and close stale items
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@v11
+        with:
+          debug-only: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+          days-before-issue-stale: 30
+          days-before-issue-close: 7
+          days-before-pr-stale: 14
+          days-before-pr-close: 7
+          stale-issue-label: stale
+          stale-pr-label: stale
+          # forge-labelled issues are live tickets; draft PRs are owned by an active `forge run`.
+          exempt-issue-labels: forge,pinned,security,needs-owner
+          exempt-pr-labels: pinned,security,needs-owner
+          exempt-draft-pr: true
+          stale-issue-message: >-
+            No activity for 30 days. This issue will be closed in 7 days unless it is updated
+            or labelled `pinned`.
+          stale-pr-message: >-
+            No activity for 14 days. This pull request will be closed in 7 days unless it is
+            updated or labelled `pinned`.
+          close-issue-message: Closed after 37 days without activity. Reopen if it is still relevant.
+          close-pr-message: Closed after 21 days without activity. Reopen if it is still relevant.
+          operations-per-run: 100
