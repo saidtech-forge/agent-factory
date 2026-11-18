@@ -1,0 +1,273 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Adapter tests against fake agent CLIs: argv, prompt delivery, final text, usage, timeout kill."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from rt_doubles import Config, pid_alive
+from rt_support import FAKE_CLI, make_shim
+
+from agent_factory.runtimes import READ_ONLY, WRITE, RuntimeConfigError, get_runtime
+from agent_factory.runtimes.command import render
+
+PROMPT = 'Line one with "quotes" and $(no-subst)\nSecond line: VERDICT stays data\n'
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    record = tmp_path / "rec"
+    monkeypatch.setenv("FAKE_AGENT_DIR", str(record))
+    work = tmp_path / "work dir"
+    work.mkdir()
+
+    def setup(flavor: str, mode: str = "reply", reply: str = "VERDICT: PASS\n\nall good", **overrides):
+        monkeypatch.setenv("FAKE_AGENT_FLAVOR", flavor)
+        monkeypatch.setenv("FAKE_AGENT_MODE", mode)
+        monkeypatch.setenv("FAKE_AGENT_REPLY", reply)
+        shim = make_shim(tmp_path / "bin", flavor)
+        cfg = Config(project_root=work, runtimes={flavor: {"binary": str(shim), **overrides}})
+        return get_runtime(cfg, flavor)
+
+    def calls():
+        lines = (record / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines]
+
+    return setup, calls, work, tmp_path / "logs" / "attempt.log"
+
+
+def test_available_reports_version(env):
+    setup, _, _, _ = env
+    ok, version = setup("claude").available()
+    assert ok and version == "fake-claude 9.9.9"
+
+
+def test_missing_binary_is_unavailable_and_run_returns_127(tmp_path):
+    cfg = Config(project_root=tmp_path, runtimes={"claude": {"binary": "definitely-not-installed-forge-xyz"}})
+    runtime = get_runtime(cfg, "claude")
+    assert runtime.available()[0] is False
+    result = runtime.run("hi", tmp_path, READ_ONLY, None, None, 5, tmp_path / "l.log")
+    assert result.exit_code == 127
+
+
+def test_claude_read_only_argv_stdin_final_and_usage(env):
+    setup, calls, work, log = env
+    result = setup("claude").run(PROMPT, work, READ_ONLY, "sonnet", None, 60, log)
+    call = calls()[0]
+    argv = call["argv"]
+    assert argv[:4] == ["-p", "--output-format", "json", "--no-session-persistence"]
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert "Bash" in argv[argv.index("--disallowedTools") + 1]
+    assert "--strict-mcp-config" in argv
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert call["stdin"].replace("\r\n", "\n") == PROMPT
+    assert Path(call["cwd"]) == work
+    assert result.exit_code == 0 and not result.timed_out
+    assert result.final_text == "VERDICT: PASS\n\nall good"
+    assert result.usage == {"input_tokens": 11, "output_tokens": 22, "cache_read_tokens": 33,
+                            "cache_write_tokens": 44, "cost_usd": 0.0123, "model": "claude-test-model", "turns": 2}
+    assert "--- stdout ---" in log.read_text(encoding="utf-8")
+
+
+def test_claude_write_capability_allows_edits(env):
+    setup, calls, work, log = env
+    setup("claude").run(PROMPT, work, WRITE, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
+    assert "--tools" not in argv and "--model" not in argv
+
+
+def test_claude_unparseable_output_is_failure(env, monkeypatch):
+    setup, _, work, log = env
+    runtime = setup("claude")
+    monkeypatch.setenv("FAKE_AGENT_FLAVOR", "plain")  # same shim, but it now prints plain text instead of JSON
+    broken = runtime.run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    assert broken.exit_code != 0 and broken.final_text == ""
+
+
+def test_codex_argv_stdin_output_file_and_usage(env):
+    setup, calls, work, log = env
+    result = setup("codex", reply="VERDICT: CHANGES\n\n- a.py:1 bug").run(PROMPT, work, READ_ONLY, "gpt-x", "prof",
+                                                                          60, log)
+    argv = calls()[0]["argv"]
+    assert argv[0] == "exec" and argv[-1] == "-"
+    assert argv[argv.index("-s") + 1] == "read-only"
+    assert argv[argv.index("-c") + 1] == "approval_policy=never"
+    assert Path(argv[argv.index("-C") + 1]) == work
+    assert argv[argv.index("-m") + 1] == "gpt-x" and argv[argv.index("-p") + 1] == "prof"
+    assert "--json" in argv and "-o" in argv
+    assert calls()[0]["stdin"].replace("\r\n", "\n") == PROMPT
+    assert result.final_text == "VERDICT: CHANGES\n\n- a.py:1 bug"  # from -o, not the earlier 'draft' event
+    assert result.usage == {"input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 7, "reasoning_tokens": 3}
+
+
+def test_codex_write_uses_workspace_write(env):
+    setup, calls, work, log = env
+    setup("codex").run(PROMPT, work, WRITE, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    assert argv[argv.index("-s") + 1] == "workspace-write"
+
+
+def test_hermes_file_mode_for_batch_shims_and_multiline_prompts(env):
+    setup, calls, work, log = env
+    runtime = setup("hermes", reply="VERDICT: APPROVE\n\nfine", prompt_via="file")
+    result = runtime.run(PROMPT, work, READ_ONLY, "m1", "solution-architect", 60, log)
+    argv = calls()[0]["argv"]
+    assert argv[:2] == ["-p", "solution-architect"]
+    assert argv[2:5] == ["chat", "--oneshot", "-Q"]
+    query_file = Path(argv[argv.index("--query-file") + 1])
+    assert query_file.read_text(encoding="utf-8") == PROMPT
+    assert Path(argv[argv.index("--in") + 1]) == work
+    assert argv[argv.index("-m") + 1] == "m1"
+    assert result.final_text == "VERDICT: APPROVE\n\nfine"  # session_id line stripped
+    assert result.usage is None
+
+
+def test_hermes_auto_mode_avoids_argv_through_cmd_shims(env):
+    setup, calls, work, log = env
+    runtime = setup("hermes")
+    runtime.run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    if os.name == "nt":
+        assert "--query-file" in argv and "-z" not in argv
+    else:
+        assert argv[argv.index("-z") + 1] == PROMPT
+
+
+def test_hermes_argv_mode_reads_usage_file(env):
+    setup, calls, work, log = env
+    runtime = setup("hermes", reply="VERDICT: PASS\n\nok", prompt_via="argv")
+    result = runtime.run("single line prompt", work, READ_ONLY, None, "coder", 60, log)
+    argv = calls()[0]["argv"]
+    assert argv[:2] == ["-p", "coder"]
+    assert argv[argv.index("-z") + 1] == "single line prompt"
+    assert "--usage-file" in argv
+    assert result.final_text == "VERDICT: PASS\n\nok"
+    assert result.usage["input_tokens"] == 5 and result.usage["cost_usd"] == 0.5
+    assert result.usage["model"] == "hermes-model"
+
+
+def test_opencode_agents_stdin_last_message_and_summed_usage(env):
+    setup, calls, work, log = env
+    runtime = setup("opencode", reply="VERDICT: PASS\n\nshipped")
+    result = runtime.run(PROMPT, work, READ_ONLY, "prov/model", None, 60, log)
+    call = calls()[0]
+    argv = call["argv"]
+    assert argv[:3] == ["run", "--format", "json"]
+    assert argv[argv.index("--agent") + 1] == "plan"
+    assert Path(argv[argv.index("--dir") + 1]) == work
+    assert argv[argv.index("-m") + 1] == "prov/model"
+    assert call["stdin"].replace("\r\n", "\n") == PROMPT
+    assert result.final_text == "VERDICT: PASS\n\nshipped"
+    assert result.usage == {"input_tokens": 30, "output_tokens": 5, "reasoning_tokens": 1, "cache_read_tokens": 10,
+                            "cache_write_tokens": 1, "cost_usd": 0.75}
+    runtime.run(PROMPT, work, WRITE, None, None, 60, log)
+    assert calls()[1]["argv"][calls()[1]["argv"].index("--agent") + 1] == "build"
+
+
+def test_extra_args_env_and_capability_overrides(env, monkeypatch):
+    setup, calls, work, log = env
+    runtime = setup("codex", extra_args=["--ephemeral"], read_only_args=["-s", "read-only"])
+    runtime.run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    assert argv[-1] == "--ephemeral" and "approval_policy=never" not in argv
+
+
+def test_nonzero_exit_is_reported(env):
+    setup, _, work, log = env
+    result = setup("opencode", mode="fail").run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    assert result.exit_code == 3 and not result.timed_out
+
+
+def test_unknown_capability_rejected(env):
+    setup, _, work, log = env
+    with pytest.raises(ValueError):
+        setup("claude").run(PROMPT, work, "admin", None, None, 60, log)
+
+
+def test_timeout_kills_whole_process_tree(env, tmp_path):
+    setup, _, work, log = env
+    runtime = setup("claude", mode="sleep")
+    started = time.monotonic()
+    result = runtime.run(PROMPT, work, READ_ONLY, None, None, 3, log)
+    assert result.timed_out
+    assert time.monotonic() - started < 60
+    grandchild = int((tmp_path / "rec" / "grandchild.pid").read_text())
+    deadline = time.monotonic() + 15
+    while pid_alive(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not pid_alive(grandchild), "grandchild survived the timeout kill"
+    assert "timed_out: True" in log.read_text(encoding="utf-8")
+
+
+# -- command runtime ---------------------------------------------------------------------------------------------
+
+
+def command_cfg(tmp_path: Path, **spec) -> Config:
+    base = {"argv": [sys.executable, str(FAKE_CLI), "--cwd", "{cwd}", "--model", "{model}", "--pf", "{prompt_file}"]}
+    return Config(project_root=tmp_path, runtimes={"mine": {**base, **spec}})
+
+
+def test_command_runtime_file_prompt_and_placeholders(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_AGENT_DIR", str(tmp_path / "rec"))
+    monkeypatch.setenv("FAKE_AGENT_FLAVOR", "plain")
+    monkeypatch.setenv("FAKE_AGENT_REPLY", "VERDICT: PASS\n\ncmd")
+    runtime = get_runtime(command_cfg(tmp_path), "mine")
+    assert runtime.available()[0]
+    result = runtime.run(PROMPT, tmp_path, READ_ONLY, None, None, 60, tmp_path / "logs" / "a.log")
+    call = json.loads((tmp_path / "rec" / "calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert "--model" not in call["argv"]  # empty placeholder dropped together with its option
+    assert Path(call["argv"][call["argv"].index("--cwd") + 1]) == tmp_path
+    assert Path(call["argv"][call["argv"].index("--pf") + 1]).read_text(encoding="utf-8") == PROMPT
+    assert result.final_text == "VERDICT: PASS\n\ncmd"
+
+
+def test_command_runtime_stdin_and_json_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_AGENT_DIR", str(tmp_path / "rec"))
+    monkeypatch.setenv("FAKE_AGENT_FLAVOR", "claude")
+    monkeypatch.setenv("FAKE_AGENT_REPLY", "VERDICT: PASS\n\njson")
+    cfg = command_cfg(tmp_path, prompt="stdin", output="json:result", usage="json:usage",
+                      argv_write=[sys.executable, str(FAKE_CLI), "--write-mode"])
+    runtime = get_runtime(cfg, "mine")
+    result = runtime.run(PROMPT, tmp_path, WRITE, "m", None, 60, tmp_path / "logs" / "a.log")
+    call = json.loads((tmp_path / "rec" / "calls.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert call["argv"] == ["--write-mode"]
+    assert call["stdin"].replace("\r\n", "\n") == PROMPT
+    assert result.final_text == "VERDICT: PASS\n\njson"
+    assert result.usage["output_tokens"] == 22
+
+
+def test_command_runtime_output_file(tmp_path, monkeypatch):
+    script = tmp_path / "writer.py"
+    script.write_text("import sys, pathlib; pathlib.Path(sys.argv[1]).write_text('VERDICT: PASS\\n\\nfile')\n",
+                      encoding="utf-8")
+    cfg = Config(project_root=tmp_path, runtimes={"w": {"argv": [sys.executable, str(script), "{output_file}"],
+                                                        "output": "file"}})
+    result = get_runtime(cfg, "w").run("p", tmp_path, READ_ONLY, None, None, 60, tmp_path / "logs" / "w.log")
+    assert result.final_text == "VERDICT: PASS\n\nfile"
+
+
+def test_command_runtime_argument_prompt():
+    assert render(["tool", "--prompt", "{prompt}", "--model", "{model}"], {"prompt": "hi there", "model": ""}) == [
+        "tool", "--prompt", "hi there"]
+
+
+def test_bad_runtime_config_rejected(tmp_path):
+    with pytest.raises(RuntimeConfigError):
+        get_runtime(Config(project_root=tmp_path), "nonexistent")
+    with pytest.raises(RuntimeConfigError):
+        get_runtime(Config(project_root=tmp_path, runtimes={"x": {"argv": ["a"], "prompt": "carrier-pigeon"}}), "x")
+    with pytest.raises(RuntimeConfigError):
+        get_runtime(Config(project_root=tmp_path, runtimes={"x": {"argv": ["a"], "output": "xml"}}), "x")
+
+
+def test_builtin_alias_via_kind(tmp_path):
+    cfg = Config(project_root=tmp_path, runtimes={"fast-claude": {"kind": "claude", "binary": "nope-xyz"}})
+    runtime = get_runtime(cfg, "fast-claude")
+    assert runtime.name == "fast-claude" and runtime.binary == "claude"

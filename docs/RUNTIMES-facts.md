@@ -1,0 +1,103 @@
+<!-- Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved. -->
+# Agent CLI runtime facts (verified)
+
+Raw facts the runtime adapters in `src/agent_factory/runtimes/` rely on. Each one was checked on 2026-11-18 on
+Windows 11 (git-bash host) from the CLI's own `--help` and from real headless calls, first by hand and then through
+the adapter itself (`Reply with exactly OK`, read-only capability). The polished user documentation is
+`docs/RUNTIMES.md`; this file is the evidence behind it. Re-verify when a CLI's major version changes.
+
+## Summary
+
+| CLI | Version checked | Headless call through adapter | Read-only mechanism | Final message | Usage |
+|---|---|---|---|---|---|
+| Claude Code | 2.1.302 | OK (`OK`, exit 0) | `--permission-mode dontAsk --tools Read,Grep,Glob --disallowedTools Edit,Write,NotebookEdit,Bash,PowerShell --strict-mcp-config` + snapshot | `result` field of the `--output-format json` object | yes: `usage` tokens + `total_cost_usd`, model from `modelUsage` |
+| Codex CLI | codex-cli 0.163.0 | OK (`OK`, exit 0) | `-s read-only -c approval_policy=never` + snapshot | file written by `-o/--output-last-message` (fallback: last `agent_message` event) | yes: `turn.completed.usage` events from `--json` (tokens, no cost) |
+| Hermes | v0.23.0 | OK (`OK`, exit 0, profile `claude-sonnet`) | none native; snapshot only | stdout (`-Q`/`-z` print only the answer; `session_id:` lines stripped) | yes in `-z` mode via `--usage-file` (tokens, model, provider, cost when known); none in `--query-file` mode |
+| OpenCode | 1.19.6 | OK (`OK`, exit 0, model `opencode/deepseek-v4.1-flash-free`) | `--agent plan` (built-in agent with `edit: deny`) + snapshot | concatenated `text` parts of the last message in `--format json` events | yes: summed `step_finish` tokens + `cost` |
+
+Every read-only attempt is additionally guarded by the tool's own before/after snapshot (HEAD + porcelain status of
+the ticket worktree and the project checkout); a change fails the attempt as a `violation`.
+
+## Claude Code (`claude`)
+
+- Non-interactive: `-p/--print`. Prompt read from stdin when no prompt argument is given (verified:
+  `echo 'Reply with exactly OK' | claude -p --output-format json` returned `"result":"OK"`).
+- `--output-format json` prints one JSON object: `type=result`, `result`, `is_error`, `num_turns`, `total_cost_usd`,
+  `usage{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}`, `modelUsage{<model>: …}`,
+  `permission_denials`.
+- `--model <alias|name>`, `--no-session-persistence` (print mode only), `--permission-mode` choices
+  `acceptEdits, auto, bypassPermissions, manual, dontAsk, plan`, `--tools` (restrict the built-in tool set),
+  `--allowedTools/--disallowedTools`, `--strict-mcp-config`.
+- **An allow-list alone is not read-only on this host.** With `--permission-mode dontAsk --disallowedTools Edit Write
+  NotebookEdit --allowedTools "Read Grep Glob Bash(git diff:*) …"` the agent still created `pwned.txt` (user-level
+  settings grant broader tool permissions; `permission_denials` was empty). With `--tools Read,Grep,Glob` the agent
+  reported it had no write-capable tool and the file was not created; the only remaining route was an MCP browser
+  tool, which was denied, hence `--strict-mcp-config` (no MCP servers unless given with `--mcp-config`).
+- Write capability (implementer): `--permission-mode acceptEdits --allowedTools Read,Grep,Glob,Edit,Write,NotebookEdit,Bash`
+  (from `--help`; not exercised with a real write call to avoid cost).
+- Windows: `claude` resolves to the npm shim `claude.CMD`; the prompt goes through stdin, so multi-line prompts never
+  pass through cmd.exe argv parsing.
+
+## Codex CLI (`codex`)
+
+- Non-interactive: `codex exec [OPTIONS] [PROMPT]`; `-` (or no prompt) reads the prompt from stdin.
+- `-m/--model`, `-C/--cd <DIR>`, `-s/--sandbox read-only|workspace-write|danger-full-access`, `-p/--profile`,
+  `-c key=value` (value parsed as TOML, else used as a literal string), `--json` (JSONL events on stdout),
+  `-o/--output-last-message <FILE>`, `--skip-git-repo-check`, `--ephemeral`.
+- Events seen: `thread.started`, `item.completed` (`item.type` = `agent_message` with `text`, or `error`),
+  `turn.started`, `turn.completed` with `usage{input_tokens, cached_input_tokens, cache_write_input_tokens,
+  output_tokens, reasoning_output_tokens}`. No cost field.
+- **`-s read-only` alone was not enough here.** The user config sets `approval_policy = "on-request"` with an
+  automatic approvals reviewer; asked to create a file under `-s read-only`, Codex requested escalation, it was
+  approved, and `pwned.txt` was written. Adding `-c approval_policy=never` made the same request end with `DENIED`
+  and no file. The adapter always passes `approval_policy=never` for both capabilities.
+- Noise on stderr from the user's MCP/plugin configuration (auth errors for unrelated MCP servers) does not affect
+  the exit code or the result.
+
+## Hermes (`hermes`)
+
+- Binary resolves to `hermes.EXE` (a real executable, not a cmd shim) on this host.
+- Profiles: top-level `-p/--profile <name>` (`hermes profile list` shows the configured bots).
+- Form A, one-shot: `hermes [-p P] --usage-file U --in DIR [-m MODEL] -z PROMPT`. Prompt is an argv value; `-z -`
+  does **not** read stdin (it answered the literal `-`). `--usage-file` writes JSON: `input_tokens, output_tokens,
+  cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated_cost_usd, cost_status, model, provider, failed,
+  completed, …`. Cost is only meaningful when `cost_status` is not `unknown`.
+- Form B, file prompt: `hermes [-p P] chat --oneshot -Q --source tool --query-file F --in DIR --max-turns N`. Safe for
+  any prompt text and length. `--usage-file` has no effect here (verified: not written), so usage is unavailable.
+  Placing `--usage-file` after `chat` is a usage error (exit 2).
+- Output: stdout carries the answer; `session_id: …` goes to stderr (stripped from stdout defensively).
+- The adapter uses form A when the binary is not a `.cmd/.bat` shim, the prompt does not start with `-`, and it is
+  under 24,000 characters on Windows (command-line limit 32,767) / 120,000 elsewhere; otherwise form B.
+  Override with `[runtimes.hermes] prompt_via = "argv" | "file"`. A two-line prompt containing double quotes, a
+  backslash and `$(...)` passed through form A arrived intact (answer `OK`, usage model `claude-sonnet-5-5`).
+- No read-only switch exists (`-t/--toolsets` can only drop whole toolsets; the `file` toolset includes writes), so
+  read-only roles rely on the snapshot check. The default profile's model returned a garbled answer once; with
+  profile `claude-sonnet` the answer was `OK`. Pick reliable profiles per role in config.
+
+## OpenCode (`opencode`)
+
+- Already installed globally via npm (`opencode-ai`, `opencode.CMD` shim), version 1.19.6. Uses the existing
+  `~/.config/opencode/opencode.jsonc` and stored credentials (`opencode providers list` lists provider names only).
+- Non-interactive: `opencode run [message..]`; with no message the prompt is read from stdin (verified).
+  `--format json` emits JSONL events: `step_start`, `text` (`part.text`, `part.messageID`), `step_finish`
+  (`part.tokens{input, output, reasoning, cache{read, write}}`, `part.cost`), `error`.
+- `-m provider/model`, `--agent <name>`, `--dir <path>`.
+- Agents (`opencode agent list`): `build` (all permissions allowed) and `plan` (permission `edit` denied except plan
+  files under `.opencode/plans`). Read-only uses `plan`; asked to create a file the plan agent answered `DENIED` and
+  wrote nothing.
+- Credentials state on this host: the configured default provider (Z.AI) answered `Insufficient balance` and the
+  `opencode-go` provider answered `usage limit reached`; in both cases the CLI kept retrying and never exited (killed
+  by timeout after 150 s). The free model `opencode/deepseek-v4.1-flash-free` worked. Implication: always pass a
+  timeout; pass `model` explicitly for opencode roles.
+- Paths: `--dir` must be a native Windows path; a git-bash `/tmp/...` path was resolved to `C:\tmp\...` and failed.
+  The adapter passes native `Path` strings.
+
+## Process handling (all adapters)
+
+- Children start in a new process group (Windows `CREATE_NEW_PROCESS_GROUP`, POSIX `start_new_session`), so Ctrl-C
+  in `forge run` does not reach agents mid-step; the orchestrator finishes the step and stops.
+- On timeout the whole tree is killed: Windows `taskkill /T /F /PID`, POSIX `killpg` SIGTERM then SIGKILL. Covered
+  by a test where the fake CLI (behind a `.cmd` shim on Windows) spawns a sleeping grandchild that must be dead
+  afterwards.
+- stdout/stderr go to files, not pipes, so a chatty agent cannot deadlock the runner; both are kept in the attempt
+  log next to the prompt file.

@@ -1,0 +1,234 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Runtime adapter contract plus the shared process runner.
+
+Every adapter turns (prompt, cwd, capability, model, profile) into one headless CLI invocation, runs it with a hard
+timeout that kills the whole process tree, and returns the agent's final message plus usage when the CLI reports it.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+READ_ONLY = "read-only"
+WRITE = "write"
+CAPABILITIES = (READ_ONLY, WRITE)
+
+IS_WINDOWS = os.name == "nt"
+
+
+class RuntimeConfigError(ValueError):
+    """A runtime name or adapter override in config is unusable."""
+
+
+@dataclass
+class AgentResult:
+    exit_code: int
+    final_text: str
+    timed_out: bool
+    usage: dict | None
+    log_path: Path
+
+
+class Runtime(Protocol):
+    name: str
+
+    def available(self) -> tuple[bool, str]: ...
+
+    def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
+            timeout_s: int, log_path: Path) -> AgentResult: ...
+
+
+@dataclass
+class ProcessOutcome:
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    duration_s: float
+
+
+@dataclass
+class Invocation:
+    """What an adapter wants executed: argv, optional stdin file, optional file the CLI writes its answer to."""
+
+    argv: list[str]
+    stdin_path: Path | None = None
+    output_path: Path | None = None
+    usage_path: Path | None = None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a process and every descendant. The child was started in its own group/session for this purpose."""
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    else:
+        for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                break
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline and proc.poll() is None:
+                time.sleep(0.1)
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _decode(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def run_process(argv: list[str], cwd: Path, timeout_s: int, log_path: Path, stdin_path: Path | None = None,
+                env: dict[str, str] | None = None) -> ProcessOutcome:
+    """Run argv headless. stdout/stderr go to files (no pipe deadlocks); the tree is killed on timeout."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    out_file = log_path.with_name(log_path.name + ".stdout")
+    err_file = log_path.with_name(log_path.name + ".stderr")
+    child_env = {**os.environ, "NO_COLOR": "1", **(env or {})}
+    kwargs: dict[str, Any] = {}
+    if IS_WINDOWS:
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+    started = time.monotonic()
+    timed_out = False
+    with (out_file.open("wb") as out, err_file.open("wb") as err,
+          (stdin_path.open("rb") if stdin_path else open(os.devnull, "rb")) as stdin):
+        proc = subprocess.Popen(argv, cwd=str(cwd), stdin=stdin, stdout=out, stderr=err, env=child_env, **kwargs)
+        try:
+            exit_code = proc.wait(timeout=max(1, timeout_s))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_tree(proc)
+            exit_code = proc.returncode if proc.returncode is not None else -9
+        except BaseException:
+            kill_tree(proc)
+            raise
+    duration = time.monotonic() - started
+    stdout = _decode(out_file.read_bytes())
+    stderr = _decode(err_file.read_bytes())
+    out_file.unlink(missing_ok=True)
+    err_file.unlink(missing_ok=True)
+    header = [
+        f"argv: {argv!r}",
+        f"cwd: {cwd}",
+        f"exit_code: {exit_code}",
+        f"timed_out: {timed_out}",
+        f"duration_s: {duration:.1f}",
+    ]
+    log_path.write_text("\n".join(header) + "\n\n--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr,
+                        encoding="utf-8")
+    return ProcessOutcome(exit_code if not timed_out else (exit_code or -9), stdout, stderr, timed_out, duration)
+
+
+def resolve_binary(name: str, override: str | None = None) -> str | None:
+    """Locate a CLI. shutil.which honours PATHEXT, so npm `.cmd` shims are found on Windows."""
+    candidate = override or name
+    if os.path.sep in candidate or (os.path.altsep and os.path.altsep in candidate):
+        return candidate if Path(candidate).exists() else None
+    return shutil.which(candidate)
+
+
+def is_batch_shim(path: str) -> bool:
+    return IS_WINDOWS and Path(path).suffix.lower() in {".cmd", ".bat"}
+
+
+def read_text(path: Path | None) -> str | None:
+    if path is None or not path.exists():
+        return None
+    return _decode(path.read_bytes())
+
+
+def int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class Adapter:
+    """Shared plumbing for built-in adapters; subclasses define argv and output parsing."""
+
+    name = ""
+    binary = ""
+
+    def __init__(self, overrides: dict | None = None):
+        self.overrides = dict(overrides or {})
+
+    def executable(self) -> str | None:
+        return resolve_binary(self.binary, self.overrides.get("binary"))
+
+    def available(self) -> tuple[bool, str]:
+        exe = self.executable()
+        if not exe:
+            return False, f"{self.overrides.get('binary') or self.binary} not found on PATH"
+        try:
+            proc = subprocess.run([exe, "--version"], capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"{exe}: {exc}"
+        lines = [line.strip() for line in _decode(proc.stdout + proc.stderr).splitlines() if line.strip()]
+        version = lines[0] if lines else ""
+        return proc.returncode == 0, version or f"exit {proc.returncode}"
+
+    def capability_args(self, capability: str) -> list[str]:
+        key = "read_only_args" if capability == READ_ONLY else "write_args"
+        if key in self.overrides:
+            return list(self.overrides[key])
+        return self.default_capability_args(capability)
+
+    def default_capability_args(self, capability: str) -> list[str]:
+        raise NotImplementedError
+
+    def invocation(self, exe: str, prompt: str, prompt_path: Path, cwd: Path, capability: str, model: str | None,
+                   profile: str | None, work: Path) -> Invocation:
+        raise NotImplementedError
+
+    def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
+        raise NotImplementedError
+
+    def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
+            timeout_s: int, log_path: Path) -> AgentResult:
+        if capability not in CAPABILITIES:
+            raise ValueError(f"unknown capability {capability!r}")
+        exe = self.executable()
+        if not exe:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(f"{self.name}: binary not found\n", encoding="utf-8")
+            return AgentResult(127, "", False, None, log_path)
+        work = log_path.parent
+        work.mkdir(parents=True, exist_ok=True)
+        prompt_path = log_path.with_name(log_path.stem + ".prompt.md")
+        prompt_path.write_text(prompt, encoding="utf-8", newline="\n")
+        model = model or self.overrides.get("model")
+        inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
+        inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
+        env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
+        exit_code, final_text, usage = self.parse(outcome, inv)
+        return AgentResult(exit_code, final_text.strip(), outcome.timed_out, usage, log_path)
+
+
+def get_runtime(cfg: Any, name: str) -> Runtime:
+    """Resolve a runtime by name: built-in adapter (optionally overridden) or a user-defined command template."""
+    from agent_factory.runtimes import BUILTINS
+    from agent_factory.runtimes.command import CommandRuntime
+
+    overrides = dict((getattr(cfg, "runtimes", None) or {}).get(name, {}))
+    if any(k in overrides for k in ("argv", "argv_read_only", "argv_write")):
+        return CommandRuntime(name, overrides)
+    kind = overrides.get("kind", name)
+    if kind not in BUILTINS:
+        raise RuntimeConfigError(f"unknown runtime {name!r}: not built in ({', '.join(sorted(BUILTINS))}) "
+                                 "and no [runtimes.<name>].argv template configured")
+    adapter = BUILTINS[kind](overrides)
+    adapter.name = name
+    return adapter

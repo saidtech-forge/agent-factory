@@ -1,0 +1,78 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Codex CLI adapter: `codex exec -` (prompt on stdin), last message via -o, usage from --json events."""
+
+from __future__ import annotations
+
+import json
+
+from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessOutcome, int_or_none, read_text
+
+# approval_policy=never matters: with the user's default on-request policy an escalation request from inside the
+# read-only sandbox was auto-approved and the write happened (verified, see docs/RUNTIMES-facts.md).
+READ_ONLY_ARGS = ["-s", "read-only", "-c", "approval_policy=never"]
+WRITE_ARGS = ["-s", "workspace-write", "-c", "approval_policy=never"]
+
+USAGE_FIELDS = {
+    "input_tokens": "input_tokens",
+    "output_tokens": "output_tokens",
+    "cached_input_tokens": "cache_read_tokens",
+    "cache_write_input_tokens": "cache_write_tokens",
+    "reasoning_output_tokens": "reasoning_tokens",
+}
+
+
+def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
+    """Return (last agent message, summed usage, saw_failure) from the JSONL event stream."""
+    last_message = ""
+    totals: dict[str, int] = {}
+    failed = False
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = event.get("type")
+        item = event.get("item") or {}
+        if kind == "item.completed" and item.get("type") == "agent_message":
+            last_message = str(item.get("text") or "")
+        elif kind == "turn.completed":
+            for src, dst in USAGE_FIELDS.items():
+                value = int_or_none((event.get("usage") or {}).get(src))
+                if value is not None:
+                    totals[dst] = totals.get(dst, 0) + value
+        elif kind in {"turn.failed", "error"}:
+            failed = True
+    return last_message, (totals or None), failed
+
+
+class CodexRuntime(Adapter):
+    name = "codex"
+    binary = "codex"
+
+    def default_capability_args(self, capability: str) -> list[str]:
+        return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)
+
+    def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
+        output_path = prompt_path.with_name(prompt_path.name.replace(".prompt.md", ".last.md"))
+        output_path.unlink(missing_ok=True)
+        argv = [exe, "exec", "--json", "--skip-git-repo-check", "-C", str(cwd), "-o", str(output_path),
+                *self.capability_args(capability)]
+        if model:
+            argv += ["-m", model]
+        if profile:
+            argv += ["-p", profile]
+        argv.append("-")
+        return Invocation(argv=argv, stdin_path=prompt_path, output_path=output_path)
+
+    def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
+        last_message, usage, failed = parse_events(outcome.stdout)
+        final = read_text(inv.output_path)
+        if final is None or not final.strip():
+            final = last_message
+        exit_code = outcome.exit_code
+        if failed and exit_code == 0 and not final.strip():
+            exit_code = 1
+        return exit_code, final, usage
