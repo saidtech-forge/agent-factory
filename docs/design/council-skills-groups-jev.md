@@ -1027,7 +1027,7 @@ pa = ["c-opus"]                     # alias of product-owner (7.3.1)
 # business-analyst and cost-finops are not assigned: they use the [council] group
 ```
 
-Validation (config load, `ConfigError`): every persona named in `rosters` or `assign` resolves to a loaded persona or
+Validation (config load, `ConfigError`): every persona named in `rosters`, `assign` or `baseline` resolves to a loaded persona or
 alias (7.3.1); a persona and its alias may not both appear as `assign` keys; `assign` names existing members;
 `when` keys are `surfaces`, `paths`, `types`, `risks`, `labels`, `routes`; `labels` requires `trust_labels = true`;
 `surfaces` values are from SPEC §5; `routes` name JEV templates; `lead` is one of the roster's `required`; `order` is
