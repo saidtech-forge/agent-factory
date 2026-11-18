@@ -11,7 +11,9 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -65,23 +67,45 @@ def shell_command(shell: str | None, command: str) -> list[str] | str:
     return ["/bin/sh", "-c", command]
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a verify command and every process it started (it runs in its own process group/session)."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
 def _run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, float]:
     args = shell_command(shell, command)
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            args,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=VERIFY_TIMEOUT_S,
-        )
-        code, output = proc.returncode, proc.stdout
-    except subprocess.TimeoutExpired as exc:
-        code, output = 124, (exc.stdout or b"") + f"\n[timed out after {VERIFY_TIMEOUT_S}s]\n".encode()
-    except OSError as exc:
-        code, output = 127, f"[could not start: {exc}]\n".encode()
+    # Output goes to a file, not a pipe: a leftover grandchild holding a pipe open would block reading it.
+    with tempfile.TemporaryFile() as sink:
+        try:
+            proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, **group)
+        except OSError as exc:
+            return 127, f"[could not start: {exc}]\n", time.monotonic() - started
+        try:
+            code = proc.wait(timeout=VERIFY_TIMEOUT_S)
+            note = b""
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            code, note = 124, f"\n[timed out after {VERIFY_TIMEOUT_S}s; process tree killed]\n".encode()
+        sink.seek(0)
+        output = sink.read() + note
     return code, output.decode("utf-8", errors="replace"), time.monotonic() - started
 
 

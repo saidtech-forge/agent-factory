@@ -60,6 +60,11 @@ def _ref_exists(cwd: Path, ref: str) -> bool:
     return git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).returncode == 0
 
 
+def _tracking_refspec(branch: str) -> str:
+    """Explicit destination: a single-branch clone's default refspec would not update origin/<branch>."""
+    return f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+
+
 def fetch_base(cfg: Config) -> str:
     """Fetch the base branch and return the ref to compare against (`origin/<base>` or the local base).
 
@@ -67,11 +72,12 @@ def fetch_base(cfg: Config) -> str:
     branch that does not exist on origin (e.g. a fresh repository) falls back to the local base branch.
     """
     if _has_remote(cfg.project_root):
-        proc = git(cfg.project_root, "fetch", "--quiet", "origin", cfg.base_branch, check=False)
+        args = ["fetch", "--quiet", "origin", _tracking_refspec(cfg.base_branch)]
+        proc = git(cfg.project_root, *args, check=False)
         if proc.returncode != 0:
             output = proc.stdout + proc.stderr
             if "couldn't find remote ref" not in output.lower():
-                raise GitError(["fetch", "--quiet", "origin", cfg.base_branch], proc.returncode, output)
+                raise GitError(args, proc.returncode, output)
             return cfg.base_branch
         remote_ref = f"origin/{cfg.base_branch}"
         if _ref_exists(cfg.project_root, remote_ref):
@@ -108,7 +114,7 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     else:
         remote_branch = f"origin/{ticket.branch}"
         if _has_remote(root):
-            git(root, "fetch", "--quiet", "origin", ticket.branch, check=False)
+            git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
         start = remote_branch if _ref_exists(root, remote_branch) else base_ref
         git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
     return path

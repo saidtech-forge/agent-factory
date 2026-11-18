@@ -258,3 +258,21 @@ def test_changed_protected_flags_modify_and_delete_but_not_add(forge_repo):
 )
 def test_path_matches(path, patterns, expected):
     assert path_matches(path, patterns) is expected
+
+
+def test_worktree_resumes_the_remote_branch_from_a_single_branch_clone(setup):
+    from agent_factory.config import load_config
+    from agent_factory.state import Store
+
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    repo.write("feature.txt", "work\n", cwd=path)
+    work = repo.commit("feat: work (T1)", cwd=path)
+    push_branch(cfg, ticket)
+
+    clone = repo.workspace / "single branch clone"
+    repo.git("clone", "-q", "--single-branch", "--branch", "main", str(repo.origin), str(clone), cwd=repo.workspace)
+    with Store(clone, max_cycles=3) as other:
+        resumed = other.create_ticket("adhoc", "demo", "Demo", "body")
+        again = ensure_worktree(load_config(clone), resumed)
+        assert repo.git("rev-parse", "HEAD", cwd=again) == work, "the existing remote ticket branch is resumed"
