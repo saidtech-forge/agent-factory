@@ -380,10 +380,9 @@ class Store:
             if phases is None:
                 rows = self._db.execute("SELECT * FROM tickets ORDER BY seq").fetchall()
             else:
-                wanted = list(phases)
-                marks = ", ".join("?" for _ in wanted)
                 rows = self._db.execute(
-                    f"SELECT * FROM tickets WHERE phase IN ({marks}) ORDER BY seq", wanted
+                    "SELECT * FROM tickets WHERE phase IN (SELECT value FROM json_each(?)) ORDER BY seq",
+                    (json.dumps(list(phases)),),
                 ).fetchall()
             return [self._ticket(row) for row in rows]
 
@@ -428,10 +427,9 @@ class Store:
             values["note"] = note or None
             now = to_iso(utcnow())
             assignments = ", ".join(f"{name} = ?" for name in values)
-            db.execute(
-                f"UPDATE tickets SET phase = ?, phase_entered_at = ?, updated_at = ?, {assignments} WHERE id = ?",
-                (target, now, now, *values.values(), row["id"]),
-            )
+            # Column names come from the MOVE_FIELDS allowlist (checked above); every value is bound.
+            sql = f"UPDATE tickets SET phase = ?, phase_entered_at = ?, updated_at = ?, {assignments} WHERE id = ?"  # nosec B608
+            db.execute(sql, (target, now, now, *values.values(), row["id"]))
             data["cycle"] = values.get("cycle", row["cycle"])
             self._log(db, row["id"], "move", data)
             return self._ticket(self._row(db, row["id"]))
@@ -446,10 +444,9 @@ class Store:
             row = self._row(db, ticket_id)
             if values:
                 assignments = ", ".join(f"{name} = ?" for name in values)
-                db.execute(
-                    f"UPDATE tickets SET updated_at = ?, {assignments} WHERE id = ?",
-                    (to_iso(utcnow()), *values.values(), row["id"]),
-                )
+                # Column names come from the UPDATE_FIELDS allowlist (checked above); every value is bound.
+                sql = f"UPDATE tickets SET updated_at = ?, {assignments} WHERE id = ?"  # nosec B608
+                db.execute(sql, (to_iso(utcnow()), *values.values(), row["id"]))
                 self._log(db, row["id"], "update", dict(fields))
             return self._ticket(self._row(db, row["id"]))
 
@@ -462,16 +459,12 @@ class Store:
             self._log(db, ticket_id, kind, data)
 
     def events(self, ticket_id: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
-        clauses, params = [], []
-        if ticket_id is not None:
-            clauses.append("ticket_id = ?")
-            params.append(self.normalize_id(ticket_id))
-        if kind is not None:
-            clauses.append("kind = ?")
-            params.append(kind)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        wanted_id = self.normalize_id(ticket_id) if ticket_id is not None else None
         with self._mutex:
-            rows = self._db.execute(f"SELECT * FROM events {where} ORDER BY id", params).fetchall()
+            rows = self._db.execute(
+                "SELECT * FROM events WHERE (?1 IS NULL OR ticket_id = ?1) AND (?2 IS NULL OR kind = ?2) ORDER BY id",
+                (wanted_id, kind),
+            ).fetchall()
         return [{**dict(row), "data": json.loads(row["data"])} for row in rows]
 
     def last_event(self, ticket_id: str, kind: str) -> dict[str, Any] | None:

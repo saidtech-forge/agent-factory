@@ -58,7 +58,8 @@ class Landing:
         )
 
     def green(self, **pr_view):
-        self.pr_view(**pr_view)
+        self.pr_view(times=1, **pr_view)
+        self.pr_view(state="MERGED", draft=False, head=pr_view.get("head"))
         self.checks([{"name": "test", "bucket": "pass"}])
         self.threads(0)
         self.fake_gh.respond("pr", "ready")
@@ -271,6 +272,20 @@ def test_sync_pushes_the_new_head_waits_then_lands(landing):
     assert landing.land() == "landed"
     assert landing.fake_gh.calls("pr", "merge")[0]["argv"][-1] == merged
     assert len(landing.store.events(landing.ticket.id, "land-verify")) == 1, "verify is not repeated for a head"
+
+
+def test_queued_merge_waits_until_the_pr_is_merged(landing):
+    landing.pr_view(times=2)
+    landing.checks([{"name": "test", "bucket": "pass"}])
+    landing.threads(0)
+    landing.fake_gh.respond("pr", "ready")
+    landing.fake_gh.respond("pr", "merge")
+    assert landing.land() == "wait"
+    assert landing.current.phase == "land" and "merge queue" in landing.current.note
+
+    landing.pr_view(state="MERGED")
+    assert landing.land() == "landed"
+    assert len(landing.fake_gh.calls("pr", "merge")) == 1
 
 
 def test_already_merged_pr_lands_without_merging(landing):

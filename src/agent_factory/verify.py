@@ -11,7 +11,9 @@ from __future__ import annotations
 import dataclasses
 import os
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,35 +50,62 @@ def git_bash() -> str | None:
     return None
 
 
-def shell_command(shell: str | None, command: str) -> tuple[list[str] | str, bool]:
-    """(args, use_shell) for subprocess. `shell = "cmd"` uses the native Windows shell."""
+def shell_command(shell: str | None, command: str) -> list[str] | str:
+    """Process arguments that run `command` through the configured shell (never `shell=True`).
+
+    `shell = "cmd"` uses the native Windows shell; like `shell=True` it gets one command line, because cmd.exe
+    does not understand the backslash quoting that list arguments would receive.
+    """
     if shell == "cmd" or (shell is None and os.name == "nt" and git_bash() is None):
-        return command, True
+        if os.name != "nt":
+            return ["/bin/sh", "-c", command]
+        return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /s /c "{command}"'
     if shell:
-        return [shutil.which(shell) or shell, "-c", command], False
+        return [shutil.which(shell) or shell, "-c", command]
     if os.name == "nt":
-        return [git_bash() or "bash", "-c", command], False
-    return ["/bin/sh", "-c", command], False
+        return [git_bash() or "bash", "-c", command]
+    return ["/bin/sh", "-c", command]
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a verify command and every process it started (it runs in its own process group/session)."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def _run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, float]:
-    args, use_shell = shell_command(shell, command)
+    args = shell_command(shell, command)
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            args,
-            shell=use_shell,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=VERIFY_TIMEOUT_S,
-        )
-        code, output = proc.returncode, proc.stdout
-    except subprocess.TimeoutExpired as exc:
-        code, output = 124, (exc.stdout or b"") + f"\n[timed out after {VERIFY_TIMEOUT_S}s]\n".encode()
-    except OSError as exc:
-        code, output = 127, f"[could not start: {exc}]\n".encode()
+    # Output goes to a file, not a pipe: a leftover grandchild holding a pipe open would block reading it.
+    with tempfile.TemporaryFile() as sink:
+        try:
+            proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, **group)
+        except OSError as exc:
+            return 127, f"[could not start: {exc}]\n", time.monotonic() - started
+        try:
+            code = proc.wait(timeout=VERIFY_TIMEOUT_S)
+            note = b""
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            code, note = 124, f"\n[timed out after {VERIFY_TIMEOUT_S}s; process tree killed]\n".encode()
+        sink.seek(0)
+        output = sink.read() + note
     return code, output.decode("utf-8", errors="replace"), time.monotonic() - started
 
 
@@ -98,10 +127,11 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         problems.append(f"base-branch config is invalid: {exc.message}")
 
     if base is not None:
-        dirty = git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+        # Untracked (non-ignored) files count too: verify must judge exactly what will be pushed and merged.
+        dirty = git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip()
         if dirty:
-            problems.append("the worktree has uncommitted changes to tracked files; commit them first")
-            log.append(f"$ git status --porcelain --untracked-files=no\n{dirty}\n")
+            problems.append("the worktree has uncommitted changes or untracked files; commit or remove them first")
+            log.append(f"$ git status --porcelain --untracked-files=all\n{dirty}\n")
         protected = changed_protected(dataclasses.replace(cfg, protected=base.protected), ticket, base_ref=base_ref)
         if protected:
             problems.append(f"protected paths modified or deleted: {', '.join(protected)}")

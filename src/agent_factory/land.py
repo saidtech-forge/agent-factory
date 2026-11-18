@@ -153,6 +153,13 @@ class _Lander:
             if moved:
                 return self.wait([f"the PR head moved away from {head[:12]} before merging"])
             return self.escalate([f"merge failed: {exc}"])
+        # A protected base may route the merge through a merge queue: only a MERGED PR counts as landed.
+        try:
+            state = gh.pr_info(ticket.pr)["state"]
+        except GitHubError as exc:
+            return self.wait([f"merge requested at {head[:12]}; could not confirm it: {exc}"])
+        if state != "MERGED":
+            return self.wait([f"merge of {head[:12]} accepted but PR #{ticket.pr} is {state.lower()} (merge queue?)"])
         return self.landed([f"merged PR #{ticket.pr} at {head[:12]} with a merge commit"])
 
 
