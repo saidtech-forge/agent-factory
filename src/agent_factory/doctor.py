@@ -13,7 +13,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,7 +33,6 @@ from agent_factory.opsutil import (
 PUSH_PERMISSIONS = {"ADMIN", "MAINTAIN", "WRITE"}
 TERMINAL_PHASES = {"landed", "declined"}
 STALE_LOCK_SECONDS = 600
-CHECK_TIMEOUT_S = 1800
 
 
 @dataclass
@@ -190,24 +188,31 @@ def check_shell(cfg: Any) -> Check:
     return _fail("shell", detail) if cfg.verify_commands else _warn("shell", detail)
 
 
-def _load_base_commands(worktree: Path, fallback: list[str]) -> tuple[list[str], Check | None]:
+def _load_base_settings(worktree: Path, cfg: Any) -> tuple[list[str], str | None, Check | None]:
+    """Verify commands and shell as committed on the base branch (what the pipeline will run)."""
+    fallback = (list(cfg.verify_commands), cfg.shell)
     if not (worktree / ".forge" / "config.toml").is_file():
-        return fallback, _warn("verify source", "base branch has no .forge/config.toml yet; using the local config")
+        note = _warn("verify source", "base branch has no .forge/config.toml yet; using the local config")
+        return *fallback, note
     try:
         from agent_factory.config import load_config
 
-        return list(load_config(worktree).verify_commands), None
+        base = load_config(worktree)
+        return list(base.verify_commands), base.shell, None
     except Exception as exc:
-        return fallback, _warn("verify source", f"cannot read base config ({exc}); using the local config")
+        return *fallback, _warn("verify source", f"cannot read base config ({exc}); using the local config")
 
 
 def run_verify_checks(cfg: Any) -> list[Check]:
-    """Run the verify commands, as defined on the base branch, in a throwaway clean worktree of origin/<base>."""
+    """Run the verify commands, as defined on the base branch, in a throwaway clean worktree of origin/<base>.
+
+    Commands run exactly as the pipeline runs them (core's verify shell selection, timeout and tree kill).
+    """
+    from agent_factory.verify import run_command
+
     root, base = Path(cfg.project_root), cfg.base_branch
-    shell = resolve_shell(cfg.shell)
-    if not shell:
-        return [_fail("run-checks", "no shell to run verify commands")]
-    fetched = git(root, "fetch", "--quiet", "origin", base, timeout=300)
+    # Explicit destination: a single-branch clone of another branch would not create origin/<base> otherwise.
+    fetched = git(root, "fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", timeout=300)
     if fetched.returncode != 0:
         return [_fail("run-checks", f"git fetch origin {base}: {_err(fetched)}")]
     holder = Path(tempfile.mkdtemp(prefix="forge-doctor-"))
@@ -218,21 +223,25 @@ def run_verify_checks(cfg: Any) -> list[Check]:
         return [_fail("run-checks", f"git worktree add: {_err(added)}")]
     checks: list[Check] = []
     try:
-        commands, note = _load_base_commands(worktree, list(cfg.verify_commands))
+        commands, shell, note = _load_base_settings(worktree, cfg)
         checks += [note] if note else []
         if not commands:
             checks.append(_warn("run-checks", "no verify commands configured"))
         for command in commands:
-            started = time.monotonic()
-            result = run([shell, "-c", command], cwd=worktree, timeout=CHECK_TIMEOUT_S)
-            took = f"{time.monotonic() - started:.1f}s"
-            if result.returncode == 0:
+            code, output, seconds = run_command(shell, command, worktree)
+            took = f"{seconds:.1f}s"
+            if code == 0:
                 checks.append(_ok(f"check `{command}`", took))
             else:
-                tail = (result.stdout + result.stderr).strip().splitlines()[-5:]
-                checks.append(
-                    _fail(f"check `{command}`", f"exit {result.returncode} after {took}: " + " | ".join(tail))
-                )
+                tail = output.strip().splitlines()[-5:]
+                checks.append(_fail(f"check `{command}`", f"exit {code} after {took}: " + " | ".join(tail)))
+        changed = [
+            line for line in git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.splitlines() if line
+        ]
+        if changed:
+            # verify fails a ticket in this case, so doctor must not report the checks as healthy.
+            files = ", ".join(line[3:] for line in changed)
+            checks.append(_fail("run-checks", f"verify commands modified tracked files: {files}"))
     finally:
         git(root, "worktree", "remove", "--force", str(worktree))
         shutil.rmtree(holder, ignore_errors=True)

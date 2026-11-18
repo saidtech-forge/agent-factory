@@ -163,8 +163,15 @@ def test_doctor_cli_json(ready: Path) -> None:
 
 
 def test_doctor_cli_loads_real_config(ready: Path) -> None:
+    # The generated config defaults to claude; point it at the fake agent so the result does not depend on
+    # which agent CLIs the machine has installed.
+    config = ready / ".forge" / "config.toml"
+    text = config.read_text(encoding="utf-8").replace('runtime = "claude"', 'runtime = "fakeagent"', 1)
+    config.write_text(
+        text + '\n[runtimes.fakeagent]\nkind = "command"\nargv = ["fakeagent", "{prompt_file}"]\n', encoding="utf-8"
+    )
     code, out, _ = run_cli([forge_doctor.register], ["--project", str(ready), "doctor"])
-    assert "PASS  config:" in out and code in (0, 1)
+    assert "PASS  config:" in out and "PASS  runtime fakeagent: fakeagent 1.2.3" in out and code in (0, 1), out
 
 
 def test_run_checks_use_clean_base_worktree(ready: Path) -> None:
@@ -194,6 +201,36 @@ def test_run_checks_read_base_branch_config(ready: Path) -> None:
     checks = by_name(collect(ready, make_cfg(ready, verify_commands=["exit 9"]), run_checks=True))
     assert checks["check `echo from-base`"].status == "PASS"
     assert "check `exit 9`" not in checks
+
+
+def test_run_checks_fail_when_commands_rewrite_tracked_files(ready: Path) -> None:
+    checks = by_name(collect(ready, make_cfg(ready, verify_commands=["echo changed > README.md"]), run_checks=True))
+    assert checks["check `echo changed > README.md`"].status == "PASS"
+    assert checks["run-checks"].status == "FAIL" and "README.md" in checks["run-checks"].detail
+
+
+def test_run_checks_use_the_base_shell_and_the_pipeline_runner(ready: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_factory import verify
+
+    config = ready / ".forge" / "config.toml"
+    text = config.read_text(encoding="utf-8").replace("commands = []", 'commands = ["echo from-base"]')
+    config.write_text(text.replace('# shell = "bash"', 'shell = "bash"', 1), encoding="utf-8")
+    sh(ready, "git", "add", ".forge", ".gitignore")
+    sh(ready, "git", "commit", "-q", "-m", "chore: forge config")
+    sh(ready, "git", "push", "-q", "origin", "main")
+    seen = []
+    monkeypatch.setattr(verify, "run_command", lambda shell, command, cwd: seen.append(shell) or (0, "", 0.1))
+    collect(ready, make_cfg(ready, shell=None), run_checks=True)
+    assert seen == ["bash"], "doctor must run checks with the base branch's shell, like verify does"
+
+
+def test_run_checks_work_from_a_single_branch_clone_of_another_branch(ready: Path, tmp_path: Path) -> None:
+    sh(ready, "git", "push", "-q", "origin", "main:feature")
+    origin = sh(ready, "git", "config", "--get", "remote.origin.url").strip()
+    clone = tmp_path / "single clone"
+    sh(tmp_path, "git", "clone", "-q", "--single-branch", "--branch", "feature", origin, str(clone))
+    checks = by_name(collect(clone, make_cfg(clone, verify_commands=["test -f README.md"]), run_checks=True))
+    assert checks["check `test -f README.md`"].status == "PASS"
 
 
 def test_stale_worktree_dirs_and_locks(ready: Path) -> None:

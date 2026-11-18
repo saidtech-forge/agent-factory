@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from agent_factory.github import GitHub, GitHubError
-from agent_factory.gitops import GitError, ensure_worktree, head_sha, push_branch, remove_worktree, sync_with_base
+from agent_factory.gitops import GitError, ensure_worktree, git, head_sha, push_branch, remove_worktree, sync_with_base
 from agent_factory.state import Store, Ticket, artifact_path, from_iso, to_iso, utcnow
 from agent_factory.verify import run_verify
 
@@ -92,7 +92,9 @@ class _Lander:
                 [f"merging origin/{cfg.base_branch} conflicts; resolve with a normal merge", output.strip()[-1500:]]
             )
         head = head_sha(worktree)
-        if not self.verified(head):
+        # A cached verify result only covers committed work: edits made since (e.g. while waiting) re-run it.
+        dirty = git(worktree, "status", "--porcelain", "--untracked-files=all").stdout.strip()
+        if dirty or not self.verified(head):
             passed, report = run_verify(cfg, ticket, ticket.cycle, after_sync=True)
             self.store.event(ticket.id, "land-verify", {"head": head, "ok": passed, "report": report.name})
             if not passed:

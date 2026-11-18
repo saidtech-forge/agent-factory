@@ -147,9 +147,9 @@ def test_shell_selection():
 
 @pytest.mark.skipif(os.name != "nt", reason="cmd.exe is Windows-only")
 def test_cmd_shell_runs_quoted_commands_without_shell_true(tmp_path):
-    from agent_factory.verify import _run_command
+    from agent_factory.verify import run_command
 
-    code, output, _ = _run_command("cmd", 'echo "a b" && exit 3', tmp_path)
+    code, output, _ = run_command("cmd", 'echo "a b" && exit 3', tmp_path)
     assert code == 3 and '"a b"' in output
 
 
@@ -171,7 +171,15 @@ def test_timeout_kills_the_whole_process_tree(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(verify, "VERIFY_TIMEOUT_S", 2)
     exe = sys.executable.replace("\\", "/")
-    code, output, seconds = verify._run_command(None, f'"{exe}" "{parent.as_posix()}"', tmp_path)
+    code, output, seconds = verify.run_command(None, f'"{exe}" "{parent.as_posix()}"', tmp_path)
     assert code == 124 and "process tree killed" in output and seconds < 30
     time.sleep(5)
     assert not marker.exists(), "a grandchild of the timed-out command kept running"
+
+
+def test_verify_fails_when_a_command_rewrites_tracked_files(ticket_env):
+    repo, store, ticket = ticket_env
+    repo.set_config(PERMISSIVE.format(commands='["echo rewritten > README.md", "test -f README.md"]'))
+    ok, report = run_verify(repo.config(), ticket, 1)
+    assert not ok
+    assert "verify commands modified tracked files" in read(report)

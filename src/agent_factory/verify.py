@@ -88,7 +88,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=10)
 
 
-def _run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, float]:
+def run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, float]:
     args = shell_command(shell, command)
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     started = time.monotonic()
@@ -139,7 +139,7 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         if not base.verify_commands:
             lines.append("No verify commands are configured on the base branch.")
         for command in base.verify_commands:
-            code, output, seconds = _run_command(base.shell, command, worktree)
+            code, output, seconds = run_command(base.shell, command, worktree)
             status = "PASS" if code == 0 else "FAIL"
             lines.append(f"- {status} `{command}` (exit {code}, {seconds:.1f}s)")
             if output and not output.endswith("\n"):
@@ -147,6 +147,13 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
             log.append(f"$ {command}\n{output}[exit {code} after {seconds:.1f}s]\n")
             if code != 0:
                 problems.append(f"command failed: {command} (exit {code})")
+        if not dirty and base.verify_commands:
+            # Commands must judge the committed head: one that rewrites tracked files (a formatter, a code
+            # generator) would let later commands pass on contents that are not in the commit.
+            changed = git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+            if changed:
+                problems.append("verify commands modified tracked files; commit the result or fix the commands")
+                log.append(f"$ git status --porcelain --untracked-files=no  # after the commands\n{changed}\n")
 
     ok = not problems
     when = " after sync with base" if after_sync else ""

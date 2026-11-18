@@ -338,3 +338,16 @@ def test_try_land_requires_the_land_phase(landing):
     landing.store.move(landing.ticket.id, "needs-owner")
     with pytest.raises(ValueError):
         landing.land()
+
+
+def test_cached_verify_does_not_cover_edits_made_while_waiting(landing):
+    landing.pr_view(times=1)
+    landing.checks([{"name": "test", "bucket": "pending"}], times=1)
+    landing.threads(0)
+    assert landing.land() == "wait"
+    landing.repo.write("feature.txt", "edited while waiting\n", cwd=landing.path)
+    landing.store.update(landing.ticket.id, next_check_at=None)
+    landing.green()
+    assert landing.land() == "back-to-implement"
+    assert not landing.fake_gh.calls("pr", "merge")
+    assert "verify failed after syncing" in landing.current.note
