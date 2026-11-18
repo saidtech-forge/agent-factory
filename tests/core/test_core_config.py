@@ -1,0 +1,159 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+from pathlib import Path
+
+import pytest
+
+from agent_factory.config import BUILTIN_ROLES, DEFAULT_PROTECTED, Config, ConfigError, load_config, parse_config
+
+FULL = """\
+version = 1
+
+[project]
+base_branch = "develop"
+
+[defaults]
+runtime = "claude"
+model = "opus"
+timeout_minutes = 20
+concurrency = 4
+max_cycles = 5
+
+[verify]
+commands = ["ruff check .", "pytest -q"]
+protected = [".forge/**"]
+shell = "bash"
+
+[land]
+auto = true
+wait_minutes = 90
+required_checks = "all"
+
+[land.review_bot]
+login = "chatgpt-codex-connector[bot]"
+request = "@codex review"
+
+[roles.implementer]
+runtime = "codex"
+model = "gpt-6.1-sol"
+
+[roles.signer]
+runtime = "hermes"
+profile = "solution-architect"
+timeout_minutes = 45
+
+[runtimes.mybot]
+argv = ["mybot", "--prompt-file", "{prompt_file}"]
+
+[sources.github]
+label = "forge"
+"""
+
+
+def write_config(root: Path, text: str) -> None:
+    (root / ".forge").mkdir(parents=True, exist_ok=True)
+    (root / ".forge" / "config.toml").write_text(text, encoding="utf-8")
+
+
+def test_full_config_is_loaded(tmp_path):
+    write_config(tmp_path, FULL)
+    cfg = load_config(tmp_path)
+    assert isinstance(cfg, Config)
+    assert cfg.project_root == tmp_path.resolve()
+    assert (cfg.base_branch, cfg.concurrency, cfg.max_cycles) == ("develop", 4, 5)
+    assert cfg.verify_commands == ["ruff check .", "pytest -q"]
+    assert (cfg.protected, cfg.shell) == ([".forge/**"], "bash")
+    assert (cfg.land_auto, cfg.land_wait_minutes, cfg.required_checks) == (True, 90, "all")
+    assert cfg.review_bot == {"login": "chatgpt-codex-connector[bot]", "request": "@codex review"}
+    assert cfg.roles["implementer"] == {
+        "runtime": "codex",
+        "model": "gpt-6.1-sol",
+        "profile": None,
+        "timeout_minutes": 20,
+    }
+    assert cfg.roles["signer"] == {
+        "runtime": "hermes",
+        "model": "opus",
+        "profile": "solution-architect",
+        "timeout_minutes": 45,
+    }
+    assert cfg.roles["planner"]["runtime"] == "claude"
+    assert set(cfg.roles) == set(BUILTIN_ROLES)
+    assert cfg.runtimes == {"mybot": {"argv": ["mybot", "--prompt-file", "{prompt_file}"]}}
+    assert cfg.sources == {"github": {"label": "forge"}}
+
+
+def test_defaults_for_minimal_config(tmp_path):
+    write_config(tmp_path, "")
+    cfg = load_config(tmp_path)
+    assert cfg.base_branch == "main"
+    assert (cfg.concurrency, cfg.max_cycles) == (1, 3)
+    assert cfg.verify_commands == []
+    assert cfg.protected == list(DEFAULT_PROTECTED)
+    assert cfg.shell is None
+    assert (cfg.land_auto, cfg.land_wait_minutes, cfg.required_checks, cfg.review_bot) == (False, 60, "required", None)
+    assert all(role["runtime"] == "claude" and role["timeout_minutes"] == 30 for role in cfg.roles.values())
+
+
+def test_custom_runtime_can_be_used_by_a_role(tmp_path):
+    write_config(tmp_path, '[runtimes.mine]\nargv = ["x"]\n[roles.triager]\nruntime = "mine"\n')
+    assert load_config(tmp_path).roles["triager"]["runtime"] == "mine"
+
+
+def test_missing_config_file(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        load_config(tmp_path)
+    assert info.value.path == tmp_path.resolve() / ".forge" / "config.toml"
+    assert "forge init" in info.value.message
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ("[project\n", "invalid TOML"),
+        ("[defaults]\nconcurrency = 0\n", "defaults.concurrency must be >= 1"),
+        ('[defaults]\nconcurrency = "2"\n', "defaults.concurrency must be an integer"),
+        ("[defaults]\nmax_cycles = true\n", "defaults.max_cycles must be an integer"),
+        ('[defaults]\nruntime = "nope"\n', "unknown runtime 'nope'"),
+        ('[verify]\ncommands = "pytest"\n', "verify.commands must be a list"),
+        ('[verify]\ncommands = ["ok", 3]\n', "verify.commands must be a list"),
+        ('[verify]\nprotected = [""]\n', "verify.protected must be a list"),
+        ('[verify]\ncommand = ["pytest"]\n', "unknown key(s) in [verify]: command"),
+        ('[land]\nauto = "yes"\n', "land.auto must be true or false"),
+        ('[land]\nrequired_checks = "some"\n', "land.required_checks must be one of"),
+        ("[land]\nwait_minutes = 0\n", "land.wait_minutes must be >= 1"),
+        ('[land.review_bot]\nlogin = "bot"\n', "land.review_bot.request is required"),
+        ('[land.review_bot]\nlogin = "bot"\nrequest = "go"\nextra = 1\n', "unknown key(s) in [land.review_bot]"),
+        ('[land]\nreview_bot = "bot"\n', "land.review_bot must be a table"),
+        ('[roles.janitor]\nruntime = "claude"\n', "unknown role 'janitor'"),
+        ('[roles.planner]\nruntime = "gpt"\n', "roles.planner.runtime: unknown runtime 'gpt'"),
+        ('[roles.planner]\nmodle = "x"\n', "unknown key(s) in [roles.planner]: modle"),
+        ("[roles.planner]\ntimeout_minutes = -1\n", "roles.planner.timeout_minutes must be >= 1"),
+        ("[roles]\nplanner = 3\n", "[roles.planner] must be a table"),
+        ('[project]\nbase_branch = ""\n', "project.base_branch must be a non-empty string"),
+        ("project = 3\n", "project must be a table"),
+        ("[surprise]\n", "unknown key(s) in the top level: surprise"),
+        ("[runtimes]\nfoo = 1\n", "[runtimes.foo] must be a table"),
+        ('[sources]\ngithub = "yes"\n', "[sources.github] must be a table"),
+        ("version = 0\n", "config.version must be >= 1"),
+    ],
+)
+def test_validation_errors(tmp_path, text, fragment):
+    write_config(tmp_path, text)
+    with pytest.raises(ConfigError) as info:
+        load_config(tmp_path)
+    assert fragment in info.value.message
+    assert info.value.path.name == "config.toml"
+    assert str(info.value).startswith(str(info.value.path))
+
+
+def test_parse_config_reports_the_given_path(tmp_path):
+    with pytest.raises(ConfigError) as info:
+        parse_config(tmp_path, "[land]\nauto = 1\n", Path("origin/main:.forge/config.toml"))
+    assert info.value.path == Path("origin/main:.forge/config.toml")
+
+
+def test_config_is_frozen(tmp_path):
+    write_config(tmp_path, "")
+    cfg = load_config(tmp_path)
+    with pytest.raises(AttributeError):
+        cfg.base_branch = "other"  # type: ignore[misc]
