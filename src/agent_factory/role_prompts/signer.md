@@ -16,8 +16,8 @@ Confirm each point against the diff and the ticket artifacts. Your verdict is AP
 - commits use conventional commit messages that name the ticket and source id;
 - nothing in the change needs a human decision (product, legal, data loss, cost, irreversible migration).
 
-If any point fails or you cannot confirm it, your verdict is ESCALATE: name the exact decision or check the owner
-has to make. Polish is not a reason to stop the ticket; the reviewers have already covered it.
+If any point fails or you cannot confirm it, your verdict is ESCALATE: state which decision the owner must take, or
+which check they must run. Polish is not a reason to stop the ticket; the reviewers have already covered it.
 
 ## Output format (strict)
 Your final message is the artifact. Its first line must be exactly one of:
