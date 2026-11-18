@@ -147,6 +147,13 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
             log.append(f"$ {command}\n{output}[exit {code} after {seconds:.1f}s]\n")
             if code != 0:
                 problems.append(f"command failed: {command} (exit {code})")
+        if not dirty and base.verify_commands:
+            # Commands must judge the committed head: one that rewrites tracked files (a formatter, a code
+            # generator) would let later commands pass on contents that are not in the commit.
+            changed = git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+            if changed:
+                problems.append("verify commands modified tracked files; commit the result or fix the commands")
+                log.append(f"$ git status --porcelain --untracked-files=no  # after the commands\n{changed}\n")
 
     ok = not problems
     when = " after sync with base" if after_sync else ""

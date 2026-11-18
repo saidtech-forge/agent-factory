@@ -286,3 +286,18 @@ def test_snapshot_detects_executable_bit_changes(setup):
     first = snapshot(path)
     os.chmod(path / "README.md", 0o755)
     assert snapshot(path) != first
+
+
+def test_snapshot_sees_edits_inside_an_already_modified_submodule(setup):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    library = repo.workspace / "library repo"
+    repo.git("init", "-q", "-b", "main", str(library), cwd=repo.workspace)
+    repo.write("lib.txt", "v1\n", cwd=library)
+    repo.commit("feat: library", cwd=library)
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib", cwd=path)
+    repo.commit("chore: add submodule", cwd=path)
+    repo.write("lib/lib.txt", "edited once\n", cwd=path)
+    first = snapshot(path)
+    repo.write("lib/lib.txt", "edited twice\n", cwd=path)
+    assert snapshot(path) != first

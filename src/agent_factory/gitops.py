@@ -166,6 +166,9 @@ def snapshot(path: Path) -> str:
         elif target.is_file():
             digest.update(f"MODE {target.stat().st_mode & 0o111:o}\n".encode())
             digest.update(hashlib.sha256(target.read_bytes()).digest())
+        elif (target / ".git").exists():
+            # A submodule: its checked-out commit, index and files, fingerprinted the same way.
+            digest.update(f"SUBMODULE {snapshot(target)}\n".encode())
     return digest.hexdigest()
 
 
