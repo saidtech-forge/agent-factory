@@ -347,3 +347,19 @@ def test_codex_carries_model_and_windows_sandbox_from_the_user_config(env, tmp_p
     assert not any("serena" in a or "approval_policy=on-request" in a for a in argv)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
     assert carried_settings() == []
+
+
+def test_codex_implementer_can_commit_in_a_linked_worktree(env, tmp_path):
+    import subprocess
+
+    setup, calls, work, log = env
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    runtime = setup("codex", add_dirs=[str(tmp_path / "pkg cache")])
+    runtime.run(PROMPT, work, WRITE, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    added = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+    assert Path(added[0]) == (work / ".git").resolve() and added[1] == str(tmp_path / "pkg cache")
+    assert "sandbox_workspace_write.network_access=true" in argv
+    runtime.run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    read_argv = calls()[1]["argv"]
+    assert "--add-dir" not in read_argv and "sandbox_workspace_write.network_access=true" not in read_argv

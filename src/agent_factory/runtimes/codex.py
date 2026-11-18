@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -51,6 +52,25 @@ def carried_settings(path: Path | None = None) -> list[str]:
         if isinstance(value, str) and value:
             args += ["-c", f"{'.'.join(keys)}={json.dumps(value)}"]
     return args
+
+
+def git_common_dir(cwd: Path) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def write_access_args(cwd: Path, extra_dirs: list[str]) -> list[str]:
+    """What the implementer needs beyond its worktree: the repository's git dir (a linked worktree keeps its index
+    and objects there, so committing was denied without it), any configured `add_dirs` (e.g. a package cache), and
+    network access for installing test dependencies."""
+    dirs = [d for d in [git_common_dir(cwd), *extra_dirs] if d]
+    args = [arg for d in dict.fromkeys(dirs) for arg in ("--add-dir", d)]
+    return [*args, "-c", "sandbox_workspace_write.network_access=true"]
 
 
 def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
@@ -103,6 +123,8 @@ class CodexRuntime(Adapter):
         ]
         if "--ignore-user-config" in argv:
             argv += carried_settings()
+        if capability != READ_ONLY:
+            argv += write_access_args(Path(cwd), [str(d) for d in self.overrides.get("add_dirs", [])])
         if model:
             argv += ["-m", model]
         if profile:

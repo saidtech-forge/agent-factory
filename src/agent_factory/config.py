@@ -134,7 +134,7 @@ RUNTIME_STRING_KEYS = frozenset(
     {"kind", "binary", "model", "prompt", "output", "usage", "prompt_via", "read_only_agent", "write_agent"}
 )
 RUNTIME_LIST_KEYS = frozenset(
-    {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv"}
+    {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv", "add_dirs"}
 )
 RUNTIME_INT_KEYS = frozenset({"max_turns"})
 RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
