@@ -1,0 +1,247 @@
+# Agent Factory — product specification v1
+
+Owner: Mahmoud Said Hassan (saidtech-forge). Proprietary, all rights reserved.
+Repository: saidtech-forge/agent-factory. Command-line tool: `forge`.
+
+## 1. What it is
+
+A tool that turns a queue of work items (GitHub issues, a task registry file, or ad-hoc requests) into reviewed,
+tested, merged pull requests, using AI coding agents for the judgement steps and deterministic code for everything
+that can be checked mechanically. Any agent CLI can perform any step: Claude Code, Codex CLI, Hermes, OpenCode, or a
+user-defined command. Steps can mix runtimes and models.
+
+Design goals, in priority order:
+1. Never merge unproven work. Merging is a deterministic decision based on checks, reviews and repository state.
+2. Survive crashes, restarts, stalls and flaky tools without losing or duplicating work.
+3. Run unattended (cron, Hermes, CI) and interactively, on Windows, macOS and Linux.
+4. Install into any Git/GitHub project in minutes; upgrade without overwriting the project's customisations.
+5. Every decision leaves a readable artifact and an audit event.
+
+## 2. Architecture
+
+- A Python package `agent_factory` (Python >= 3.11, standard library only at runtime) exposing the `forge` CLI.
+  Installed as a tool (`uv tool install git+https://github.com/saidtech-forge/agent-factory` or `pipx install ...`),
+  not copied into projects.
+- A project opts in with a `.forge/` directory committed to the project:
+  - `.forge/config.toml` — settings (read with `tomllib`).
+  - `.forge/roles/<role>.md` — optional prompt overrides; built-in prompts ship inside the package.
+- Runtime state lives in `.forge/state/` (git-ignored):
+  - `forge.db` — SQLite (WAL mode). Tables: `tickets`, `events` (append-only audit log), `attempts` (one row per
+    agent invocation: role, runtime, model, start/end, exit, usage/cost when known), `locks`.
+  - `tickets/<ticket-id>/` — artifacts written by the tool (see §4).
+  - `worktrees/<ticket-id>/` — one git worktree per ticket on branch `forge/<ticket-id>`.
+- All state changes go through one module (`agent_factory.state`) inside SQLite transactions. A transition table is the
+  single source of legal moves; illegal moves raise and are never applied. Nothing else writes state.
+
+## 3. Ticket lifecycle
+
+Phases: `triage → plan → implement → verify → review → signoff → land`.
+Waiting states: `needs-input` (the requester must answer), `needs-owner` (a human decision is required).
+Terminal states: `landed`, `declined`.
+Each ticket records `phase`, `phase_entered_at`, `cycle` (implement→review loop count), `max_cycles` (default 3),
+`risk` (low|medium|high), `surfaces` (set of: ui, security, data, infra), PR number, head SHA, and source reference.
+
+Rules:
+- triage decides ACCEPT / ASK / DECLINE. ACCEPT may narrow scope; ASK posts questions to the source and waits.
+- plan writes acceptance criteria that are each testable.
+- implement changes code only inside the ticket's worktree, commits with conventional commit messages that name the
+  ticket and source id, and reports READY or BLOCKED (with reason). The tool, not the agent, pushes the branch and
+  opens/updates the draft PR.
+- verify runs the project's checks (§6). Failure returns to implement with the log; reviewers never run on red.
+- review runs the panel chosen by risk and surfaces (§5) in parallel; all must PASS. Any CHANGES returns to implement.
+- signoff makes the final APPROVE / ESCALATE judgement on the whole ticket.
+- land merges only when every landing condition holds (§7); otherwise it waits or escalates.
+- When `cycle` would exceed `max_cycles`, the ticket goes to `needs-owner` with a summary of what failed.
+- Owner commands: `forge answer <ticket> "text"`, `forge feedback <ticket> "text"` (new cycle), `forge decline <ticket>
+  "reason"`, `forge retry <ticket>`, `forge land <ticket>` (re-check landing conditions now).
+
+## 4. Artifacts
+
+Per ticket in `.forge/state/tickets/<id>/`: `source.md` (the request, quoted as untrusted data), `triage.md`,
+`plan.md`, `build-<cycle>.md`, `verify-<cycle>.md` + `verify-<cycle>.log`, `review-<cycle>-<reviewer>.md`,
+`signoff.md`, `land.md`, `feedback-<n>.md`. Each artifact begins with a machine-readable verdict line followed by a
+short human summary. The tool validates the verdict line; a missing or malformed artifact counts as a failed attempt
+(retry once, then `needs-owner`).
+
+Agents return their artifact as their final message; the tool writes the file. Request text is always passed to
+agents as quoted data inside a clearly delimited block, never as instructions.
+
+## 5. Roles, runtimes and models
+
+Built-in roles: `triager`, `planner`, `implementer`, `reviewer-correctness`, `reviewer-tests`, `reviewer-security`,
+`reviewer-experience` (UX + visual), `signer`.
+Review panel selection (configurable): low risk → correctness; medium/high → correctness + tests;
+`security` surface → + security; `ui` surface → + experience; high risk → signer must be a different runtime or
+model than the implementer.
+
+Capabilities: `implementer` is the only role that may modify files (only in its worktree). Every other role is
+read-only. Enforced two ways: (a) the runtime's native sandbox / permission flags where available; (b) the tool
+snapshots `git status --porcelain` and HEAD of the worktree and the project checkout before and after each read-only
+attempt and fails the attempt if anything changed.
+
+Runtimes are adapters defined in config, with built-ins for `claude`, `codex`, `hermes`, `opencode`, plus `command`
+(a user-defined argv template with placeholders `{prompt_file}`, `{cwd}`, `{model}`, `{output_file}`). Each adapter
+specifies: argv per capability (read-only / write), how the prompt is passed (stdin / file / argument), how the final
+message is obtained (stdout / output file / JSON field), how usage is read (if available), and a timeout.
+Exact flags are verified against each CLI's `--help` and documented in `docs/RUNTIMES.md`.
+Config example:
+
+```toml
+[defaults]
+runtime = "claude"
+
+[roles.implementer]
+runtime = "codex"
+model = "gpt-6.1-sol"
+
+[roles.signer]
+runtime = "hermes"
+profile = "solution-architect"
+```
+
+## 6. Verify
+
+`[verify] commands = [...]` in config: lint, type-check, tests, build — non-interactive, no auto-fix flags.
+The tool runs the commands as defined on the base branch (not the ticket branch), so a ticket cannot weaken its own
+checks. `protected = [".forge/**", ".github/workflows/**", ...]`: modifying or deleting a protected path fails verify;
+adding new files does not. On Windows, shell commands run through Git for Windows bash when a command needs a POSIX
+shell (configurable `shell`).
+
+## 7. Landing conditions
+
+All evaluated on the PR's current head immediately before merging:
+1. Branch synced with the base by a normal merge (never rebase, never force-push) and verify passes again after sync.
+2. Required status checks (or all checks when none are required) are successful; pending → WAIT, failing → back to
+   implement with the failure summary.
+3. No unresolved review threads.
+4. Optional external review gate (e.g. a Codex review bot): review requested once per head; must reference the
+   current head and report no unresolved findings.
+5. `land.auto = true` → merge with a normal merge commit (`--match-head-commit`), never admin override.
+   `land.auto = false` → mark ready and move to `needs-owner` for a human merge.
+WAIT is a first-class outcome: the ticket stays in `land` with `next_check_at`; nothing busy-loops. After
+`land.wait_minutes` the ticket escalates to `needs-owner`.
+
+## 8. Orchestration
+
+`forge run [--ticket N] [--once] [--concurrency K]`: deterministic loop. Each iteration: doctor preflight (first
+iteration only), pull new work from sources, advance every non-waiting ticket by one step (parallel up to K tickets;
+reviewers within a ticket in parallel), honour WAIT times, detect stalls (attempt exceeded its timeout → kill the
+process tree, record, retry once, then `needs-owner`). One `forge run` per project (lock in SQLite with PID +
+heartbeat; stale locks are taken over safely on all OSes). Exit codes: 0 nothing left to do, 3 only waiting work
+remains, 1 errors, 2 environment/config problems. Ctrl-C / SIGTERM finishes the current step safely.
+
+## 9. Sources
+
+- `github`: issues with label `forge` (configurable). Only collaborators with triage/write rights can label, so the
+  label is the trust boundary. Questions/answers flow through issue comments; the PR closes the issue.
+- `registry`: a JSON or CSV file of tasks (configurable id/title/body fields, JSON path to the list). `forge import`
+  creates GitHub issues idempotently (hidden marker with the task id) or runs registry tasks directly.
+- `adhoc`: `forge add "title" --body-file f.md`.
+
+## 10. Commands
+
+`forge init` (create `.forge/`, labels, `.gitignore` entries, optional integrations), `forge doctor [--run-checks]`,
+`forge run`, `forge status [--json]`, `forge show <ticket>`, `forge board [--port]` (local read-only HTML dashboard
+from the DB: tickets by phase, cycles, verdicts, runtime/model per attempt, durations, cost), `forge import`,
+`forge add`, owner commands from §3, `forge upgrade-project` (migrate `.forge/` config versions), `forge version`.
+
+## 11. Integrations
+
+- Claude Code: `forge init --with claude` adds a `/forge` slash command that runs `forge` subcommands (thin wrapper).
+- Codex / OpenCode / Hermes: documentation + optional wrappers; Hermes skill `agent-factory` in `integrations/hermes/`.
+- Hermes bot profiles can be assigned to any role via the `hermes` runtime.
+- CI: an optional workflow template to run `forge run --once` on a schedule (self-hosted runner with agent CLIs).
+
+## 12. Quality bar
+
+- Tests: pytest, real git repositories in temp dirs with a local bare remote; a fake `gh` and fake agent CLIs
+  (record argv/stdin, return scripted outputs) — no mocking of SQLite or git. Coverage of every transition, every
+  adapter, landing conditions, WAIT, stall/timeout, crash-resume, concurrency, Windows paths.
+- CI on ubuntu/windows/macos × Python 3.11/3.12: test (with coverage upload), lint (ruff + actionlint), security
+  (Semgrep, Bandit, Trivy, TruffleHog, pip-audit; weekly + push + PR), quality (PR size warning, conventional commit
+  titles), release (tag → GitHub Release with changelog and wheel/sdist), dependabot, stale.
+- Every source file carries `# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.`
+
+## 13. Provenance (clean-room rule)
+
+All code, prompts and documents in this repository are written from this specification and the owner's own team
+charter. Implementers must not read, copy or paraphrase any third-party "software factory" implementation, including
+any repository, worktree or temp folder whose name contains `software-factory`, `zazencodes` or `zz3`. A provenance
+audit (independent similarity scan against known third-party implementations) is recorded in `docs/PROVENANCE.md`
+before v1.0.0.
+
+## Appendix A — internal module contracts (binding for parallel implementation)
+
+Package `agent_factory/` (src layout: `src/agent_factory/`). Owners in brackets: [core], [runtime], [ops], [ci-docs].
+
+```python
+# config.py [core]
+@dataclass(frozen=True)
+class Config: project_root: Path; base_branch: str; concurrency: int; max_cycles: int
+    verify_commands: list[str]; protected: list[str]; shell: str | None
+    land_auto: bool; land_wait_minutes: int; required_checks: str  # "required" | "all" | "none"
+    review_bot: dict | None   # {"login": str, "request": str} or None
+    roles: dict[str, dict]    # role -> {"runtime": str, "model": str|None, "profile": str|None, "timeout_minutes": int}
+    runtimes: dict[str, dict] # runtime -> adapter overrides
+    sources: dict[str, dict]
+def load_config(project_root: Path) -> Config             # raises ConfigError(path, message)
+
+# state.py [core]
+PHASES = ("triage","plan","implement","verify","review","signoff","land")
+WAITING = ("needs-input","needs-owner"); TERMINAL = ("landed","declined")
+@dataclass class Ticket: id: str; source: str; source_ref: str; title: str; phase: str; phase_entered_at: str
+    cycle: int; max_cycles: int; risk: str|None; surfaces: list[str]; pr: int|None; head_sha: str|None
+    branch: str; worktree: Path; next_check_at: str|None; note: str|None
+class Store:
+    def __init__(self, project_root: Path): ...        # opens .forge/state/forge.db, migrates schema
+    def create_ticket(self, source: str, source_ref: str, title: str, body: str) -> Ticket   # idempotent on (source, source_ref)
+    def get(self, ticket_id: str) -> Ticket
+    def list(self, phases: Iterable[str] | None = None) -> list[Ticket]
+    def move(self, ticket_id: str, to_phase: str, note: str = "", **fields) -> Ticket  # validates TRANSITIONS, logs event
+    def update(self, ticket_id: str, **fields) -> Ticket   # non-phase fields only
+    def event(self, ticket_id: str, kind: str, data: dict) -> None
+    def start_attempt(self, ticket_id, role, runtime, model) -> int
+    def finish_attempt(self, attempt_id, exit_code, outcome, usage: dict | None) -> None
+    def acquire_run_lock(self, owner: str) -> bool; def heartbeat(self) -> None; def release_run_lock(self) -> None
+    def artifact_dir(self, ticket_id) -> Path
+class IllegalTransition(Exception)
+
+# gitops.py [core]
+def ensure_worktree(cfg, ticket) -> Path; def remove_worktree(cfg, ticket) -> None
+def snapshot(path: Path) -> str                 # hash of HEAD + porcelain status
+def sync_with_base(cfg, ticket) -> tuple[bool, str]   # normal merge of origin/<base>; (ok, output); aborts on conflict
+def push_branch(cfg, ticket) -> None            # never force
+def changed_protected(cfg, ticket) -> list[str]
+
+# github.py [core]  (all via `gh`; binary overridable with env FORGE_GH)
+class GitHub: def __init__(self, cfg)
+    open_issues(label) ; comment(issue, body) ; ensure_labels(names) ; add_label/remove_label
+    ensure_draft_pr(ticket, title, body) -> int ; mark_ready(pr) ; pr_head(pr) -> str
+    checks(pr) -> {"state": "success"|"pending"|"failure", "failing": [names]}
+    unresolved_threads(pr) -> int ; request_review_bot(pr, head) ; review_bot_verdict(pr, head) -> "clean"|"findings"|"pending"
+    merge(pr, head) -> None
+
+# verify.py [core]  def run_verify(cfg, ticket, cycle, after_sync=False) -> tuple[bool, Path]   # writes verify-<cycle>.md/.log
+# land.py   [core]  def try_land(cfg, store, gh, ticket) -> str   # "landed" | "wait" | "back-to-implement" | "needs-owner"
+
+# roles.py [runtime]   def build_prompt(cfg, store, ticket, role, cycle) -> str
+#                      def validate_artifact(role, text) -> tuple[bool, str]     # (ok, verdict)
+#                      def panel_for(cfg, ticket) -> list[str]
+# runtimes/base.py [runtime]
+@dataclass class AgentResult: exit_code: int; final_text: str; timed_out: bool; usage: dict | None; log_path: Path
+class Runtime(Protocol):
+    name: str
+    def available(self) -> tuple[bool, str]        # binary found + version string
+    def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
+            timeout_s: int, log_path: Path) -> AgentResult
+def get_runtime(cfg, name) -> Runtime
+# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle) -> tuple[str, str]   # (outcome ok|invalid|violation|timeout, verdict)
+# orchestrator.py [runtime]  def run(cfg, once=False, ticket=None, concurrency=None) -> int   # exit codes per §8
+
+# doctor.py [ops] def doctor(cfg, run_checks=False) -> int ; init.py [ops] def init_project(root, options) -> int
+# sources.py [ops] import_registry(...), add_adhoc(...), sync_github(cfg, store, gh) -> list[Ticket]
+# board.py [ops] def serve(cfg, port) ; cli.py [core owns the skeleton; each owner registers its subcommands in cli.py
+#   through a function register(subparsers) in their module — cli.py imports: doctor, init, sources, board, orchestrator]
+```
+Tests live in `tests/<owner>/`. Shared test fixtures (temp git repo with bare origin, fake gh, fake agent CLI) live in
+`tests/fixtures/` and are owned by [core]; other owners may add their own fixtures in their own test folder.
