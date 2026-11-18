@@ -347,7 +347,7 @@ Differences from the Mahmoud OS router, on purpose:
 | Mahmoud OS bridge | Agent Factory JEV |
 |---|---|
 | Routes free-text requests to workflow versions by keyword (MOS bridge/routes.py:180-194) | Routes accepted tickets to pipeline templates by structured facts |
-| Several matches → `assisted`, no match → LLM fallback or `human` (MOS bridge/classifier.py:95-116) | Several matches → strictest by declared order; no match → `default` template; classifier agent optional and constrained |
+| Several matches → `assisted`, no match → LLM fallback or `human` (MOS bridge/classifier.py:95-116) | Several matches → most specific template, then strictest by declared order; high risk or `security` → strictest; no match → `default` template; classifier agent optional and constrained to tied candidates |
 | LLM prompt interpolates the raw request (MOS bridge/classifier.py:125-131) | Classifier sees facts and the request only inside the nonce data block |
 
 ### 6.2 Facts (deterministic first)
@@ -370,7 +370,7 @@ among templates whose `trust_labels = true`, and they can never lower `risk` bel
 ```toml
 [jev]
 default_template = "standard"
-on_ambiguous = "strictest"       # strictest | classifier
+on_ambiguous = "strictest"       # strictest | classifier (applies only to equally specific matches)
 classifier = false               # optional router agent, only used when on_ambiguous = "classifier"
 
 [jev.labels]
@@ -380,7 +380,7 @@ classifier = false               # optional router agent, only used when on_ambi
 "size/L" = { size = "l" }
 
 [jev.templates.lean]
-order = 10                       # lower = stricter; ties are a config error
+order = 20                       # lower = stricter; duplicate orders are a config error
 trust_labels = true
 match = { risk = ["low"], size = ["xs", "s"], type = ["docs", "chore", "test", "fix"], surfaces = [] }
 groups = { implementer = "cheap-coders", planner = "reviewers", "reviewer-*" = "reviewers" }
@@ -393,7 +393,7 @@ upgrade_if = { lines_changed = 300, files_changed = 15, paths = ["src/**/auth/**
 upgrade_to = "standard"
 
 [jev.templates.standard]
-order = 20
+order = 10
 match = { risk = ["low", "medium"] }
 groups = { implementer = "coders", "reviewer-*" = "reviewers", signer = "signers" }
 signoff = "signer"
@@ -421,12 +421,21 @@ template with a lower `order` (stricter), budgets positive, `skills_max` 0-10, `
 1. A template matches when every key in `match` contains the fact's value (`surfaces = []` means "no surfaces"), or when
    `any_surface` intersects the ticket's surfaces.
 2. Exactly one match → that template, `source=rules`.
-3. Several matches → the one with the lowest `order` (strictest), `source=rules-strictest`; or, with
-   `on_ambiguous = "classifier"`, the router agent picks among the matches (6.5).
-4. No match → `default_template`, `source=default`.
-5. The result is written to `route.md`, event `route.decided {template, source, facts, candidates}`, and
+3. Several matches → the most **specific** one wins, `source=rules-specific`. Specificity = number of keys in `match`,
+   plus one when `any_surface` is set. Narrow templates (such as `lean`) can therefore coexist with broad catch-alls
+   (such as `standard`) without being shadowed.
+4. Several matches with equal top specificity → the lowest `order` (strictest), `source=rules-strictest`; or, with
+   `on_ambiguous = "classifier"`, the router agent picks among those tied matches (6.5).
+5. Safety override: a `high` risk ticket, or one whose surfaces include `security`, always gets the strictest matching
+   template regardless of specificity.
+6. No match → `default_template`, `source=default`.
+7. The result is written to `route.md`, event `route.decided {template, source, facts, candidates}`, and
    `tickets.route`; the template's budget and `max_cycles` are copied onto the ticket (`tickets.budget` JSON,
    `max_cycles`) so later config edits do not change a ticket mid-flight.
+
+With the example in 6.3: a low-risk `xs` docs ticket matches `lean` (specificity 4) and `standard` (1) → `lean`; a
+medium-risk ticket touching `security` matches `standard` and `critical` → `critical` (override); a high-risk ticket
+matches only `critical`.
 
 **Upgrade at verify → review.** After a green verify, the tool computes `git diff --stat origin/<base>...HEAD` (the
 same data reviewers get, AF pr5:roles.py:216-226). If any `upgrade_if` threshold is exceeded the ticket moves to
@@ -438,7 +447,8 @@ downgrade path.
 A read-only built-in role `router`. Prompt: the candidate template names with their `match` blocks, the facts, and the
 request inside the nonce data block. Verdict: `VERDICT: ROUTE template=critical` or `VERDICT: ABSTAIN`. The tool
 accepts the pick only if it is one of the matched candidates; otherwise (or on ABSTAIN, invalid output, timeout) it
-uses the strictest candidate. The classifier never runs when rules give one answer, so most tickets cost nothing extra.
+uses the strictest of the tied candidates. The classifier never runs when rules give one answer, so most tickets cost
+nothing extra.
 
 ### 6.6 Monotone scrutiny (what a template may and may not change)
 
@@ -484,8 +494,8 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 - WAIT / `needs-owner`: budget exhaustion → `needs-owner`; run/day caps → exit 3 with tickets untouched.
 - Security: facts come from the triager (a read-only role) and labels gated by `trust_labels`; requester text never
   lowers risk; the classifier is constrained to matched candidates; the route is recorded before use.
-- Board: route column with source (`rules`, `rules-strictest`, `classifier`, `default`, `override`), upgrade marker,
-  budget bar (USD and attempts, with `estimated` share shaded).
+- Board: route column with source (`rules`, `rules-specific`, `rules-strictest`, `classifier`, `default`,
+  `override`), upgrade marker, budget bar (USD and attempts, with `estimated` share shaded).
 - CLI: `forge route <ticket> [--explain]` (facts, candidates, rule that fired), `forge reroute <ticket> --template T`
   (owner override, only to a stricter template unless `--force`, event `route.override`), `forge budget [<ticket>]
   [--add USD]`.
@@ -1004,7 +1014,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
-| J2 | Template matcher, strictest tie-break, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | One/none/many matches; property test: panel ⊇ baseline for every template and ticket |
+| J2 | Template matcher (specificity, strictest tie-break, safety override), `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
 | J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs |
 | J4 | Upgrade at verify → review by diffstat | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; no downgrade path exists |
 | J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Ticket cap → `needs-owner` with spend in the note; run cap → exit 3 with tickets untouched; Codex tokens priced; unknown usage estimated |
