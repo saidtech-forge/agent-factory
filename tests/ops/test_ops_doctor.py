@@ -203,6 +203,12 @@ def test_run_checks_read_base_branch_config(ready: Path) -> None:
     assert "check `exit 9`" not in checks
 
 
+def test_run_checks_fail_when_commands_rewrite_tracked_files(ready: Path) -> None:
+    checks = by_name(collect(ready, make_cfg(ready, verify_commands=["echo changed > README.md"]), run_checks=True))
+    assert checks["check `echo changed > README.md`"].status == "PASS"
+    assert checks["run-checks"].status == "FAIL" and "README.md" in checks["run-checks"].detail
+
+
 def test_run_checks_use_the_base_shell_and_the_pipeline_runner(ready: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from agent_factory import verify
 
