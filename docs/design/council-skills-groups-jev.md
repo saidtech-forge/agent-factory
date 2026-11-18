@@ -399,7 +399,7 @@ classifier = false               # optional router agent, only used when on_ambi
 "size/L" = { size = "l" }
 
 [jev.weight]                     # task weight per role → model tier (6.4); templates may override with `weight`
-triage = "light"
+triager = "light"
 router = "light"
 skill-ranker = "light"
 planner = "heavy"
@@ -464,10 +464,19 @@ template with a lower `order` (stricter), budgets positive and `usd` ≤ `[budge
 7. Task weight per role = `[jev.weight]` overlaid by the template's `weight`. Safety floor: on a `high` risk ticket,
    or one whose surfaces include `security`, no role is below `standard`, and `planner`, `signer` and `council` are
    `heavy`. A requester label can never lower a weight. Triage, the router and the skill ranker run before or outside
-   the route, so they always use their `[jev.weight]` value.
-8. The result is written to `route.md`, event `route.decided {template, weights, source, facts, candidates}`, and
-   `tickets.route` (JSON `{template, weights}`); the template's budget and `max_cycles` are copied onto the ticket
-   (`tickets.budget` JSON, `max_cycles`) so later config edits do not change a ticket mid-flight.
+   the route, so they always use their `[jev.weight]` value. Weight keys name built-in roles (`triager`, `planner`,
+   `implementer`, `reviewer-*`, `signer`, and the P0.5 roles `council`, `router`, `skill-ranker`); an unknown key is a
+   config error, never silently ignored.
+8. The result is written to `route.md`, event `route.decided {template, weights, source, facts, candidates}`, and a
+   **resolved route snapshot** in `tickets.route` (JSON): for the chosen template and for every template on its
+   `upgrade_to` chain, the name, `order`, role `groups`, `panel_extra`, `signoff`, `weights`, `skills_max`, `budget`,
+   `max_cycles`, `upgrade_if` and `upgrade_to`, plus a SHA-256 of that JSON. The current template's budget and
+   `max_cycles` are also copied to `tickets.budget` and `tickets.max_cycles`. From then on every decision for the
+   ticket (panel, signoff mode, groups, weights, skills, upgrades) reads the snapshot, never the live template
+   definitions, so editing or removing a template (for example `signer+council` → `signer`) cannot change an in-flight
+   ticket. Only `forge reroute` re-resolves a ticket against the current config (event `route.override` with the old
+   and new hashes). Groups are referenced by name; if a snapshotted group no longer exists, the step goes to
+   `needs-owner` naming the group.
 
 With the example in 6.3: a low-risk `xs` docs ticket matches `lean` (specificity 4) and `standard` (1) → `lean`; a
 medium-risk ticket touching `security` matches `standard` and `critical` → `critical` (override); a high-risk ticket
@@ -482,8 +491,8 @@ or any changed path matches a glob in `T.upgrade_if.paths`. The upgrade is appli
 diffstat until it reaches a fixed point, and only then does `panel_for()` run:
 
 ```
-T = ticket's current template
-while T has upgrade_if and any threshold of T is exceeded by the diffstat:
+T = ticket's current template, read from the route snapshot
+while T has upgrade_if and any threshold of T is exceeded by the diffstat:   # T.upgrade_to also comes from the snapshot
     T = T.upgrade_to                     # event route.upgraded {from, to, threshold, value}
 use T for panel, signoff, groups, weights, skills_max, budget and max_cycles
 ```
@@ -491,7 +500,7 @@ use T for panel, signoff, groups, weights, skills_max, budget and max_cycles
 Termination: config validation (6.3) requires every `upgrade_to` to have a strictly lower `order` than its source, and
 `order` values are unique, so each hop strictly decreases `order` and no template is visited twice. The loop therefore
 stops after at most (number of templates − 1) hops; the implementation also asserts that bound. Once the loop stops,
-the final template's settings replace the ticket's route snapshot in one `update()` (`tickets.route`, `tickets.budget`,
+the final template becomes the snapshot's current template in one `update()` (`tickets.route`, `tickets.budget`,
 `max_cycles`); spend and the cycle count so far still count against the new limits. Upgrades only go to stricter
 templates; there is no downgrade path. The check runs after every green verify, so a ticket that grows in a later
 cycle is upgraded then.
@@ -568,7 +577,7 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 - CLI: `forge route <ticket> [--explain]` (facts, candidates, rule that fired), `forge reroute <ticket> --template T`
   (owner override, only to a stricter template unless `--force`, event `route.override`), `forge budget [<ticket>]
   [--add USD]`.
-- Data model: `tickets.route TEXT` (JSON `{template, weights}`), `tickets.budget TEXT` (JSON limits), both added to
+- Data model: `tickets.route TEXT` (JSON resolved route snapshot, 6.4 rule 8), `tickets.budget TEXT` (JSON limits), both added to
   `UPDATE_FIELDS`. Artifact `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts, per-role weights and the
   matching rule. Events `route.decided`,
   `route.upgraded`, `route.override`, `budget.blocked`, `budget.raised`.
@@ -1154,7 +1163,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
-| J2 | Template matcher (specificity, strictest tie-break, safety override) and per-role task weight, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4, including their weights; the high-risk floor (no role below `standard`; planner, signer, council `heavy`) holds for every template; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
+| J2 | Template matcher (specificity, strictest tie-break, safety override) and per-role task weight, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4, including their weights; the high-risk floor (no role below `standard`; planner, signer, council `heavy`) holds for every template; the complete 6.3 example, including `[jev.weight]`, passes validation and an unknown weight key (e.g. `triage`) raises `ConfigError`; editing or removing a template after routing (e.g. `signer+council` → `signer`) leaves the in-flight ticket's panel, signoff, weights and upgrade chain unchanged until `forge reroute`; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
 | J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs, its `light` roles on the cheapest member and planner/signer on the strongest |
 | J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; no downgrade path exists |
 | J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
