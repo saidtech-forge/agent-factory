@@ -28,6 +28,7 @@ from typing import Any
 from agent_factory import agent, roles
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
+DOCTOR_FAIL = 2  # doctor exits 1 for WARN-only, 2 when any check FAILs
 ACTIVE_PHASES = ("triage", "plan", "implement", "verify", "review", "signoff", "land")
 TERMINAL_PHASES = ("landed", "declined")
 HEARTBEAT_SECONDS = 20.0
@@ -141,9 +142,13 @@ class Orchestrator:
         restore = self._install_signal_handlers()
         try:
             self.recover_interrupted()
-            if self.deps.doctor.doctor(self.cfg, run_checks=False) != 0:
+            preflight = self.deps.doctor.doctor(self.cfg, run_checks=False)
+            if preflight >= DOCTOR_FAIL:
                 self.say("forge run: doctor preflight failed; fix the environment and retry")
                 return EXIT_ENV
+            if preflight:
+                self.say("forge run: doctor preflight reported warnings (listed above); continuing")
+                self.main_store.event(None, "preflight.warn", {"doctor_exit": preflight})
             while not self.stop.is_set():
                 self.pull_sources()
                 actionable = self.actionable()

@@ -1,8 +1,10 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 import os
+import stat
 
 import pytest
 
+from agent_factory import gitops
 from agent_factory.gitops import (
     GitError,
     changed_protected,
@@ -44,6 +46,47 @@ def test_worktree_lifecycle(setup):
     assert repo.git("rev-parse", "HEAD", cwd=again) == work
     remove_worktree(cfg, ticket)
     remove_worktree(cfg, ticket)  # idempotent
+
+
+def test_remove_worktree_clears_read_only_files(setup):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    cache = path / ".pytest_cache" / "v" / "cache"
+    cache.mkdir(parents=True)
+    locked = cache / "lastfailed"
+    locked.write_text("{}", encoding="utf-8")
+    os.chmod(locked, stat.S_IREAD)
+    os.chmod(cache, stat.S_IREAD | stat.S_IEXEC)
+    assert remove_worktree(cfg, ticket) == []
+    assert not path.exists()
+
+
+def test_rmtree_clears_read_only_bits(tmp_path):
+    tree = tmp_path / "wt" / "objects"
+    tree.mkdir(parents=True)
+    pinned = tree / "pack.idx"
+    pinned.write_bytes(b"x")
+    os.chmod(pinned, stat.S_IREAD)
+    os.chmod(tree, stat.S_IREAD | stat.S_IEXEC)
+    gitops._rmtree(tmp_path / "wt")
+    assert not (tmp_path / "wt").exists()
+
+
+def test_remove_worktree_reports_what_it_could_not_delete(setup, monkeypatch):
+    repo, cfg, store, ticket = setup
+    stuck = ticket.worktree / ".pytest_cache" / "README.md"
+    stuck.parent.mkdir(parents=True)
+    stuck.write_text("held open", encoding="utf-8")
+    attempts = []
+
+    def denied(path):
+        attempts.append(path)
+        raise PermissionError(13, "Access is denied", str(stuck))
+
+    monkeypatch.setattr(gitops, "_rmtree", denied)
+    assert remove_worktree(cfg, ticket, attempts=3, delay=0) == [str(stuck)]
+    assert len(attempts) == 3, "removal is retried before giving up"
+    assert stuck.exists()
 
 
 def test_worktree_resumes_from_the_remote_branch(setup):

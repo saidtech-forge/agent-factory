@@ -325,9 +325,18 @@ def test_lock_held_by_live_process_exits_2(project):
 
 
 def test_doctor_failure_exits_2(project):
-    Doctor.result = 1
+    Doctor.result = 2
     code, _, ticket, _, _ = start(project, {})
     assert code == EXIT_ENV and ticket.phase == "triage"
+
+
+def test_doctor_warnings_are_logged_and_the_run_continues(project, capsys):
+    Doctor.result = 1
+    code, store, ticket, _, _ = start(project, {"implementer": [GOOD]})
+    assert code != EXIT_ENV
+    assert ticket.phase != "triage", "a WARN-only preflight must not block the run"
+    assert [e["data"] for e in store.events(kind="preflight.warn")] == [{"doctor_exit": 1}]
+    assert "preflight reported warnings" in capsys.readouterr().out
 
 
 def test_step_exception_is_isolated_and_exits_1(project, monkeypatch):

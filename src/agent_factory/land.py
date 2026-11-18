@@ -11,7 +11,16 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from agent_factory.github import GitHub, GitHubError
-from agent_factory.gitops import GitError, ensure_worktree, git, head_sha, push_branch, remove_worktree, sync_with_base
+from agent_factory.gitops import (
+    GitError,
+    ensure_worktree,
+    git,
+    head_sha,
+    leftover_event,
+    push_branch,
+    remove_worktree,
+    sync_with_base,
+)
 from agent_factory.state import Store, Ticket, artifact_path, from_iso, to_iso, utcnow
 from agent_factory.verify import run_verify
 
@@ -41,7 +50,9 @@ class _Lander:
     def landed(self, reasons: list[str]) -> str:
         self.report("LANDED", reasons)
         self.store.move(self.ticket.id, "landed", "; ".join(reasons))
-        remove_worktree(self.cfg, self.ticket)
+        leftover = remove_worktree(self.cfg, self.ticket)
+        if leftover:
+            self.store.event(self.ticket.id, "worktree.leftover", leftover_event(self.ticket.worktree, leftover))
         return "landed"
 
     def escalate(self, reasons: list[str], verdict: str = "NEEDS-OWNER") -> str:
