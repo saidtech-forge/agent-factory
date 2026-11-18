@@ -102,3 +102,11 @@ the ticket worktree and the project checkout); a change fails the attempt as a `
   afterwards.
 - stdout/stderr go to files, not pipes, so a chatty agent cannot deadlock the runner; both are kept in the attempt
   log next to the prompt file.
+
+## Hermetic runs (found in the sandbox e2e)
+
+- `codex exec` loads `~/.codex/config.toml`, including MCP servers that run outside the sandbox. A user-level Serena
+  server created `.serena/` in the project during a read-only triage, which the snapshot check rejected. Verified on
+  a scratch repo: with `--ignore-user-config` nothing was written; without it `.serena/` appeared. The adapter passes
+  `--ignore-user-config` for both capabilities (auth still comes from `CODEX_HOME`).
+- `claude -p` likewise gets `--strict-mcp-config` for the implementer as well as for read-only roles.

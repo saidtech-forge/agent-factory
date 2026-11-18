@@ -109,6 +109,7 @@ def test_codex_argv_stdin_output_file_and_usage(env):
     assert argv[0] == "exec" and argv[-1] == "-"
     assert argv[argv.index("-s") + 1] == "read-only"
     assert argv[argv.index("-c") + 1] == "approval_policy=never"
+    assert "--ignore-user-config" in argv, "user MCP servers/hooks must not run beside the sandbox"
     assert Path(argv[argv.index("-C") + 1]) == work
     assert argv[argv.index("-m") + 1] == "gpt-x" and argv[argv.index("-p") + 1] == "prof"
     assert "--json" in argv and "-o" in argv
@@ -121,7 +122,7 @@ def test_codex_write_uses_workspace_write(env):
     setup, calls, work, log = env
     setup("codex").run(PROMPT, work, WRITE, None, None, 60, log)
     argv = calls()[0]["argv"]
-    assert argv[argv.index("-s") + 1] == "workspace-write"
+    assert argv[argv.index("-s") + 1] == "workspace-write" and "--ignore-user-config" in argv
 
 
 def test_hermes_file_mode_for_batch_shims_and_multiline_prompts(env):

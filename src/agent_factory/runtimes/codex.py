@@ -9,8 +9,11 @@ from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessO
 
 # approval_policy=never matters: with the user's default on-request policy an escalation request from inside the
 # read-only sandbox was auto-approved and the write happened (verified, see docs/RUNTIMES-facts.md).
-READ_ONLY_ARGS = ["-s", "read-only", "-c", "approval_policy=never"]
-WRITE_ARGS = ["-s", "workspace-write", "-c", "approval_policy=never"]
+# --ignore-user-config keeps runs hermetic: the user's MCP servers and plugin hooks run outside the sandbox (an e2e
+# run had a user-level Serena server create .serena/ in the project, failing the read-only check). Auth still comes
+# from CODEX_HOME; set the model per role or in [runtimes.codex] model.
+READ_ONLY_ARGS = ["-s", "read-only", "-c", "approval_policy=never", "--ignore-user-config"]
+WRITE_ARGS = ["-s", "workspace-write", "-c", "approval_policy=never", "--ignore-user-config"]
 
 USAGE_FIELDS = {
     "input_tokens": "input_tokens",
