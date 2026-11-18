@@ -227,6 +227,7 @@ def test_import_cli_errors(repo: Path, tmp_path: Path, fake_gh) -> None:
 
 
 def test_add_cli_with_real_store(repo: Path, tmp_path: Path) -> None:
+    (repo / ".forge").mkdir()
     body = tmp_path / "req.md"
     body.write_text("Please add a dark mode.\n", encoding="utf-8")
     code, out, _ = run_cli(
@@ -261,3 +262,15 @@ def test_configured_registry_path_is_relative_to_the_project(repo: Path, tmp_pat
     monkeypatch.chdir(elsewhere)
     code, out, _ = run_cli([forge_sources.register], ["--project", str(repo), "import", "--dry-run"])
     assert code == 0 and "P-1" in out and "W-1" not in out
+
+
+def test_intake_commands_refuse_to_create_state_outside_a_forge_project(repo: Path, tmp_path: Path) -> None:
+    code, _, err = run_cli([forge_sources.register], ["--project", str(repo), "add", "Dark mode", "--body", "x"])
+    assert code == 1 and "not a forge project" in err
+    registry = tmp_path / "tasks.json"
+    registry.write_text(json.dumps([{"id": "A", "title": "One"}]), encoding="utf-8")
+    code, _, err = run_cli(
+        [forge_sources.register], ["--project", str(repo), "import", str(registry), "--to", "registry"]
+    )
+    assert code == 1 and "not a forge project" in err
+    assert not (repo / ".forge").exists(), "no state may be created before forge init"

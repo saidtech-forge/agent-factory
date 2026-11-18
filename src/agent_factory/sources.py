@@ -225,8 +225,11 @@ def sync_github(cfg: Any, store: Any, gh_client: Any) -> list[Any]:
 
 
 def _store(root: Path) -> Any:
+    """The project's ticket store; refuses (SourceError) outside an initialised forge project."""
     from agent_factory.state import Store
 
+    if not (root / ".forge").is_dir():
+        raise SourceError(f"{root} is not a forge project (run `forge init` or pass --project)")
     return Store(root)
 
 
