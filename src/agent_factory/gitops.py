@@ -7,6 +7,7 @@ History is never rewritten: syncing is a normal merge, pushing is never forced.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -153,7 +154,10 @@ def snapshot(path: Path) -> str:
     for code, name in sorted(_status_entries(path), key=lambda entry: entry[1]):
         digest.update(f"{code} {name}\n".encode())
         target = path / name
-        if target.is_file():
+        if target.is_symlink():
+            # Git records the link itself, not what it points to: hash the target path, never follow it.
+            digest.update(f"LINK {os.readlink(target)}\n".encode())
+        elif target.is_file():
             digest.update(hashlib.sha256(target.read_bytes()).digest())
     return digest.hexdigest()
 

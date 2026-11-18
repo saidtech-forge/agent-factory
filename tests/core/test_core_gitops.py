@@ -1,4 +1,6 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+import os
+
 import pytest
 
 from agent_factory.gitops import (
@@ -109,6 +111,22 @@ def test_snapshot_of_the_project_checkout_ignores_forge_state(setup):
     ensure_worktree(cfg, ticket)
     store.event(ticket.id, "note", {})
     assert snapshot(repo.root) == before
+
+
+def test_snapshot_fingerprints_symlinks_without_following_them(setup, tmp_path):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("same bytes\n", encoding="utf-8")
+    link = path / "link"
+    try:
+        os.symlink(tmp_path / "a.txt", link)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not permitted here")
+    first = snapshot(path)
+    link.unlink()
+    os.symlink(tmp_path / "b.txt", link)
+    assert snapshot(path) != first, "retargeting a link to identical content is a change git can see"
 
 
 def test_snapshot_detects_staged_only_changes(setup):
