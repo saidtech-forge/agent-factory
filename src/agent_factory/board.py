@@ -1,0 +1,261 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""`forge board`: a local, read-only HTML dashboard over the state database. No external assets."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import sqlite3
+import sys
+from datetime import UTC, datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from agent_factory.doctor import open_db_readonly, parse_time
+from agent_factory.opsutil import first_line, root_from_args
+
+PHASE_ORDER = (
+    "triage", "plan", "implement", "verify", "review", "signoff", "land",
+    "needs-input", "needs-owner", "landed", "declined",
+)  # fmt: skip
+DEFAULT_PORT = 8765
+CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:"
+
+
+def _pick(row: dict[str, Any], *names: str) -> Any:
+    return next((row[n] for n in names if n in row and row[n] not in (None, "")), None)
+
+
+def _usage(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value: Any) -> float | None:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _attempt(row: dict[str, Any]) -> dict[str, Any]:
+    usage = _usage(_pick(row, "usage", "usage_json"))
+    started = parse_time(_pick(row, "started_at", "start", "start_time", "started"))
+    ended = parse_time(_pick(row, "ended_at", "finished_at", "end", "end_time", "ended", "finished"))
+    cost = _number(_pick({**usage, **row}, "cost_usd", "total_cost_usd", "cost"))
+    tokens = _number(usage.get("total_tokens"))
+    if tokens is None and any(k in usage for k in ("input_tokens", "output_tokens")):
+        tokens = (_number(usage.get("input_tokens")) or 0) + (_number(usage.get("output_tokens")) or 0)
+    return {
+        "id": _pick(row, "id", "attempt_id"),
+        "role": _pick(row, "role"),
+        "runtime": _pick(row, "runtime"),
+        "model": _pick(row, "model"),
+        "started_at": started.isoformat(timespec="seconds") if started else None,
+        "duration_s": round((ended - started).total_seconds(), 1) if started and ended else None,
+        "exit_code": _pick(row, "exit_code", "exit"),
+        "outcome": _pick(row, "outcome", "status"),
+        "verdict": _pick(row, "verdict"),
+        "cost_usd": cost,
+        "tokens": tokens,
+    }
+
+
+def _verdicts(artifact_dir: Path) -> list[dict[str, str]]:
+    if not artifact_dir.is_dir():
+        return []
+    files = sorted((p for p in artifact_dir.glob("*.md") if p.is_file()), key=lambda p: (p.stat().st_mtime, p.name))
+    return [
+        {"artifact": p.name, "verdict": first_line(p.read_text(encoding="utf-8", errors="replace"))[:200]}
+        for p in files
+    ]
+
+
+_READS = {
+    "tickets": "SELECT * FROM tickets ORDER BY rowid",
+    "attempts": "SELECT * FROM attempts ORDER BY rowid",
+}
+
+
+def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    return [dict(r) for r in conn.execute(_READS[table])] if exists else []
+
+
+def snapshot(root: Path) -> dict[str, Any]:
+    """Everything the board shows, as plain JSON-able data. Never writes to the database."""
+    state = Path(root) / ".forge" / "state"
+    db = state / "forge.db"
+    tickets: list[dict[str, Any]] = []
+    attempts: list[dict[str, Any]] = []
+    if db.is_file():
+        conn = open_db_readonly(db)
+        try:
+            tickets, attempts = _rows(conn, "tickets"), _rows(conn, "attempts")
+        finally:
+            conn.close()
+    by_ticket: dict[str, list[dict[str, Any]]] = {}
+    for row in attempts:
+        by_ticket.setdefault(str(_pick(row, "ticket_id", "ticket")), []).append(_attempt(row))
+    cards = []
+    for row in tickets:
+        tid = str(row.get("id"))
+        surfaces = row.get("surfaces")
+        if isinstance(surfaces, str):
+            try:
+                surfaces = json.loads(surfaces)
+            except ValueError:
+                surfaces = [s for s in surfaces.split(",") if s]
+        runs = sorted(by_ticket.get(tid, []), key=lambda a: (a["started_at"] or "", str(a["id"])))
+        cards.append(
+            {
+                "id": tid,
+                "title": row.get("title") or "",
+                "phase": row.get("phase") or "unknown",
+                "phase_entered_at": row.get("phase_entered_at"),
+                "cycle": row.get("cycle"),
+                "max_cycles": row.get("max_cycles"),
+                "risk": row.get("risk"),
+                "surfaces": surfaces or [],
+                "pr": row.get("pr"),
+                "source": row.get("source"),
+                "source_ref": row.get("source_ref"),
+                "next_check_at": row.get("next_check_at"),
+                "note": row.get("note"),
+                "attempts": runs,
+                "verdicts": _verdicts(state / "tickets" / tid),
+                "cost_usd": round(sum(a["cost_usd"] or 0 for a in runs), 4),
+                "duration_s": round(sum(a["duration_s"] or 0 for a in runs), 1),
+            }
+        )
+    phases = list(PHASE_ORDER) + sorted({c["phase"] for c in cards} - set(PHASE_ORDER))
+    all_runs = [a for c in cards for a in c["attempts"]]
+    runtimes: dict[tuple[str, str], dict[str, Any]] = {}
+    for a in all_runs:
+        key = (a["runtime"] or "?", a["model"] or "default")
+        agg = runtimes.setdefault(
+            key, {"runtime": key[0], "model": key[1], "attempts": 0, "duration_s": 0.0, "cost_usd": 0.0}
+        )
+        agg["attempts"] += 1
+        agg["duration_s"] = round(agg["duration_s"] + (a["duration_s"] or 0), 1)
+        agg["cost_usd"] = round(agg["cost_usd"] + (a["cost_usd"] or 0), 4)
+    return {
+        "project": Path(root).resolve().name,
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "has_state": db.is_file(),
+        "phases": [{"phase": p, "tickets": [c for c in cards if c["phase"] == p]} for p in phases],
+        "totals": {
+            "tickets": len(cards),
+            "attempts": len(all_runs),
+            "cost_usd": round(sum(a["cost_usd"] or 0 for a in all_runs), 4),
+            "duration_s": round(sum(a["duration_s"] or 0 for a in all_runs), 1),
+            "by_runtime": sorted(runtimes.values(), key=lambda r: (r["runtime"], r["model"])),
+        },
+    }
+
+
+def _page() -> bytes:
+    return resources.files("agent_factory").joinpath("ops_assets", "board.html").read_bytes()
+
+
+class _BoardServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # SO_REUSEADDR on Windows lets a second server silently share a busy port; claim it exclusively instead.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def make_server(root: Path, port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    root = Path(root)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "forge-board"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
+            return
+
+        def _send(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", CSP)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _host_allowed(self) -> bool:
+            # Rejecting foreign Host headers blocks DNS-rebinding pages from reading the board.
+            bound = self.server.server_address[1]
+            allowed = {f"{name}:{bound}" for name in ("127.0.0.1", "localhost", "[::1]")}
+            return (self.headers.get("Host") or "") in allowed
+
+        def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+            if not self._host_allowed():
+                self._send(HTTPStatus.FORBIDDEN, b"forbidden host\n", "text/plain; charset=utf-8")
+                return
+            path = self.path.split("?", 1)[0]
+            if path in ("/", "/index.html"):
+                self._send(HTTPStatus.OK, _page(), "text/html; charset=utf-8")
+            elif path == "/api/board":
+                try:
+                    body = json.dumps(snapshot(root)).encode("utf-8")
+                except sqlite3.Error as exc:
+                    body = json.dumps({"error": f"state database: {exc}"}).encode("utf-8")
+                    self._send(HTTPStatus.SERVICE_UNAVAILABLE, body, "application/json")
+                    return
+                self._send(HTTPStatus.OK, body, "application/json")
+            else:
+                self._send(HTTPStatus.NOT_FOUND, b"not found\n", "text/plain; charset=utf-8")
+
+        do_HEAD = do_GET  # noqa: N815
+
+    return _BoardServer((host, port), Handler)
+
+
+def serve(cfg: Any, port: int = DEFAULT_PORT) -> None:
+    """Serve the board until interrupted. Binds to 127.0.0.1 only."""
+    server = make_server(Path(cfg.project_root), port)
+    print(f"forge board: http://127.0.0.1:{server.server_address[1]}/  (Ctrl-C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def _command(args: argparse.Namespace) -> int:
+    root = root_from_args(args)
+    if args.json:
+        print(json.dumps(snapshot(root), indent=2))
+        return 0
+    try:
+        serve(SimpleNamespace(project_root=root), args.port)
+    except OSError as exc:
+        print(f"forge board: cannot listen on 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser("board", help="local read-only dashboard of tickets, attempts and costs")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port on 127.0.0.1 (default {DEFAULT_PORT})")
+    parser.add_argument("--json", action="store_true", help="print the board data once instead of serving it")
+    parser.set_defaults(func=_command)

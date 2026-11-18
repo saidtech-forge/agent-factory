@@ -1,0 +1,149 @@
+<!doctype html>
+<!-- Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Factory board</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --dim:#8b949e; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  header { display:flex; gap:24px; align-items:baseline; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0; }
+  .stat { color:var(--dim); } .stat b { color:var(--text); font-weight:600; }
+  #error { color:var(--bad); padding:8px 16px; display:none; }
+  #lanes { display:flex; gap:10px; padding:12px; overflow-x:auto; align-items:flex-start; }
+  .lane { min-width:230px; max-width:280px; flex:1 0 230px; background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+  .lane h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; margin:0; padding:8px 10px; border-bottom:1px solid var(--line); color:var(--dim); display:flex; justify-content:space-between; }
+  .lane.waiting h2 { color:var(--warn); } .lane.done h2 { color:var(--ok); }
+  .card { margin:8px; padding:8px; border:1px solid var(--line); border-radius:5px; cursor:pointer; background:var(--bg); }
+  .card:hover, .card.open { border-color:var(--accent); }
+  .card .id { color:var(--accent); } .card .meta { color:var(--dim); font-size:12px; margin-top:4px; }
+  .empty { color:var(--dim); padding:8px 10px; font-style:italic; }
+  #detail { margin:0 12px 16px; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px; display:none; }
+  #detail h3 { margin:0 0 8px; font-size:14px; }
+  table { border-collapse:collapse; width:100%; margin:6px 0 12px; }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:normal; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  #runtimes { padding:0 12px 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Agent Factory &middot; <span id="project">board</span></h1>
+  <span class="stat">tickets <b id="t-tickets">0</b></span>
+  <span class="stat">attempts <b id="t-attempts">0</b></span>
+  <span class="stat">agent time <b id="t-time">0s</b></span>
+  <span class="stat">cost <b id="t-cost">$0.00</b></span>
+  <span class="stat">updated <b id="t-updated">never</b></span>
+</header>
+<div id="error"></div>
+<div id="lanes"></div>
+<section id="detail"></section>
+<section id="runtimes"></section>
+<script>
+"use strict";
+const WAITING = new Set(["needs-input", "needs-owner"]);
+const DONE = new Set(["landed", "declined"]);
+let selected = null;
+let lastData = null;
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "class") node.className = value; else if (key === "onclick") node.onclick = value; else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+function secs(s) {
+  if (s === null || s === undefined) return "-";
+  if (s < 60) return s.toFixed(1) + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m" + String(Math.round(s % 60)).padStart(2, "0") + "s";
+  return Math.floor(s / 3600) + "h" + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
+}
+function money(v) { return v === null || v === undefined ? "-" : "$" + Number(v).toFixed(2); }
+function outcomeClass(o) { return o === "ok" ? "ok" : (o ? "bad" : ""); }
+function table(headers, rows) {
+  return el("table", {}, el("tr", {}, ...headers.map(h => el("th", {}, h))),
+    ...rows.map(r => el("tr", {}, ...r.map(c => c instanceof Node ? el("td", {}, c) : el("td", {}, c ?? "-")))));
+}
+
+function renderDetail(ticket) {
+  const box = document.getElementById("detail");
+  box.replaceChildren();
+  if (!ticket) { box.style.display = "none"; return; }
+  box.style.display = "block";
+  const pr = ticket.pr ? " · PR #" + ticket.pr : "";
+  box.append(el("h3", {}, ticket.id + " · " + ticket.title));
+  box.append(el("div", { class: "meta" }, "phase " + ticket.phase + " · cycle " + (ticket.cycle ?? "-") + "/" + (ticket.max_cycles ?? "-") +
+    " · risk " + (ticket.risk || "-") + " · surfaces " + ((ticket.surfaces || []).join(", ") || "-") + pr +
+    " · source " + (ticket.source || "-") + ":" + (ticket.source_ref || "-")));
+  if (ticket.note) box.append(el("div", { class: "warn" }, "note: " + ticket.note));
+  if (ticket.next_check_at) box.append(el("div", { class: "meta" }, "next check " + ticket.next_check_at));
+  box.append(el("h3", {}, "Verdicts"));
+  box.append(ticket.verdicts.length ? table(["artifact", "verdict"], ticket.verdicts.map(v => [v.artifact, v.verdict])) : el("div", { class: "empty" }, "no artifacts yet"));
+  box.append(el("h3", {}, "Attempts"));
+  box.append(ticket.attempts.length ? table(["role", "runtime", "model", "started", "duration", "exit", "outcome", "tokens", "cost"],
+    ticket.attempts.map(a => [a.role, a.runtime, a.model || "default", a.started_at, secs(a.duration_s), a.exit_code,
+      el("span", { class: outcomeClass(a.outcome) }, a.outcome ?? "running"), a.tokens ?? "-", money(a.cost_usd)]))
+    : el("div", { class: "empty" }, "no agent attempts yet"));
+}
+
+function render(data) {
+  lastData = data;
+  document.getElementById("project").textContent = data.project;
+  document.getElementById("t-tickets").textContent = data.totals.tickets;
+  document.getElementById("t-attempts").textContent = data.totals.attempts;
+  document.getElementById("t-time").textContent = secs(data.totals.duration_s);
+  document.getElementById("t-cost").textContent = money(data.totals.cost_usd);
+  document.getElementById("t-updated").textContent = data.generated_at;
+  const lanes = document.getElementById("lanes");
+  lanes.replaceChildren();
+  let current = null;
+  for (const lane of data.phases) {
+    const cls = "lane" + (WAITING.has(lane.phase) ? " waiting" : DONE.has(lane.phase) ? " done" : "");
+    const box = el("div", { class: cls, "data-phase": lane.phase }, el("h2", {}, el("span", {}, lane.phase), el("span", {}, lane.tickets.length)));
+    if (!lane.tickets.length) box.append(el("div", { class: "empty" }, "empty"));
+    for (const t of lane.tickets) {
+      if (t.id === selected) current = t;
+      const last = t.attempts.length ? t.attempts[t.attempts.length - 1] : null;
+      box.append(el("div", { class: "card" + (t.id === selected ? " open" : ""), "data-ticket": t.id,
+        onclick: () => { selected = selected === t.id ? null : t.id; render(lastData); } },
+        el("div", {}, el("span", { class: "id" }, t.id), " ", t.title),
+        el("div", { class: "meta" }, "cycle " + (t.cycle ?? "-") + " · " + t.attempts.length + " attempts · " + secs(t.duration_s) + " · " + money(t.cost_usd)),
+        last ? el("div", { class: "meta" }, "last: " + last.role + " on " + last.runtime + (last.model ? "/" + last.model : "")) : null));
+    }
+    lanes.append(box);
+  }
+  renderDetail(current);
+  const rt = document.getElementById("runtimes");
+  rt.replaceChildren(el("h3", {}, "Runtimes and models"),
+    data.totals.by_runtime.length ? table(["runtime", "model", "attempts", "agent time", "cost"],
+      data.totals.by_runtime.map(r => [r.runtime, r.model, r.attempts, secs(r.duration_s), money(r.cost_usd)]))
+      : el("div", { class: "empty" }, data.has_state ? "no attempts recorded" : "no state database yet: run `forge run`"));
+}
+
+async function refresh() {
+  const err = document.getElementById("error");
+  try {
+    const res = await fetch("/api/board", { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    err.style.display = "none";
+    render(data);
+  } catch (e) {
+    err.textContent = "Cannot load board data: " + e.message;
+    err.style.display = "block";
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
