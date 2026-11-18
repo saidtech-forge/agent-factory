@@ -131,7 +131,7 @@ class _Reader:
 
 # [runtimes.<name>] adapter overrides, by value type (interpreted by agent_factory.runtimes).
 RUNTIME_STRING_KEYS = frozenset(
-    {"kind", "binary", "model", "prompt", "output", "usage", "prompt_via", "read_only_agent", "write_agent"}
+    {"kind", "binary", "model", "prompt", "output", "usage", "prompt_via", "read_only_agent", "write_agent", "commit"}
 )
 RUNTIME_LIST_KEYS = frozenset(
     {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv", "add_dirs"}
@@ -153,6 +153,8 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
     env = overrides.get("env", {})
     if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
         raise reader.fail(f"{where}.env must be a table of strings")
+    if overrides.get("commit") not in (None, "agent", "tool"):
+        raise reader.fail(f'{where}.commit must be "agent" or "tool"')
     kind = overrides.get("kind")
     if kind is not None and kind not in RUNTIME_KINDS:
         raise reader.fail(f"{where}.kind must be one of {', '.join(RUNTIME_KINDS)}")

@@ -414,3 +414,25 @@ def test_crash_mid_step_then_resume_takes_over_stale_lock(project, tmp_path, fak
     assert len(gh_calls(fake_gh_state, "pr", "create")) == 1
     assert run_git(project, "rev-list", "--count", "origin/main..origin/forge/T1") == "1", "no duplicated commits"
     assert kinds(store, "T1").count("attempt-finish") == len(store.attempts("T1"))
+
+
+def test_tool_commits_for_a_runtime_whose_sandbox_cannot_write_git(project):
+    scenario = {"implementer": [{"edit": {"path": "feature.txt", "content": "good"}}]}
+    cfg = make_config(project, scenario)
+    cfg.runtimes["fake"]["commit"] = "tool"
+    deps = make_deps()
+    store = deps.Store(project)
+    ticket = store.create_ticket("github", "9", "Add feature", "Please make feature.txt say good.")
+    assert Orchestrator(cfg, deps, 1, None).run(once=False) == EXIT_DONE
+    assert store.get(ticket.id).phase == "landed"
+    assert run_git(project, "log", "-1", "--format=%s", "forge/T1") == "feat: add feature (T1, github:9)"
+    prompt = next((Path(store.artifact_dir(ticket.id)) / "logs").glob("implementer-*.prompt.md")).read_text(
+        encoding="utf-8"
+    )
+    assert "do NOT run git add or git commit" in prompt
+    assert [e["data"]["cycle"] for e in store.events(ticket.id, "tool-commit")] == [1]
+
+
+def test_agents_that_commit_themselves_are_not_committed_for(project):
+    code, _, ticket, _, _ = start(project, {"implementer": [{"edit": {"path": "feature.txt", "content": "good"}}]})
+    assert ticket.phase == "needs-owner" and "uncommitted" in ticket.note

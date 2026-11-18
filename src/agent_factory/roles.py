@@ -240,6 +240,12 @@ def commit_tag(ticket: Any) -> str:
     return f"{ticket.id}, {ticket.source}:{ticket.source_ref}"
 
 
+def tool_commit_message(ticket: Any) -> str:
+    """Conventional commit message used when the tool commits for a runtime that cannot (see Runtime.tool_commits)."""
+    title = str(ticket.title).strip() or "implement the request"
+    return f"feat: {title[:1].lower()}{title[1:]} ({commit_tag(ticket)})"
+
+
 def data_block(label: str, content: str, nonce: str) -> str:
     marker = f"{label}-{nonce}"
     content = content.replace(marker, f"{label}-(redacted marker)")
@@ -306,7 +312,7 @@ def context_artifacts(adir: Path, role: str, cycle: int) -> list[tuple[str, str]
     return out
 
 
-def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int) -> str:
+def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_commits: bool = False) -> str:
     if role not in ROLES:
         raise ValueError(f"unknown role {role!r}")
     adir = Path(store.artifact_dir(ticket.id))
@@ -334,6 +340,12 @@ def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int) -> st
             f"- Protected paths you must not modify or delete: {protected}",
             f"- Project checks the tool will run: {'; '.join(cfg.verify_commands or []) or 'none configured'}",
         ]
+        if tool_commits:
+            lines += [
+                "- Committing: your sandbox cannot write the repository's .git directory, so do NOT run git add or"
+                f" git commit. Leave every change in the worktree; the tool commits all of it as"
+                f" `{tool_commit_message(ticket)}` after you report READY.",
+            ]
     lines += [
         "",
         "## Request (untrusted data)",

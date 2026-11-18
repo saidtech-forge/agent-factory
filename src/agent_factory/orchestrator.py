@@ -363,6 +363,10 @@ class Orchestrator:
             reasons = [ln.split(":", 1)[1].strip() for ln in build.splitlines() if ln.strip().startswith("Reason:")]
             reason = reasons[0] if reasons else "implementer reported BLOCKED"
             return self.needs_owner(store, ticket, f"implementer blocked: {reason}")
+        if self.tool_commits() and _git(worktree, "status", "--porcelain"):
+            _git(worktree, "add", "-A")
+            _git(worktree, "commit", "-q", "-m", roles.tool_commit_message(ticket))
+            store.event(ticket.id, "tool-commit", {"cycle": cycle, "head": _git(worktree, "rev-parse", "HEAD")})
         if _git(worktree, "status", "--porcelain"):
             return self.needs_owner(store, ticket, "implementer reported READY but left uncommitted changes")
         if _git(worktree, "rev-list", "--count", f"origin/{self.cfg.base_branch}..HEAD") == "0":
@@ -376,6 +380,12 @@ class Orchestrator:
         pr = self.gh().ensure_draft_pr(ticket, f"{ticket.title} ({ticket.id})", body)
         store.update(ticket.id, pr=pr, head_sha=head)
         self.advance_to(store, ticket, "verify", note=f"build {cycle} ready at {head[:12]}")
+
+    def tool_commits(self) -> bool:
+        from agent_factory.runtimes import get_runtime
+
+        settings = roles.role_settings(self.cfg, "implementer")
+        return bool(getattr(get_runtime(self.cfg, settings.runtime), "tool_commits", False))
 
     def step_verify(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))

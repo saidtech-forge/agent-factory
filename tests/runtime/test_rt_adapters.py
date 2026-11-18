@@ -363,3 +363,10 @@ def test_codex_implementer_can_commit_in_a_linked_worktree(env, tmp_path):
     runtime.run(PROMPT, work, READ_ONLY, None, None, 60, log)
     read_argv = calls()[1]["argv"]
     assert "--add-dir" not in read_argv and "sandbox_workspace_write.network_access=true" not in read_argv
+
+
+def test_tool_commit_defaults_and_override(tmp_path):
+    assert get_runtime(core_config(tmp_path), "codex").tool_commits is True
+    assert get_runtime(core_config(tmp_path), "claude").tool_commits is False
+    assert get_runtime(core_config(tmp_path, runtimes={"codex": {"commit": "agent"}}), "codex").tool_commits is False
+    assert get_runtime(core_config(tmp_path, runtimes={"claude": {"commit": "tool"}}), "claude").tool_commits is True

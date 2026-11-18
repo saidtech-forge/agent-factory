@@ -7,6 +7,7 @@ A step is either an artifact string or an object with keys:
   text    artifact to print (default per role)
   commit  {"path": ..., "content": ...}: write and commit the file in cwd (implementer)
   write   path to write WITHOUT committing (read-only violation / dirty tree)
+  edit    {"path": ..., "content": ...}: write the file WITHOUT committing (runtimes whose changes the tool commits)
   sleep   seconds to sleep before answering
 Every call writes {role, start, end, cwd} to <scenario dir>/calls/<role>-<n>-<pid>.json.
 """
@@ -54,6 +55,8 @@ if isinstance(step, str):
 start = time.time()
 if step.get("sleep"):
     time.sleep(float(step["sleep"]))
+if step.get("edit"):
+    (cwd / step["edit"]["path"]).write_text(step["edit"]["content"] + chr(10), encoding="utf-8")
 if step.get("write"):
     (cwd / step["write"]).write_text("unexpected\n", encoding="utf-8")
 if step.get("commit"):

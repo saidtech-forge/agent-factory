@@ -49,7 +49,8 @@ def run_role(
     capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
     cwd = _cwd_for(cfg, ticket)
     watched = list(dict.fromkeys([cwd, Path(cfg.project_root)])) if capability == READ_ONLY else []
-    base_prompt = roles.build_prompt(cfg, store, ticket, role, cycle)
+    tool_commits = capability == WRITE and bool(getattr(runtime, "tool_commits", False))
+    base_prompt = roles.build_prompt(cfg, store, ticket, role, cycle, tool_commits=tool_commits)
     logs = Path(store.artifact_dir(ticket.id)) / "logs"
     prompt = base_prompt
     outcome, detail = "invalid", ""

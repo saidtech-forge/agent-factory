@@ -103,6 +103,8 @@ def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
 class CodexRuntime(Adapter):
     name = "codex"
     binary = "codex"
+    # The workspace-write sandbox keeps .git read-only even with --add-dir (e2e: index.lock permission denied).
+    commits_by_tool_default = True
 
     def default_capability_args(self, capability: str) -> list[str]:
         return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)

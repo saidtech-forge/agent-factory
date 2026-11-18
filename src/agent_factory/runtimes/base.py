@@ -186,6 +186,15 @@ class Adapter:
     def __init__(self, overrides: dict | None = None):
         self.overrides = dict(overrides or {})
 
+    # True when the CLI's sandbox cannot write .git, so the tool commits the implementer's changes after READY.
+    # `[runtimes.<name>] commit = "agent" | "tool"` overrides the adapter default.
+    commits_by_tool_default = False
+
+    @property
+    def tool_commits(self) -> bool:
+        mode = self.overrides.get("commit")
+        return mode == "tool" if mode else self.commits_by_tool_default
+
     def executable(self, capability: str = READ_ONLY) -> str | None:
         return resolve_binary(self.binary, self.overrides.get("binary"))
 
