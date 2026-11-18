@@ -115,13 +115,13 @@ No new phases and no new transitions are required. The table maps each hook to a
 | Hook | Phase | Existing transition used | What changes |
 |---|---|---|---|
 | JEV route decided | `triage` (ACCEPT branch) | `triage → plan` | Before moving, compute facts and route; store `tickets.route`, write `route.md`, event `route.decided` |
-| JEV route upgrade | `verify` (green) | `verify → review` | Diffstat checked against template thresholds; may upgrade to a stricter template before the panel is chosen |
+| JEV route upgrade | `verify` (green) | `verify → review` | Diffstat checked against template thresholds; upgrades repeat until the resulting template has no exceeded threshold, before the panel is chosen (6.4) |
 | Budget exhausted | any active phase | `<phase> → needs-owner` | Preflight in `run_role` refuses to start an attempt over the ticket or run budget |
 | Group fallback | any agent phase | none (stays in phase) | Next healthy member tried inside the same step; if none is healthy the ticket WAITs with `next_check_at` |
 | All members need credentials | any agent phase | `<phase> → needs-owner` | Reason names the members and failure classes |
 | Skills selected | every agent step | none | Prompt section and/or native flag; recorded per attempt |
 | Council: high risk / surface trigger | `signoff` | `signoff → land`, `signoff → implement`, `signoff → needs-owner` | Council runs in place of or in addition to the signer (section 7.4) |
-| Council: signer ESCALATE appeal | `signoff` | same | Instead of going straight to `needs-owner`, the council votes |
+| Council: signer ESCALATE appeal | `signoff` | same | With `[council] appeal = true` (default), a signer that actually ran and returned ESCALATE is appealed to the council instead of going straight to `needs-owner`, in every `mode` (7.4) |
 | Council: split panel at cycle limit | `review` | `review → signoff` (exists) | When the next cycle would exceed `max_cycles` and the panel is split (at least one PASS and one CHANGES), the ticket moves to `signoff` with note `council:review-split` instead of to `needs-owner` |
 | Council: owner request | `needs-owner` | `needs-owner → signoff` (exists, `needs-owner` may enter any phase) | `forge council <ticket>` |
 
@@ -139,14 +139,14 @@ stateDiagram-v2
     needs_input --> triage: requester answers
     plan --> implement
     implement --> verify: READY (member from group; skills recorded)
-    verify --> review: green + route upgrade check (diffstat)
+    verify --> review: green + route upgrades to a fixed point (diffstat)
     verify --> implement: red
     review --> signoff: every reviewer PASS
     review --> signoff: split panel at cycle limit (council trigger)
     review --> implement: any CHANGES (cycles left)
-    signoff --> land: signer APPROVE or council APPROVE
+    signoff --> land: signer APPROVE or council APPROVE (incl. appeal)
     signoff --> implement: council CHANGES (cycles left)
-    signoff --> needs_owner: ESCALATE, council tie or no quorum, cost cap
+    signoff --> needs_owner: unappealed ESCALATE, council ESCALATE, tie or no quorum, cost cap
     land --> land: WAIT (next_check_at)
     land --> landed: merged
     land --> implement: checks failing
@@ -439,9 +439,30 @@ medium-risk ticket touching `security` matches `standard` and `critical` → `cr
 matches only `critical`.
 
 **Upgrade at verify → review.** After a green verify, the tool computes `git diff --stat origin/<base>...HEAD` (the
-same data reviewers get, AF pr5:roles.py:216-226). If any `upgrade_if` threshold is exceeded the ticket moves to
-`upgrade_to` (event `route.upgraded`) before `panel_for()` runs. Upgrades only go to stricter templates; there is no
-downgrade path.
+same data reviewers get, AF pr5:roles.py:216-226). A threshold of template `T` is exceeded when the diff's changed
+lines are greater than `T.upgrade_if.lines_changed`, its changed files are greater than `T.upgrade_if.files_changed`,
+or any changed path matches a glob in `T.upgrade_if.paths`. The upgrade is applied repeatedly against that one
+diffstat until it reaches a fixed point, and only then does `panel_for()` run:
+
+```
+T = ticket's current template
+while T has upgrade_if and any threshold of T is exceeded by the diffstat:
+    T = T.upgrade_to                     # event route.upgraded {from, to, threshold, value}
+use T for panel, signoff, groups, skills_max, budget and max_cycles
+```
+
+Termination: config validation (6.3) requires every `upgrade_to` to have a strictly lower `order` than its source, and
+`order` values are unique, so each hop strictly decreases `order` and no template is visited twice. The loop therefore
+stops after at most (number of templates − 1) hops; the implementation also asserts that bound. Once the loop stops,
+the final template's settings replace the ticket's route snapshot in one `update()` (`tickets.route`, `tickets.budget`,
+`max_cycles`); spend and the cycle count so far still count against the new limits. Upgrades only go to stricter
+templates; there is no downgrade path. The check runs after every green verify, so a ticket that grows in a later
+cycle is upgraded then.
+
+Example with the 6.3 config: a `lean` ticket whose diff changes 900 lines exceeds `lean`'s 300-line threshold →
+`standard`; 900 also exceeds `standard`'s 800-line threshold → `critical`; `critical` has no `upgrade_if` → stop. The
+ticket gets the `critical` panel (`panel_extra` reviewers) and council signoff, with two `route.upgraded` events. The
+same ticket with a 400-line diff stops at `standard` (400 ≤ 800).
 
 ### 6.5 Optional router classifier
 
@@ -536,8 +557,9 @@ escalate_is_veto = true             # any ESCALATE ballot blocks APPROVE
 tie = "escalate"                    # escalate | changes   (changes only while cycles remain)
 max_usd = 4.00                      # estimated council cost cap (seats x rounds x reserve)
 on_unaffordable = "escalate"        # escalate | signer
-triggers = ["risk:high", "surface:security", "signer:escalate", "review:split-at-limit"]
-mode = "replace-signer"             # replace-signer | after-signer | in-addition
+triggers = ["risk:high", "surface:security", "review:split-at-limit"]
+mode = "replace-signer"             # replace-signer | after-signer | in-addition (directly triggered councils only)
+appeal = true                       # a signer that ran and returned ESCALATE is appealed to the council (7.4)
 post_dissent = true                 # comment the dissent summary on the PR (does not create review threads)
 
 [groups.council]
@@ -550,7 +572,10 @@ members = [
 ]
 ```
 
-A template's `signoff = "council"` is equivalent to adding its tickets to the `risk:high` trigger set.
+A template's `signoff = "council"` is equivalent to adding its tickets to the `risk:high` trigger set. `triggers`
+accepts `risk:<level>`, `surface:<s>` and `review:split-at-limit`; the signer appeal is not a trigger but the separate
+`appeal` key, and config validation rejects `signer:escalate` in `triggers` with a message naming `appeal`. Without a
+`[council]` table there is no council at all and a signer ESCALATE goes to `needs-owner` exactly as today.
 
 ### 7.3 Seat selection
 
@@ -562,12 +587,40 @@ is replaced rather than lost.
 
 ### 7.4 When the council replaces or adds to signoff
 
+`mode` governs only **directly triggered** councils (`risk:*`, `surface:*`, template `signoff = "council"`). The
+signer appeal is governed by `appeal` alone and applies in every mode.
+
 | Trigger | `replace-signer` (default) | `after-signer` | `in-addition` |
 |---|---|---|---|
 | `risk:high`, `surface:<s>`, template `signoff = "council"` | council instead of signer; council seats satisfy SPEC §5 independence | signer first; council only if signer ESCALATEs | signer and council must both APPROVE |
-| `signer:escalate` | n/a (no signer ran) | council is the appeal; owner only if the council does not APPROVE | n/a |
+| Signer ESCALATE appeal (`appeal = true`) on a ticket with no direct trigger | council is the appeal | same | same |
+| Signer ESCALATE on a directly triggered ticket | n/a (no signer ran; a council ESCALATE is never appealed) | council (the mode itself; runs even with `appeal = false`) | `needs-owner` (both approvals are required, so the council cannot overrule the signer) |
 | `review:split-at-limit` | council decides whether the remaining CHANGES findings block landing | same | same |
 | `forge council <ticket>` (from `needs-owner`) | council runs at `signoff` | same | same |
+
+**Appeal.** `[council] appeal` (boolean, default `true` when a `[council]` table exists) means: whenever a signer
+actually ran for the ticket in the current cycle and returned ESCALATE, the council is convened at `signoff` (event
+`council.convened {trigger: "appeal"}`) before the ticket may go to `needs-owner`. "A signer ran" is read from the
+record, not inferred from the mode: a `signer` attempt with `outcome = ok` in the current signoff step whose
+`signoff.md` starts with `VERDICT: ESCALATE` (AF pr5:orchestrator.py:320-325). The default `replace-signer`
+configuration therefore appeals every escalating signer on a ticket without a direct trigger (for example a low-risk
+docs ticket, or a medium-risk ticket touching no trigger surface).
+With `appeal = false` a signer ESCALATE goes to `needs-owner`, except on a directly triggered ticket in `after-signer`
+mode, where the council after the signer is the mode's own definition. Rules that bound the appeal:
+
+- At most one automatic council per ticket, cycle and head: a council outcome (including its ESCALATE) is final for
+  that head and is never appealed again, and the signer is not re-run after the council. Only the owner's explicit
+  `forge council <ticket>` from `needs-owner` can convene another one.
+- The appeal runs inside the current cycle and does not consume one. Its outcomes follow 7.5: APPROVE → `land`;
+  CHANGES → `implement`, which `Store.move()` caps by `max_cycles` (at the cap the ticket goes to `needs-owner` with
+  the tally); ESCALATE, tie or no quorum → `needs-owner`.
+- An appeal that cannot be convened (fewer than `quorum` seats, 7.3, or over the cost cap, 7.6; `on_unaffordable =
+  "signer"` does not apply because the signer already escalated) sends the ticket to `needs-owner` with reason
+  `signer ESCALATE; appeal not convened: <reason>`.
+- Every `needs-owner` note after an appeal carries both the signer's `Reason:` line and the council tally, so the
+  owner reads one summary instead of two artifacts.
+- A signer that is not independent of the implementer on a high-risk ticket is not an ESCALATE and is not appealed;
+  it goes to `needs-owner` as today (AF pr5:orchestrator.py:313-326).
 
 For `review:split-at-limit` the council prompt includes the CHANGES findings and asks whether they must be fixed
 before landing. A CHANGES majority there cannot start a new cycle (none left); it becomes `needs-owner` with the tally.
@@ -638,7 +691,7 @@ seat, plus one synthesis" (MOS workspace/schemas.py:132-134).
 | Reviewers | Unchanged; council never replaces the review panel, only signoff or a split at the limit. |
 | Signer rule | Seats are diverse against the actual implementer; `replace-signer` satisfies SPEC §5 for high risk. |
 | Landing gate | APPROVE moves to `land`; all SPEC §7 conditions still apply on the current head. A council approval is tied to the head it reviewed (`council.result.head`); if `land` pushes a new head after a base sync, the council does not re-run (verify and checks gate the sync), matching today's signer behaviour. |
-| `max_cycles` | Council CHANGES is a normal return to implement. |
+| `max_cycles` | Council CHANGES is a normal return to implement. An appeal does not consume a cycle; its CHANGES is capped like any other return. |
 | WAIT / `needs-owner` | Group WAIT applies to seats; tie, no quorum, veto and unaffordable go to `needs-owner` with the tally attached. |
 
 ### 7.8 Security
@@ -985,7 +1038,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly |
+| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal` |
 | P0.2 | Reconcile panel/alternate keys between `config.py` and `roles.py` | `config.py`, `roles.py`, tests | PR #3, PR #5 | A config with a panel override and a signer alternate loads and `panel_for()` / `signer_settings()` use them |
 | P0.3 | Schema v2: new columns and tables, v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
 | P0.4 | `ext/protocols.py` with built-in no-op wiring; `run_role(..., member=None, skills=None)` | `ext/protocols.py`, `agent.py`, tests | P0.1 | Existing runtime/core suites pass unchanged; a fake CLI records identical argv with and without the new parameters |
@@ -1021,7 +1074,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
 | J2 | Template matcher (specificity, strictest tie-break, safety override), `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
 | J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs |
-| J4 | Upgrade at verify → review by diffstat | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; no downgrade path exists |
+| J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; no downgrade path exists |
 | J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Ticket cap → `needs-owner` with spend in the note; run cap → exit 3 with tickets untouched; Codex tokens priced; unknown usage estimated |
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
@@ -1031,7 +1084,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | C1 | Seat selection with diversity and the pure tally (quorum, threshold fraction, veto, tie) | `ext/council.py`, tests | G5 | Exhaustive table for 1-7 seats over all ballot mixes; integer comparison, no float rounding |
-| C2 | Triggers and modes: replace-signer, after-signer, in-addition; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`) |
+| C2 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened` |
 | C3 | Execution: parallel read-only seats, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | C2 | 2-1 vote lands with the dissent recorded; 1-1-1 with ESCALATE → `needs-owner`; one valid ballot → no quorum |
 | C4 | Cost cap and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | C3, J5 | Over-cap council not convened; signer fallback only when diverse |
 | C5 | `forge council`, PR dissent comment, board council card | `ext/council.py`, `board.py`, tests | C3 | From `needs-owner`, `forge council T` moves to `signoff` and convenes |
@@ -1068,7 +1121,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Council default: replace the signer for high risk, or add to it? | `replace-signer` for high risk plus `after-signer` appeal on ESCALATE |
+| Q1 | Council default: replace the signer for high risk, or add to it? And should a signer ESCALATE be appealed to the council before the owner? | `mode = "replace-signer"` for directly triggered tickets plus `appeal = true`, so an escalating signer on any other ticket goes to the council before the owner |
 | Q2 | Confirm "no step skipping" (templates may only add scrutiny, lower cycles/budgets and choose groups) | Confirm |
 | Q3 | Should forge pass `--disable-slash-commands` to Claude so only forge-selected skills apply? | Off by default, on in `critical` |
 | Q4 | Trust per skill source: which directories are instructions vs reference? | project, `.claude/skills`, `~/.claude/skills`, Hermes = instructions; `~/.agents/skills`, Codex, OpenCode = reference |

@@ -23,8 +23,8 @@ same plan with full acceptance tests). Status: proposed, not started.
 | 0 | Interfaces and config schema: new config tables, schema v2 migration, `ext/protocols.py`, new read-only roles (`council`, `router`, `skill-ranker`), SPEC/ARCHITECTURE updates | P0.1-P0.6 (6) |
 | 1 | Agent groups: selection policies, failure classifier, cooldowns, fallback inside `run_role`, WAIT in any phase, signer diversity from the actual implementer, CLI/doctor/board | G1-G6 (6) |
 | 2 | Skill search: index, deterministic ranker, prompt include + verified native delivery, per-attempt recording, optional re-rank, lock file | S1-S6 (6) |
-| 3 | JEV routing and budgets: facts, template matcher, apply route, diffstat upgrade, budget meters and caps, optional classifier, board | J1-J7 (7) |
-| 4 | Council: seat selection and pure tally, triggers and modes, execution and dissent, cost cap, CLI/board, end-to-end | C1-C6 (6) |
+| 3 | JEV routing and budgets: facts, template matcher, apply route, diffstat upgrade to a fixed point, budget meters and caps, optional classifier, board | J1-J7 (7) |
+| 4 | Council: seat selection and pure tally, triggers and modes, signer-ESCALATE `appeal` flag, execution and dissent, cost cap, CLI/board, end-to-end | C1-C6 (6) |
 | 5 | Mahmoud OS connector: base client and circuit breaker, JEV, skills, council/escalation mirror, allowance, `forge connector test` and equivalence test | M1-M6 (6) |
 
 Total: 37 tasks.
@@ -54,12 +54,12 @@ Total: 37 tasks.
 | J1 | Ticket facts | P0.5 |
 | J2 | Template matcher and `route.md` | J1, G1 |
 | J3 | Apply route to roles, panel, signoff, skills, cycles, budget | J2, S2 |
-| J4 | Diffstat upgrade at verify → review | J3 |
+| J4 | Diffstat upgrade at verify → review, repeated until no threshold of the resulting template is exceeded (lean + 900-line diff ends on `critical`) | J3 |
 | J5 | Budget meters, preflight and `forge budget` | J3 |
 | J6 | Optional router classifier, `forge route`, `forge reroute` | J2, P0.5 |
 | J7 | Board route and budget views | J5 |
 | C1 | Seat selection and pure tally | G5 |
-| C2 | Triggers and modes via existing transitions | C1, J3 |
+| C2 | Triggers, modes and the `[council] appeal` flag (signer ESCALATE appealed in every mode) via existing transitions | C1, J3 |
 | C3 | Council execution, ballots, dissent, round 2 | C2 |
 | C4 | Council cost cap | C3, J5 |
 | C5 | `forge council`, PR dissent comment, board card | C3 |
@@ -73,7 +73,9 @@ Total: 37 tasks.
 
 ## Open questions for the owner
 
-1. Council default: replace the signer for high risk, or add to it? (recommended: replace, plus appeal on ESCALATE)
+1. Council default: replace the signer for high risk, or add to it? Appeal a signer ESCALATE to the council before the
+   owner? (recommended: `mode = "replace-signer"` for directly triggered tickets plus `appeal = true`, which appeals
+   any signer that actually ran, independently of the mode)
 2. Confirm no step skipping in templates.
 3. Pass `--disable-slash-commands` to Claude so only forge-selected skills apply?
 4. Trust level per skill directory (instructions vs reference).
