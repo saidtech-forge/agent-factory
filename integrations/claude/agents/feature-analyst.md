@@ -45,7 +45,9 @@ Search the whole repo, never a sample:
 For each part, list its callers and anything that depends on it. Use git log, git blame and `gh pr view` to learn why the current behaviour exists.
 
 ### 3. Go through the dimensions
-Go through all 30 dimensions in `~/.claude/skills/feature-discovery/checklist.md`. Give each one a status:
+Go through all 30 dimensions in the `checklist.md` of the installed feature-discovery skill: use
+`.claude/skills/feature-discovery/checklist.md` in the project when it exists, otherwise
+`~/.claude/skills/feature-discovery/checklist.md`. If neither exists, stop and say the skill is not installed. Give each one a status:
 - `covered`, with file:line evidence;
 - `decided`, an engineering choice with its reason;
 - `question`, for the owner;
