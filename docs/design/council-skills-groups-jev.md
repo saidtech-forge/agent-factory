@@ -241,9 +241,10 @@ Inputs: group, role, ticket, `member_health` rows, `group_cursor` row, implement
 1. Candidates = members in listed order, minus members whose health is `blocked` (auth, until an owner reset), minus
    members whose health is `cooling` with `until > now`, minus members failing the diversity rule for this role
    (signer and council seats only, 5.5).
-   Task weight from the route (6.4) then narrows the choice: `heavy` keeps only candidates of the highest `tier` among
-   the group's members that pass the diversity rule (healthy or not), so the strongest model is used; if all of those
-   are cooling the step WAITs (5.4) rather than silently using a weaker tier. `light` replaces the group's policy with
+   Task weight from the route (6.4) then narrows the choice: `heavy` defines the **tier-eligible pool** as the group's
+   members of the highest `tier` among those that pass the diversity rule (healthy or not), and keeps only candidates
+   from that pool, so the strongest model is used. The no-candidate checks of 5.4 then apply to that pool, never to
+   the whole group: a weaker tier is never used silently. `light` replaces the group's policy with
    `cheapest` (lowest `cost_rank`), so small actions and monitoring run on the lowest-cost member. `standard` changes
    nothing.
 2. `sticky` (implementer only): if the ticket's last `ok` implementer attempt used a member that is still a candidate,
@@ -281,10 +282,14 @@ Fallback inside `run_role` (AF pr5:agent.py:55-83):
   immediately starts the next candidate. It does **not** consume one of the role's `MAX_ATTEMPTS` (validity retries).
 - At most `max_fallbacks` extra members per attempt slot; read-only snapshot checks run for every member exactly as
   today, and a `violation` still stops everything (never retried, AF pr5:agent.py:78-79).
-- No healthy candidate left and at least one member is `cooling` → the step returns `wait`; the orchestrator sets
+These checks run on the eligible pool: the whole group after diversity filtering, or for a `heavy` role the
+tier-eligible pool (5.3).
+
+- No healthy candidate left and at least one pool member is `cooling` → the step returns `wait`; the orchestrator sets
   `next_check_at` = earliest `until` and the ticket stays in its phase (no transition). Event `group.wait`.
-- No candidate and every remaining member is `blocked` (auth) or the group is empty after diversity filtering →
-  `needs-owner` with reason, e.g. `signers: no member differs from implementer codex-sol by provider`.
+- No candidate and every pool member is `blocked` (auth), or the pool is empty after diversity filtering →
+  `needs-owner` with reason, e.g. `signers: no member differs from implementer codex-sol by provider` or
+  `signers: every heavy-tier member is blocked (auth); lower tiers not used`.
 
 ### 5.5 Diversity constraint for signer and council
 
@@ -445,7 +450,7 @@ budget = { usd = 3.00, attempts = 60 }
 ```
 
 Validation: template names unique, `order` unique, groups exist, `panel_extra` names known reviewers, `upgrade_to` names a
-template with a lower `order` (stricter), budgets positive, `usd` ≤ `[budget] ticket_usd` and `attempts` ≤ `[budget] ticket_attempts` (6.7), `weight` values in
+template with a lower `order` (the termination measure of 6.4; scrutiny is preserved by the join in 6.6), budgets positive, `usd` ≤ `[budget] ticket_usd` and `attempts` ≤ `[budget] ticket_attempts` (6.7), `weight` values in
 `light | standard | heavy` for known roles, `skills_max` 0-10, `max_cycles` ≤ `[defaults] max_cycles`.
 
 ### 6.4 Deterministic routing rule
@@ -491,23 +496,25 @@ or any changed path matches a glob in `T.upgrade_if.paths`. The upgrade is appli
 diffstat until it reaches a fixed point, and only then does `panel_for()` run:
 
 ```
-T = ticket's current template, read from the route snapshot
-while T has upgrade_if and any threshold of T is exceeded by the diffstat:   # T.upgrade_to also comes from the snapshot
-    T = T.upgrade_to                     # event route.upgraded {from, to, threshold, value}
-use T for panel, signoff, groups, weights, skills_max, budget and max_cycles
+R = ticket's current effective route, T = its template (both from the route snapshot)
+while T has upgrade_if and any threshold of T is exceeded by the diffstat:
+    T = T.upgrade_to                     # from the snapshot; event route.upgraded {from, to, threshold, value}
+    R = join(R, T)                       # 6.6: scrutiny is combined, never replaced
+use R for panel, signoff, groups, weights, skills_max, budget and max_cycles
 ```
 
 Termination: config validation (6.3) requires every `upgrade_to` to have a strictly lower `order` than its source, and
 `order` values are unique, so each hop strictly decreases `order` and no template is visited twice. The loop therefore
 stops after at most (number of templates − 1) hops; the implementation also asserts that bound. Once the loop stops,
-the final template becomes the snapshot's current template in one `update()` (`tickets.route`, `tickets.budget`,
-`max_cycles`); spend and the cycle count so far still count against the new limits. Upgrades only go to stricter
-templates; there is no downgrade path. The check runs after every green verify, so a ticket that grows in a later
+the final template and the joined route `R` become the snapshot's current template and effective route in one
+`update()` (`tickets.route`, `tickets.budget`, `max_cycles`); spend and the cycle count so far still count against the
+new limits. Upgrades only go to lower-order templates and every hop is a join, so there is no downgrade path. The check runs after every green verify, so a ticket that grows in a later
 cycle is upgraded then.
 
 Example with the 6.3 config: a `lean` ticket whose diff changes 900 lines exceeds `lean`'s 300-line threshold →
 `standard`; 900 also exceeds `standard`'s 800-line threshold → `critical`; `critical` has no `upgrade_if` → stop. The
-ticket gets the `critical` panel (`panel_extra` reviewers) and council signoff, with two `route.upgraded` events. The
+ticket gets the joined route: the `critical` extra reviewers, council signoff and `heavy` implementer and reviewers,
+with two `route.upgraded` events. The
 same ticket with a 400-line diff stops at `standard` (400 ≤ 800).
 
 ### 6.5 Optional router classifier
@@ -530,6 +537,14 @@ nothing extra.
 
 `panel_for()` becomes `baseline_panel(cfg, ticket) ∪ template.panel_extra`; a property test asserts the result always
 contains the baseline.
+
+**Join.** A lower `order` alone does not guarantee more scrutiny, so whenever a decided route changes (a diffstat
+upgrade, 6.4; a connector route, 9.2; `forge reroute` without `--force`, 6.8) the new effective route is
+`join(old, new)`: `panel_extra` is the union; `signoff` is the stricter under `signer` < `council` < `signer+council`;
+each role's weight is the higher under `light` < `standard` < `heavy`; `groups`, `skills_max`, `budget` and
+`max_cycles` come from the new template. Required approvals, reviewers and model tiers therefore never disappear on
+a route change, whatever the custom templates say. A property test asserts that panel, signoff and weights never
+decrease across any sequence of route changes.
 
 ### 6.7 Budgets
 
@@ -581,7 +596,8 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 - Board: route column with source (`rules`, `rules-specific`, `rules-strictest`, `classifier`, `default`,
   `override`), upgrade marker, budget bar (USD and attempts, with `estimated` share shaded).
 - CLI: `forge route <ticket> [--explain]` (facts, candidates, rule that fired), `forge reroute <ticket> --template T`
-  (owner override, only to a stricter template unless `--force`, event `route.override`), `forge budget [<ticket>]
+  (owner override: without `--force` only to a lower-order template, applied as a join (6.6); `--force` replaces the
+  route; event `route.override`), `forge budget [<ticket>]
   [--add USD]`.
 - Data model: `tickets.route TEXT` (JSON resolved route snapshot, 6.4 rule 8), `tickets.budget TEXT` (JSON limits), both added to
   `UPDATE_FIELDS`. Artifact `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts, per-role weights and the
@@ -1005,7 +1021,8 @@ units_per_usd = 100
   A ticket never waits on, and never goes to `needs-owner` because of, the connector.
 - **Validation.** Connector answers pass through the same checks as built-in ones: the built-in route is always
   computed first, and a connector route is accepted only when it names a local template that equals that route or is
-  stricter than it (lower `order`), so the connector can never remove a council, reviewers or the safety override of
+  stricter than it (lower `order`), and is then applied as `join(built-in, connector)` (6.6), so the connector can
+  never remove a council, reviewers, a model tier or the safety override of
   6.4; skills join the index and are ranked locally; a mirrored decision is only
   acted on when the connector is enabled with `escalations` in `use`, `accept_decisions = true` (P5), and the ticket is
   still in `needs-owner` with the same `resume_phase`. A disabled connector never resumes or declines a ticket.
@@ -1146,7 +1163,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| G1 | Member selection: priority, round-robin (persisted cursor), cheapest, sticky implementer, task-weight tier filter | `ext/groups.py`, tests | P0.3 | Table-driven tests for each policy; cursor survives a new `Store`; `heavy` picks only the strongest tier and WAITs instead of downgrading when those members cool; `light` picks the lowest `cost_rank` |
+| G1 | Member selection: priority, round-robin (persisted cursor), cheapest, sticky implementer, task-weight tier filter | `ext/groups.py`, tests | P0.3 | Table-driven tests for each policy; cursor survives a new `Store`; `heavy` picks only the strongest tier, WAITs when those members cool and goes to `needs-owner` when they are all auth-blocked, never downgrading; `light` picks the lowest `cost_rank` |
 | G2 | Failure classifier with per-runtime signatures, only on failed attempts | `ext/groups.py`, tests | G1 | Recorded fake outputs: OpenCode "Insufficient balance" + timeout → `credit`; Codex 429 → `rate_limit`; exit 127 → `unavailable`; a successful run containing "429" is not classified |
 | G3 | `member_health` cooldowns, `resets in` parsing, `forge groups reset` | `ext/groups.py`, `state.py`, tests | G2 | Cooling member skipped until `until`; a `blocked` member is never selected until reset; reset logs `member.reset` |
 | G4 | Fallback inside `run_role`, `infra` outcome, WAIT via `next_check_at` in any phase | `agent.py`, `orchestrator.py`, tests | G3 | Fake CLI A rate-limited → B used in the same step, ticket advances; all cooling → ticket stays in phase with `next_check_at`, exit code 3; all auth-blocked → `needs-owner` |
@@ -1171,7 +1188,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
 | J2 | Template matcher (specificity, strictest tie-break, safety override) and per-role task weight, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4, including their weights; the high-risk floor (no role below `standard`; planner, signer, council `heavy`) holds for every template; the complete 6.3 example, including `[jev.weight]`, passes validation and an unknown weight key (e.g. `triage`) raises `ConfigError`; editing or removing a template after routing (e.g. `signer+council` → `signer`) leaves the in-flight ticket's panel, signoff, weights and upgrade chain unchanged until `forge reroute`; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
 | J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs end to end with fake CLIs, its `light` roles on the cheapest member and planner/signer on the strongest |
-| J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; no downgrade path exists |
+| J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; an upgrade from a custom `signer+council` template with extra reviewers to a lower-order `signer` template keeps both approvals and the reviewers (join); no downgrade path exists |
 | J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; with an unpriced runtime and no `unknown_attempt_usd`, the ticket stops at its `budget.attempts` (infra fallbacks and retries counted) → `needs-owner` with the attempt count; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
@@ -1195,7 +1212,7 @@ M1 starts only after that task ships.
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | M1 | Connector base: lazy import, urllib client, token from env, redacted logging, circuit breaker | `connectors/__init__.py`, `connectors/base.py`, tests | P0.4, MOS service-token task | Token never appears in DB, artifacts or logs (grep test); token re-read per call (rotation without restart); an expired token's 401 opens the circuit and the run continues on built-ins; disabled connector imports nothing |
-| M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route; a connector template looser than the built-in route (e.g. `standard` for a medium-risk `security` ticket) is ignored |
+| M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route; a connector template looser than the built-in route (e.g. `standard` for a medium-risk `security` ticket) is ignored; an accepted connector route is joined with the built-in one, so its approvals, reviewers and weights are never lower |
 | M3 | Skills adapter as an index source | `connectors/mahmoud_os.py`, tests | M1, S1 | Stub skills appear with source `mahmoud-os` and reference trust |
 | M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C3 | Mirror calls follow the forward-only stages; decisions act only while the connector is enabled with `escalations` in `use` and `accept_decisions = true`, never with the connector disabled; approved → resume, denied → decline, both logged |
 | M5 | Allowance reserve/release | `connectors/mahmoud_os.py`, `ext/budget.py`, tests | M1, J5 | 422 maps to budget exhausted; release on landed/declined |
