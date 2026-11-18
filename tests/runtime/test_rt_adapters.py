@@ -88,6 +88,7 @@ def test_claude_write_capability_allows_edits(env):
     setup("claude").run(PROMPT, work, WRITE, None, None, 60, log)
     argv = calls()[0]["argv"]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
+    assert "--strict-mcp-config" in argv, "user MCP servers must not run inside the ticket worktree"
     assert "--tools" not in argv and "--model" not in argv
 
 

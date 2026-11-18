@@ -33,8 +33,9 @@ the ticket worktree and the project checkout); a change fails the attempt as a `
   settings grant broader tool permissions; `permission_denials` was empty). With `--tools Read,Grep,Glob` the agent
   reported it had no write-capable tool and the file was not created; the only remaining route was an MCP browser
   tool, which was denied, hence `--strict-mcp-config` (no MCP servers unless given with `--mcp-config`).
-- Write capability (implementer): `--permission-mode acceptEdits --allowedTools Read,Grep,Glob,Edit,Write,NotebookEdit,Bash`
-  (from `--help`; not exercised with a real write call to avoid cost).
+- Write capability (implementer): `--permission-mode acceptEdits --allowedTools Read,Grep,Glob,Edit,Write,NotebookEdit,Bash --strict-mcp-config`
+  (exercised in the sandbox e2e: without `--strict-mcp-config` a user-level Serena MCP server created `.serena/` in
+  the ticket worktree, so the READY build was rejected as dirty).
 - Windows: `claude` resolves to the npm shim `claude.CMD`; the prompt goes through stdin, so multi-line prompts never
   pass through cmd.exe argv parsing.
 

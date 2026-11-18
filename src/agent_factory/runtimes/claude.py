@@ -18,11 +18,14 @@ READ_ONLY_ARGS = [
     "Edit,Write,NotebookEdit,Bash,PowerShell",
     "--strict-mcp-config",
 ]
+# The implementer is hermetic too: user-level MCP servers (e.g. ones that keep a cache directory in the project)
+# would leave untracked files in the ticket worktree. Add servers explicitly via write_args if a project needs one.
 WRITE_ARGS = [
     "--permission-mode",
     "acceptEdits",
     "--allowedTools",
     "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
+    "--strict-mcp-config",
 ]
 
 
