@@ -184,7 +184,8 @@ def test_land_command(forge_repo, fake_gh, capsys):
         push_branch(cfg, ticket)
         store.update(ticket.id, pr=5)
         store.move(ticket.id, "needs-owner", "waiting for a human")
-    fake_gh.respond("pr", "view", json_data={"state": "OPEN", "isDraft": False, "headRefOid": head})
+    fake_gh.respond("pr", "view", json_data={"state": "OPEN", "isDraft": False, "headRefOid": head}, times=1)
+    fake_gh.respond("pr", "view", json_data={"state": "MERGED", "isDraft": False, "headRefOid": head})
     fake_gh.respond("pr", "checks", json_data=[{"name": "ci", "bucket": "pass"}])
     fake_gh.respond(
         "api",

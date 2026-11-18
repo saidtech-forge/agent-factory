@@ -151,3 +151,27 @@ def test_cmd_shell_runs_quoted_commands_without_shell_true(tmp_path):
 
     code, output, _ = _run_command("cmd", 'echo "a b" && exit 3', tmp_path)
     assert code == 3 and '"a b"' in output
+
+
+def test_timeout_kills_the_whole_process_tree(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    from agent_factory import verify
+
+    marker = tmp_path / "grandchild-survived.txt"
+    child = tmp_path / "child.py"
+    child.write_text(
+        f"import pathlib, time\ntime.sleep(4)\npathlib.Path({str(marker)!r}).write_text('alive')\n", encoding="utf-8"
+    )
+    parent = tmp_path / "parent.py"
+    parent.write_text(
+        f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, {str(child)!r}])\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(verify, "VERIFY_TIMEOUT_S", 2)
+    exe = sys.executable.replace("\\", "/")
+    code, output, seconds = verify._run_command(None, f'"{exe}" "{parent.as_posix()}"', tmp_path)
+    assert code == 124 and "process tree killed" in output and seconds < 30
+    time.sleep(5)
+    assert not marker.exists(), "a grandchild of the timed-out command kept running"
