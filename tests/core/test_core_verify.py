@@ -87,6 +87,16 @@ def test_verify_fails_on_uncommitted_tracked_changes(ticket_env):
     assert "uncommitted changes" in read(report)
 
 
+def test_verify_fails_on_untracked_files(ticket_env):
+    repo, store, ticket = ticket_env
+    cfg = repo.config()
+    path = ensure_worktree(cfg, ticket)
+    repo.write("helper.py", "VALUE = 1\n", cwd=path)
+    ok, report = run_verify(cfg, ticket, 1)
+    assert not ok
+    assert "untracked files" in read(report) and "helper.py" in report.with_suffix(".log").read_text(encoding="utf-8")
+
+
 def test_verify_after_sync_writes_separate_artifacts(ticket_env):
     repo, store, ticket = ticket_env
     ok, report = run_verify(repo.config(), ticket, 3, after_sync=True)
@@ -120,12 +130,24 @@ def test_base_config_reads_the_fetched_base(forge_repo):
 
 
 def test_shell_selection():
-    assert shell_command("cmd", "dir") == ("dir", True)
-    args, use_shell = shell_command("bash", "echo hi")
-    assert not use_shell and args[1:] == ["-c", "echo hi"]
-    args, use_shell = shell_command(None, "echo hi")
+    native = shell_command("cmd", "dir")
+    if os.name == "nt":
+        assert isinstance(native, str) and native.endswith('/d /s /c "dir"')
+    else:
+        assert native == ["/bin/sh", "-c", "dir"]
+    args = shell_command("bash", "echo hi")
+    assert args[1:] == ["-c", "echo hi"]
+    args = shell_command(None, "echo hi")
     if os.name == "nt":
         assert git_bash() is not None, "Git for Windows ships bash next to git"
         assert args[0] == git_bash() and "System32" not in args[0]
     else:
         assert args == ["/bin/sh", "-c", "echo hi"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe is Windows-only")
+def test_cmd_shell_runs_quoted_commands_without_shell_true(tmp_path):
+    from agent_factory.verify import _run_command
+
+    code, output, _ = _run_command("cmd", 'echo "a b" && exit 3', tmp_path)
+    assert code == 3 and '"a b"' in output
