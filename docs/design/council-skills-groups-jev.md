@@ -1228,19 +1228,23 @@ Worked examples with the 7.2 config (`min_seats = 3`):
 For each persona, in the order of 7.3.2 (decisive first, then required, then optional):
 
 1. Candidates = the persona's `[council.assign]` members in order, then the `[council] group` members not already
-   listed, minus advisory-only members (7.2), minus unhealthy members (5.4).
-2. The `council` task weight (6.4, `heavy` by default and always on high risk) applies the tier filter of 5.3 to that
-   pool, so a persona never silently runs on a weaker tier.
-3. Decisive seats on a high-risk ticket also apply the independence guard (7.3.4).
-4. With `require_distinct_providers = true` (off by default, D6) a member is also skipped when its provider equals the
-   implementer's or an already seated persona's provider; this is the previous revision's provider-diversity rule,
-   kept as an option.
+   listed, minus advisory-only members (7.2).
+2. Eligibility filters, applied to every candidate whether healthy or not: on a high-risk ticket a decisive seat
+   applies the independence guard (7.3.4); with `require_distinct_providers = true` (off by default, D6) a member is
+   skipped when its provider equals the implementer's or an already seated persona's provider (the previous
+   revision's provider-diversity rule, kept as an option).
+3. The `council` task weight (6.4, `heavy` by default and always on high risk) then fixes the **tier-eligible pool**
+   exactly as in 5.3: the eligible candidates of the highest `tier`, healthy or not. A cooling member of that tier
+   therefore makes the seat WAIT rather than fall to a weaker tier.
+4. Only now are unhealthy members (5.4) removed from the tier-eligible pool.
 5. The first remaining candidate takes the seat. The same member may take several seats: each seat is its own
    read-only attempt with its own persona prompt, so a one-member `[council] group` can seat a whole roster.
 
-A required persona that cannot be seated makes the council wait or stop: some candidate cooling → group WAIT (5.4);
-otherwise `needs-owner` with `council cannot seat required persona db-engineer: <reason>`. An optional persona that
-cannot be seated is dropped (event `council.seat {persona, skipped: reason}`). Infra failures during voting fall back
+A required persona whose tier-eligible pool has no healthy member makes the council wait or stop: some pool member
+cooling → group WAIT (5.4); otherwise `needs-owner` with `council cannot seat required persona db-engineer: <reason>`.
+An optional or label persona that cannot be seated is dropped (event `council.seat {persona, skipped: reason}`); if
+fewer than `quorum` deciding seats remain, the council is not convened (`needs-owner`, `council cannot seat a
+quorum`) before any ballot is paid for. Infra failures during voting fall back
 to the persona's next candidate exactly like any other role (5.4), so a rate-limited seat is replaced, not lost.
 
 Delivery per runtime is unchanged (8.5): the seat's prompt is the `council` role template, then the persona body as
@@ -1428,15 +1432,18 @@ The roster's size is bounded by money as well as by `max_seats`. Estimate rule:
 - Limit = the smallest of `[council] max_usd`, the ticket's remaining USD budget, the run's and the day's remaining
   USD (6.7).
 - Over the limit → drop advisory seats (last first), then label seats (7.3.2 step 7, last first), then optional
-  seats (last first), recomputing after each drop
-  (event `council.trimmed {dropped, estimate, limit}`). Required seats are never dropped. Still over → not convened:
+  seats (last first), recomputing after each drop (event `council.trimmed {dropped, estimate, limit}`). Required
+  seats are never dropped, and trimming stops before the deciding seats fall below `quorum`: a roster that cannot
+  keep a quorum within the limit is unaffordable, so no ballot is paid for a vote that cannot decide. Still over →
+  not convened:
   `on_unaffordable = "escalate"` → `needs-owner`; `"signer"` → the plain signer runs instead (only when the signer
   satisfies 5.5, and never for `signer+council` tickets or appeals).
 
 Each seat attempt still passes the 6.7 preflight, including the attempt meter; a seat refused there is `absent`.
 Example with the default `reserve_per_attempt_usd = 0.25` and no price history: the diagram's ticket (`sensitive` +
 `api-schema`) has 4 required seats + 1 advisory = $1.25 ≤ $1.50 → convened; with $1.10 left on the ticket the advisory seat is dropped ($1.00) → convened;
-with $0.90 left, the required seats alone cost $1.00 → not convened. Mahmoud OS bounds council calls the same way, "at
+with $0.90 left, the required seats alone cost $1.00 → not convened. A `sensitive`-only security ticket (1 required +
+2 fill-up seats, $0.75) with $0.30 left could keep only one seat, below `quorum = 2` → not convened, nothing spent. Mahmoud OS bounds council calls the same way, "at
 most one opinion and one critique per seat, plus one synthesis" (MOS workspace/schemas.py:132-134).
 
 ### 7.7 Interactions
@@ -1890,11 +1897,11 @@ underscore (`P4_1` = P4.1), because mermaid node ids cannot contain a dot.
 |---|---|---|---|---|
 | P4.1 | Persona library: ten built-in personas as package data, `+++` TOML front matter loader, project add/override from the base branch, aliases | `ext/council.py`, `council_personas/*.md`, tests | P0.1, P0.5 | Built-ins load with mandate, checks, evidence, veto scope; a project file with a built-in name replaces it (source `project` and SHA-256 recorded), a new name adds a persona; `pa` and `product-analyst` resolve to `product-owner` in rosters and `assign`, events and artifacts always use the canonical name; a duplicate alias, `decisive_for` outside the SPEC surfaces or malformed front matter raises `ConfigError` naming the file; a persona added or edited only in the ticket worktree is ignored (base branch only); the three product personas have disjoint veto scopes |
 | P4.2 | Roster rules: `when` matcher, union, surface floor, decisive set, default roster, `min_seats`/`max_seats`, optional fill, constrained router pick, roster snapshot | `ext/council.py`, `ext/jev.py`, tests | P4.1, J2 | Every row of the 7.3.2 worked-examples table; `labels` count only with `trust_labels`; a router pick outside the candidates or with the wrong count → rules order; required seats over `max_seats` → `needs-owner`; a `sensitive`-only security ticket fills to `min_seats` from the default roster and reaches quorum; a trusted `billing` label on a ticket that otherwise gets `general` keeps solution-architect, qa-lead and product-owner and adds the `pricing-billing` personas as label seats, never more than `max_seats`, never `needs-owner`; property tests: roster ⊇ surface floor, adding a non-label fact never removes a required seat, adding a label never removes any seat; editing `[council.rosters]` or a persona after routing leaves the in-flight roster unchanged until `forge reroute`; a later council only adds seats |
-| P4.3 | Seat assignment and the independence guard | `ext/council.py`, `ext/groups.py`, tests | P4.2, G5 | Same-provider roster: with every member on one provider and `require_distinct_providers = false` all seats are filled, and one member may fill every seat; with `true` the pairwise provider rule applies; on a high-risk ticket the decisive seat skips a member with the implementer's `(runtime, model, profile)` (reported model used when configured model is absent), non-decisive and advisory seats are not guarded; `allow_implementer_model = true` waives the guard but not the SPEC §5 floor; unseatable required persona → WAIT when cooling, else `needs-owner`; advisory seats take unseated optional personas first |
+| P4.3 | Seat assignment and the independence guard | `ext/council.py`, `ext/groups.py`, tests | P4.2, G5 | Same-provider roster: with every member on one provider and `require_distinct_providers = false` all seats are filled, and one member may fill every seat; with `true` the pairwise provider rule applies; on a high-risk ticket the decisive seat skips a member with the implementer's `(runtime, model, profile)` (reported model used when configured model is absent), non-decisive and advisory seats are not guarded; `allow_implementer_model = true` waives the guard but not the SPEC §5 floor; unseatable required persona → WAIT when cooling, else `needs-owner`; a cooling heavy-tier assigned member with a healthy standard-tier fallback makes the seat WAIT, never downgrade; optional seats dropped below `quorum` → not convened before any ballot; advisory seats take unseated optional personas first |
 | P4.4 | Pure tally with scoped veto | `ext/council.py`, tests | P4.1 | Exhaustive table for 1-7 seats over all ballot mixes, in-scope and out-of-scope scopes, required/optional absences and 0-3 advisory ballots of every verdict: advisory ballots never change the outcome; an in-scope ESCALATE beats an in-scope CHANGES; an out-of-scope objection is never a veto and counts as CHANGES; a required seat absent → no quorum; the SPEC §5 floor turns an APPROVE with no independent approval into `needs-owner`; integer threshold comparison; every row of the 7.5 table |
 | P4.5 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | P4.3, P4.4, J3, J9 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
 | P4.6 | Execution: parallel read-only persona seats, per-runtime delivery of persona prompt + skills + artifacts, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | P4.5, S2 | Fake CLIs per runtime receive the persona body before the data blocks and the persona's pinned skills; a Hermes member runs with `-p <profile>`; artifacts `council-<cycle>-roster.md`, `council-<cycle>-<persona>.md`, `council-<cycle>-advisory<k>-<persona>.md` and `council-<cycle>.md` are written; with `rounds = 2` and two advisory seats sharing a decisive persona every seat writes a distinct round-1 and round-2 path; in-scope security CHANGES with 3 APPROVE → `implement`; the same objection from `qa-lead` → lands with dissent; one valid ballot → no quorum; a seat that modifies the worktree is a violation |
-| P4.7 | Cost estimate, trimming and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | P4.6, J5 | The 7.6 examples: $1.25 convened, $1.10 left drops the advisory seat, $0.90 left is not convened; optional seats drop before required ones and required ones never drop; run and day remaining budgets bound the roster; signer fallback only when diverse and never for appeals |
+| P4.7 | Cost estimate, trimming and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | P4.6, J5 | The 7.6 examples: $1.25 convened, $1.10 left drops the advisory seat, $0.90 left is not convened; optional seats drop before required ones and required ones never drop; trimming never goes below `quorum` (a `sensitive`-only ticket with $0.30 left is not convened and spends nothing); run and day remaining budgets bound the roster; signer fallback only when diverse and never for appeals |
 | P4.8 | `forge council`, `forge council personas`, `forge council roster`, PR dissent comment, board council card, doctor checks | `ext/council.py`, `board.py`, `doctor.py`, tests | P4.6 | From `needs-owner`, `forge council T` moves to `signoff` and convenes; board JSON has roster, persona verdicts, scoped veto and dissent; `forge council roster` makes no model calls; doctor warns when a decisive persona has no guard-passing candidate |
 | P4.9 | End-to-end high-risk ticket with fake CLIs on Windows, macOS, Linux CI | `tests/ext/test_council_e2e.py` | P4.1-P4.8 | Passes on the CI matrix with an all-one-provider roster; crash between ballots and tally resumes without duplicate ballots or a changed roster |
 
