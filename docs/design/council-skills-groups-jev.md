@@ -12,10 +12,10 @@ Owner decisions this design implements:
    OS is reachable only through an **optional connector** (section 9). Agent Factory must work fully without Mahmoud OS;
    the connector is never a hard dependency, never imported unless enabled, and every connector call falls back to the
    built-in implementation.
-3. The owner's answers of 2026-11-18 to this design's open questions are recorded as decisions D1-D6 (section 11.2)
-   and proposed defaults P1-P9 (section 11.3); every section below already implements them. D6 (council seats are
-   personas chosen by the ticket's topic, same provider allowed) revises the council of the first revision; 11.2 lists
-   what it supersedes.
+3. The owner's answers of 2026-11-18 to this design's open questions are recorded as decisions D1-D7 (section 11.2)
+   and proposed defaults P1-P10 (section 11.3); every section below already implements them. D6 (council seats are
+   personas chosen by the ticket's topic, same provider allowed) revises the council of the first revision, and D7 (JEV
+   is the deterministic decision engine for every small decision) extends section 6; 11.2 lists what they supersede.
 
 Clean-room note: this design is written from SPEC.md, the Agent Factory PR heads listed above, and the owner's own
 Mahmoud OS repository read only for concepts and API surfaces (cited as `MOS path:line` at commit `08c89ca`). No Mahmoud
@@ -91,7 +91,7 @@ role named `panel` and the key `alternate` (AF pr3:config.py:49, 168-172). Phase
 
 ## 3. Cross-cutting design rules
 
-1. **Code proposes the candidates, agents only choose among them.** Every optional agent step (skill re-rank, router
+1. **Code decides; agents only choose among computed candidates when the rules cannot decide (D7, 6.9).** Every optional agent step (skill re-rank, router
    classifier, council seat) receives an enumerated candidate list and must answer with a verdict line naming members
    of that list. Anything else is an invalid artifact and the deterministic answer is used.
 2. **Pure deciders.** Each extension has one pure function at its core: `route(facts, cfg) -> RouteDecision`,
@@ -353,7 +353,7 @@ with `role = implementer` and `outcome = ok` for this ticket. Rules:
 
 ---
 
-## 6. JEV: cost-aware routing (ticket → pipeline template + model tier) and budgets
+## 6. JEV: cost-aware routing (ticket → pipeline template + model tier), budgets and the decision engine
 
 ### 6.1 Concept
 
@@ -363,6 +363,11 @@ something it selects the lowest-cost one to save money." The owner defines JEV b
 acronym. The Mahmoud OS request router has the same shape: deterministic rules first, a bounded model fallback only for
 real ambiguity, an explanation, and escalation instead of guessing (MOS plans/mahmoud-os-master-blueprint-v2.1.2.md:248-262;
 implementation MOS bridge/classifier.py:65-117).
+
+Owner decision D7 extends JEV to every small decision in the lifecycle (whether a council is needed, which skills,
+which reviewers, ask or proceed, retry or escalate, how long to wait, ...): pure rule tables, no model calls, a
+constrained fallback only when the rules cannot decide (6.9). Sections 6.2-6.8 describe the routing decisions; 6.9
+the engine they and all other decisions run on.
 
 Agent Factory's lighter version classifies each **ticket** after triage into **facts** (type, size, risk, surfaces,
 labels) and, from pre-defined rules only, produces two outputs:
@@ -531,7 +536,8 @@ A read-only built-in role `router`. Prompt: the candidate template names with th
 request inside the nonce data block. Verdict: `VERDICT: ROUTE template=critical` or `VERDICT: ABSTAIN`. The tool
 accepts the pick only if it is one of the matched candidates; otherwise (or on ABSTAIN, invalid output, timeout) it
 uses the strictest of the tied candidates. The classifier never runs when rules give one answer, so most tickets cost
-nothing extra.
+nothing extra. Under D7 this is the `llm` fallback of the `route-template` decision (6.9.4); the same role answers
+every other JEV fallback with `VERDICT: DECIDE value=<allowed>`.
 
 ### 6.6 Monotone scrutiny (what a template may and may not change)
 
@@ -611,6 +617,274 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
   `UPDATE_FIELDS`. Artifact `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts, per-role weights and the
   matching rule. Events `route.decided`,
   `route.upgraded`, `route.override`, `budget.blocked`, `budget.raised`.
+
+### 6.9 JEV as the deterministic decision engine (D7)
+
+Owner decision D7 widens JEV from "route a ticket" to "make every small decision": in the owner's words, "use JEV to
+decide if we need the Council or not, also in skills, and in many parts that need small decisions based on input —
+there should be NO LLM calls for these decisions, only in case it can't be decided." Each small decision is a named
+**decision** with a declarative rule table in TOML, evaluated by one pure Python function with zero model calls. A
+model is consulted only when the rules cannot decide, and then only as a constrained, capped classifier (6.9.4).
+
+<!-- factory-diagram:jev-decision:start -->
+```mermaid
+flowchart LR
+    J9["J9 decision points call JEV: council-needed, panel, skills, ask, failure, wait, ..."] --> J8
+    J8["J8 rule engine: pure evaluation of rule tables, zero model calls"] -->|a rule decides| REC
+    J8 -->|"no rule matches, or an unresolved tie"| MODE{"fallback mode of the decision"}
+    MODE -->|"llm (low-impact decisions only)"| J10["J10 constrained classifier: allowed outputs only, cheapest tier, hard cost cap"]
+    MODE -->|strict-default| DEF["strict default: the stricter allowed value"]
+    MODE -->|needs-owner| OWNER["needs-owner with the decision and its inputs"]
+    J10 -->|valid answer| REC
+    J10 -->|"invalid, abstain, timeout or over cap (no retry)"| DEF
+    DEF --> REC
+    REC["decision record: value, rule_id, decided_by, rules hash"] --> J11["J11 deterministic replay and zero-LLM check"]
+    REC --> J12["J12 forge jev report and board metrics"]
+```
+<!-- factory-diagram:jev-decision:end -->
+
+Node ids are the Phase 3 task ids (section 11).
+
+#### 6.9.1 Decision inventory
+
+Every decision point in the lifecycle. "Impact" decides which fallback modes are allowed (6.9.4): a **safety**
+decision changes how much scrutiny a ticket gets and may only add it; a **low**-impact decision changes cost or
+convenience, never scrutiny.
+
+| Decision id | Where | Inputs | Outputs | Default rule (semantics) | Impact | Fallback (default mode → strict default) |
+|---|---|---|---|---|---|---|
+| `ask-or-proceed` | before triage | title, body length, issue-template headings present, labels | `proceed`, `ask` (with the missing items) | first-match: body under `min_body_chars` (40), or a heading the source's template marks required (e.g. "Acceptance criteria") missing → `ask`; catch-all `proceed` (the triager still runs and may ASK, SPEC §3) | low | `llm` → `ask` |
+| `ticket-type`, `ticket-size` | 6.2 | labels, title prefix, triager `type=`/`size=` | type and size enums | first-match in the 6.2 precedence; catch-all `feature` / `m` | low | `llm` → `feature` / `l` |
+| `risk-bump` | after plan and after every implement | touched paths (plan.md and diffstat), labels | added `surfaces`, raised `risk` | union, raise only: `.github/**`, `.forge/**`, `deploy/**` → `+infra`, risk at least `medium`; `**/auth/**`, `**/secrets*`, `**/*permission*` → `+security`, risk `high`; `**/migrations/**`, `**/*.sql` → `+data` | safety | n/a: a union with no matching rule adds nothing (recorded as rule `risk-bump.none`) |
+| `route-template` | 6.4 | facts | template names | most-specific; tie → strictest (`order`); safety override | low (the safety floor and join of 6.4/6.6 apply after) | `strict-default` → strictest tied template; `on_ambiguous = "classifier"` sets `llm` among the tied templates (6.5) |
+| `role-tier` | 6.4 rule 7 | role, template, risk, surfaces | `light`, `standard`, `heavy` | first-match: template `weight`, then `[jev.weight]`, catch-all `standard`; high-risk floor after | low | `llm` → `heavy` |
+| `budget` | 6.7 | template, `[budget]` | USD and attempt limits | minimum of the template value and the caps | safety (may only lower) | `strict-default` → `[budget]` caps |
+| `upgrade` | 6.4, verify → review | diffstat lines, files, paths; template | next template or stay | thresholds, repeated to a fixed point | safety (only stricter) | `strict-default` → stay on the stricter template |
+| `review-panel` | 6.6 | risk, surfaces, touched paths, template | reviewer set | union: `baseline_panel` ∪ `panel_extra` ∪ path rules (e.g. `**/*.tsx` → `reviewer-experience`) | safety (only add) | n/a: a union with no matching path rule is the baseline ∪ `panel_extra` |
+| `council-needed` | 7.2, 7.4 | risk, surfaces, touched paths, template `signoff`, signer verdict, review split at limit | `signer`, `council`, `signer+council` | strictest-match over the rules of 6.9.3: template `signer+council`; risk high; `security` surface; protected paths; schema/data migration paths; money paths; signer ESCALATE appeal; split panel at the cycle limit; catch-all `signer` | safety | `strict-default` → `council` |
+| `council-roster` | 7.3.2 | facts, touched paths, route, persona library | deciding, decisive, label and advisory personas | union of rosters + surface floor + default-roster fill, rules order | safety (required seats only add) | `strict-default` → rules order; `pick = "agent"` is an owner opt-in `llm` among the optional candidates only |
+| `skills` | 8.4 | role, query tokens, map, pins, deny/allow | skill list | ranking: top `max_per_role` with score ≥ `min_score`, ties by name | low | `strict-default` → pins only (no agent re-rank by default); `rerank = true` sets `llm` among the top `2 × max_per_role` candidates |
+| `member` | 5.3 | group, policy, task weight, health, cursor, implementer | member, `wait`, `needs-owner` | policy order after the tier and diversity filters; no candidate → WAIT or `needs-owner` (5.4) | low | `strict-default` → WAIT |
+| `failure-action` | 5.4, SPEC §4 | outcome kind (invalid, timeout, violation, infra), failure class, attempt number, role, cost so far | `retry`, `next-member`, `wait`, `needs-owner` | first-match: violation → `needs-owner`; infra class with a healthy member → `next-member`, else `wait`; invalid or timeout on attempt 1 and spend below 80 % of the ticket budget → `retry`; catch-all `needs-owner` | safety | `strict-default` → `needs-owner` |
+| `wait-backoff` | 5.4, `land` | failure class, parsed reset time, consecutive waits, phase | `next_check_at` | first-match: parsed `resets in` → that time; `rate_limit` → `rate_limit_minutes × 2^(n−1)`, at most 240 min; `credit` → `credit_hours`; `land` → the existing land poll; catch-all 15 min | low | `llm` → 15 min |
+
+`ask` moves the ticket `triage → needs-input` (the transition a triager ASK uses) with a tool-written question listing
+the missing items, so an obviously incomplete request costs no model call; `proceed` never skips the triager.
+
+With the built-in tables every decision has a catch-all or a resolving tie rule, so **a default install makes zero
+fallback calls**. The fallback modes matter when a project's own tables (6.9.2) leave a gap or set `tie = "fallback"`;
+`forge doctor` lists every decision that can fall back and why.
+
+#### 6.9.2 Rule tables
+
+Built-in tables ship as package data (`agent_factory/jev_rules.toml`). A project overrides a decision by defining
+`[jev.decisions.<id>]` in its config. For low-impact decisions the project table replaces the built-in rules
+wholesale (no silent merge). For safety decisions with `strictest` or `union` semantics the project rules are added
+to the built-in ones, so a project can add scrutiny but not remove it; `failure-action` (`first-match`) is replaced
+wholesale, but validation requires its first rule to send `outcome = ["violation"]` to `needs-owner` (SPEC §4: a
+violation is never retried) and its `default` to be `needs-owner`. Existing keys stay the short form of their decision: `[council] triggers` and `appeal` compile into
+`council-needed` rules (`council.trigger.risk-high`, `council.appeal`, ...), `[jev.templates]` is the
+`route-template` table, `[jev.weight]` the `role-tier` table, `[skills]` the `skills` table.
+
+```toml
+[jev.engine]
+fallback_weight = "light"          # the fallback classifier always runs on the cheapest capable member (5.3)
+fallback_max_usd = 0.05            # hard cap per fallback call (preflight estimate); over the cap -> strict default
+fallback_daily_usd = 1.00          # all fallback calls in a rolling 24 h; over -> strict default
+text_rules_max = 1                 # keyword features from request text may match at most this many rules per decision
+
+[jev.decisions.ask-or-proceed]
+impact = "low"
+semantics = "first-match"          # first-match | most-specific | strictest | union
+values = ["proceed", "ask"]        # least to most strict
+default = "ask"                    # the strict default
+fallback = "llm"                   # llm | strict-default | needs-owner
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.short-body"
+when = { body_chars = { lt = 40 } }
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.missing-ac"
+when = { template_missing = ["Acceptance criteria"] }
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.proceed"
+when = {}
+then = "proceed"
+
+[jev.decisions.failure-action]
+impact = "safety"
+semantics = "first-match"
+values = ["retry", "next-member", "wait", "needs-owner"]
+default = "needs-owner"
+fallback = "strict-default"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.violation"
+when = { outcome = ["violation"] }
+then = "needs-owner"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.infra"
+when = { failure_class = ["rate_limit", "credit", "auth", "unavailable"], healthy_members = { gt = 0 } }
+then = "next-member"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.infra-wait"
+when = { failure_class = ["rate_limit", "credit", "unavailable"] }
+then = "wait"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.retry-once"
+when = { outcome = ["invalid", "timeout"], attempt = { lt = 2 }, budget_used = { lt = 0.8 } }
+then = "retry"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.escalate"
+when = {}
+then = "needs-owner"
+```
+
+Semantics, stated per decision in the inventory and fixed by `semantics`:
+
+- `first-match`: rules in file order; the first whose `when` holds decides.
+- `most-specific`: the matching rule with the most `when` keys; a tie is resolved by `tie = "strictest" | "first" |
+  "fallback"` (default `strictest`).
+- `strictest`: every matching rule is evaluated and the strictest `then` under `values` wins; the reported `rule_id` is
+  the first rule giving that value. Order-independent, so adding a rule can only add scrutiny.
+- `union` (set-valued decisions): the union of every matching rule's `then`.
+
+`when` keys (a rule holds when every key holds; a list means "any of"): `labels` (only in tables with
+`trust_labels = true`, as in 6.2), `surfaces`, `risk`, `type`, `size`, `paths` and `protected` (globs over touched
+paths), `lines_changed`, `files_changed`, `failure_class`, `outcome`, `attempt`, `cycle`, `phase`, `role`,
+`cost_usd`, `budget_used` (fraction of the ticket's USD limit), `healthy_members`, `signer_verdict`, `review`,
+`signoff`, `template`, `body_chars`, `template_missing` and `text_any` (6.9.5). Numbers take `{ lt | le | gt | ge = n }`.
+An empty `when` is a catch-all. Validation: unknown keys, values outside `values`, a `then` outside `values`, duplicate
+rule ids, or a safety table whose `fallback = "llm"` raise `ConfigError`.
+
+#### 6.9.3 Council-needed and other safety decisions
+
+Council-needed is a JEV decision; no model takes part in choosing whether a council sits or who sits on it. The
+built-in table (values `signer < council < signer+council`, semantics `strictest`, catch-all `signer`):
+
+```toml
+[jev.decisions.council-needed]
+impact = "safety"
+semantics = "strictest"
+values = ["signer", "council", "signer+council"]
+default = "council"
+fallback = "strict-default"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.template-both"
+when = { signoff = ["signer+council"] }
+then = "signer+council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.template"
+when = { signoff = ["council"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.protected"
+when = { paths = [".github/**", ".forge/**"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.migration"
+when = { paths = ["**/migrations/**", "**/alembic/**", "**/*.sql"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.money"
+when = { paths = ["**/billing/**", "**/pricing/**", "**/payments/**", "**/invoice*"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.none"
+when = {}
+then = "signer"
+```
+
+The `[council] triggers` entries compile into further rules of this table: `risk:high` → `council.trigger.risk-high`
+(`when = { risk = ["high"] }`), `surface:security` → `council.trigger.surface-security`, `review:split-at-limit` →
+`council.trigger.split-at-limit` (`when = { review = ["split-at-limit"] }`); `[council] appeal = true` adds
+`council.appeal` (`when = { signer_verdict = ["ESCALATE"] }`). How a `council` value is run (instead of, after or in
+addition to the signer) is still the `mode` of 7.4. The roster is the `council-roster` decision of 7.3.2, rules only by
+default. Safety decisions are monotone per ticket: the value is the stricter of the new result and the ticket's
+previous value for that decision, so a council once needed for a ticket stays needed in later cycles, a reviewer once
+added stays, and a risk once bumped never falls.
+
+#### 6.9.4 Fallback: only when the rules cannot decide
+
+A fallback runs only when no rule matches (a table without a catch-all) or a `most-specific` tie has
+`tie = "fallback"`. Modes, per decision:
+
+- `strict-default`: the decision's `default` (`decided_by = "default"`). Validation requires it to be at least as
+  strict as the table's catch-all value and never the least strict of `values`. For `council-needed` it is `council`:
+  `signer+council` also demands a signer approval and is reached only through its own template rule.
+- `needs-owner`: the ticket goes to `needs-owner` with the decision id, the inputs and the allowed values.
+- `llm` (low-impact decisions only): one call of the read-only `router` role (6.5) at `[jev.engine] fallback_weight`
+  (`light` → cheapest capable member, 5.3). The prompt lists the decision id, the allowed values with one line each,
+  the structured inputs, and the request only inside the nonce data block. The answer must be
+  `VERDICT: DECIDE value=ask` (a value from the computed allowed set; set-valued decisions use a comma list or `none`)
+  or `VERDICT: ABSTAIN`. Preflight refuses the call when its estimate exceeds `fallback_max_usd`, the rolling
+  `fallback_daily_usd`, or the ticket, run or day budget (6.7). An invalid answer, ABSTAIN, timeout or refused
+  preflight gives the strict default; there is no retry (the role's `MAX_ATTEMPTS` is 1). The record has
+  `decided_by = "fallback"`, the prompt SHA-256, the attempt id and its cost.
+
+Safety decisions never accept `llm`: any model answer below the strict default would lower scrutiny, and one at the
+strict default adds nothing. Defaults: `llm` for `ask-or-proceed`, `ticket-type`, `ticket-size`, `role-tier`,
+`wait-backoff`; `strict-default` for `risk-bump`, `budget`, `upgrade`, `review-panel`, `council-needed`,
+`council-roster`, `failure-action`, `member`, `route-template` and `skills` (the last two are low-impact, but the owner
+asked for no agent re-rank by default and the 6.5 classifier stays opt-in).
+
+#### 6.9.5 Safety, audit and deterministic replay
+
+- **Request text.** Title and body never select a rule directly. They feed only `text_any` keyword features
+  (lower-case tokens, 8.4 tokeniser), allowed only in safety tables and only in rules whose `then` adds scrutiny,
+  and matching at most `text_rules_max` rules per decision; and the capped 10-point skill feature (8.4). A request
+  can therefore only ever make JEV stricter.
+- **Monotone safety decisions** (6.9.3); routes are joined (6.6); rosters only add seats (7.3.2).
+- **Audit.** Every decision writes event `jev.decided {decision, value, rule_id, decided_by, rules_sha256,
+  inputs_sha256}` and one line in the tool-written artifact `decisions.md` of the ticket, e.g.
+  `- council-needed = council (rule council.migration, by rule, rules 3f2a9c1b)`, before the step that uses it runs
+  (section 3 rule 3).
+- **Replay.** At triage the resolved rule tables of every decision are added to the route snapshot (6.4 rule 8) with
+  `rules_sha256` (SHA-256 of their canonical JSON plus the package version). The same inputs and the same rules
+  version always give the same decision: the evaluator reads only the recorded inputs and the snapshot, and the clock
+  is an argument. `forge jev replay <ticket>` recomputes every rule decision of a ticket from its records and reports
+  any difference; fallback decisions replay to their recorded value and are never re-asked.
+
+#### 6.9.6 Learning loop without auto-learning
+
+`forge jev report [--since 30d] [--decision <id>]` groups `fallback`, `default` and `needs-owner` decisions by
+decision and normalised input pattern (the inputs the table can match on, with paths reduced to their first two
+segments), shows the count, the values chosen, the fallback cost, and prints a proposed rule per group:
+
+```toml
+[[jev.decisions.ask-or-proceed.rules]]
+id = "proposed.ask-or-proceed.7c1e"   # 9 fallbacks in 30 days, 8 answered "proceed"
+when = { labels = ["question"], body_chars = { ge = 40 } }
+then = "proceed"
+```
+
+The owner reviews and pastes what he wants into `.forge/config.toml`. Forge never edits rules, config or snapshots by
+itself; the report is read-only.
+
+#### 6.9.7 Data model, board and metrics
+
+- Table `jev_decisions(id, ticket_id, cycle, phase, decision, value, rule_id, decided_by, rules_sha256,
+  inputs_sha256, inputs, allowed, prompt_sha256, attempt_id, cost_usd, created_at)`; `decided_by` is
+  `rule | fallback | default | owner`. Artifact `decisions.md` per ticket; events `jev.decided`, `jev.fallback
+  {decision, mode, reason}`.
+- Board: a JEV panel with, per decision type over the last 7 and 30 days, the share decided by rule, fallback and
+  default, the number sent to `needs-owner`, and fallback cost; each ticket card lists its decisions with rule ids.
+- CLI: `forge jev explain <ticket> [--decision <id>]` (inputs, matching rules, winner), `forge jev replay <ticket>`,
+  `forge jev report`.
 
 ---
 
@@ -785,7 +1059,9 @@ A template's `signoff` is a per-ticket rule that the global `mode` cannot weaken
   signer), and a high-risk ticket with no signer independent of the implementer (5.5) goes to `needs-owner` as today.
   The council is required, so `on_unaffordable = "signer"` does not apply: an unaffordable council → `needs-owner`.
 
-`triggers` accepts `risk:<level>`, `surface:<s>` and `review:split-at-limit`; the signer appeal is not a trigger but
+Whether a council is needed is the JEV decision `council-needed` (6.9.3): pure rules, no model call. `triggers` is
+its short form, and the built-in table adds protected, migration and money paths. `triggers` accepts `risk:<level>`,
+`surface:<s>` and `review:split-at-limit`; the signer appeal is not a trigger but
 the separate `appeal` key, and config validation rejects `signer:escalate` in `triggers` with a message naming
 `appeal`. Without a `[council]` table there is no council at all and a signer ESCALATE goes to `needs-owner` exactly
 as today; config validation rejects a template with `signoff = "council"` or `"signer+council"` when no `[council]`
@@ -797,7 +1073,7 @@ table exists.
 ```mermaid
 flowchart TD
     FACTS["ticket facts, diffstat paths, JEV route"] --> P4_5
-    P4_5{"P4.5 trigger and mode: high risk, surface, appeal, split at limit"} -->|council runs| P4_2
+    P4_5{"P4.5 council-needed (JEV rule, no model call) and mode"} -->|council runs| P4_2
     P4_1["P4.1 persona library: package data + base-branch personas"] --> P4_2
     P4_2["P4.2 roster rules: union, surface floor, default-roster fill"] --> P4_7
     P4_7{"P4.7 cost estimate within limit?"} -->|"over: drop advisory, then optional"| P4_7
@@ -906,7 +1182,8 @@ Steps 1-6 compute the **base selection** without the `labels` key; step 7 adds w
    than open places, the read-only `router` role (6.5) sees the candidate personas as `name: mandate` lines and the
    facts, and answers `VERDICT: ROSTER picks=product-owner,business-analyst` naming exactly `n − |required|` of them,
    or `VERDICT: ABSTAIN`. Picks outside the candidates, a wrong count, ABSTAIN, invalid output or a timeout → the
-   rules order. The picker never runs when the rules leave no choice.
+   rules order. The picker never runs when the rules leave no choice, and `pick = "rules"` (default) never calls a
+   model: the roster is the JEV decision `council-roster` (6.9.1), and `pick = "agent"` is an owner opt-in fallback.
 7. **Label additions.** A roster with `trust_labels = true` whose `labels` intersect the ticket's labels, and which did
    not already match in step 1, adds its `required` personas that are not yet seated as **label seats**, in roster
    `order`. Label seats vote and veto like any other seat, but they are not required for quorum, they never change
@@ -1302,7 +1579,8 @@ Score for skill `s` (integers, so ties are exact):
 Order by score, then name. Keep the top `max_per_role` with score ≥ `[skills] min_score` (default 10). Tokenisation is
 lower-case alphanumeric words of length ≥ 3 minus a fixed stop-word list.
 
-Optional re-rank: read-only role `skill-ranker` sees the top `2 × max_per_role` candidates as `name: description`
+Optional re-rank (off by default; under D7 it is the `llm` fallback of the JEV `skills` decision, 6.9.4, used only
+when `rerank = true` and no candidate reaches `min_score`): read-only role `skill-ranker` sees the top `2 × max_per_role` candidates as `name: description`
 lines (never bodies) and returns `VERDICT: SKILLS picks=security-review,test-driven-development` or
 `VERDICT: SKILLS picks=none`. Picks outside the candidate list make the artifact invalid; the deterministic order is
 used. Pins are always kept.
@@ -1557,11 +1835,11 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError`; without `[budget]` the limits are $3 ticket / $25 run / $50 day and a template `budget.usd` above `ticket_usd` raises; member `tier` defaults to `standard`; `[jev.weight]` and `advisory_seats` are validated; `[council]` defaults `require_distinct_providers = false`, `allow_implementer_model = false`, `scoped_veto = true`, `quorum = 2`; `[council.rosters]` and `[council.assign]` name only loaded personas or aliases (`pa`, `product-analyst` → `product-owner`), `labels` in `when` without `trust_labels` raises; the removed keys `seats`, `diversity`, `escalate_is_veto` raise as unknown |
+| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError`; without `[budget]` the limits are $3 ticket / $25 run / $50 day and a template `budget.usd` above `ticket_usd` raises; member `tier` defaults to `standard`; `[jev.weight]` and `advisory_seats` are validated; `[jev.engine]` and `[jev.decisions.*]` validate as in 6.9.2; `[council]` defaults `require_distinct_providers = false`, `allow_implementer_model = false`, `scoped_veto = true`, `quorum = 2`; `[council.rosters]` and `[council.assign]` name only loaded personas or aliases (`pa`, `product-analyst` → `product-owner`), `labels` in `when` without `trust_labels` raises; the removed keys `seats`, `diversity`, `escalate_is_veto` raise as unknown |
 | P0.2 | Reconcile panel/alternate keys between `config.py` and `roles.py` | `config.py`, `roles.py`, tests | PR #3, PR #5 | A config with a panel override and a signer alternate loads and `panel_for()` / `signer_settings()` use them |
-| P0.3 | Schema v2: new columns and tables (including `council_seats` with persona, mandate, veto scope and veto columns), v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
+| P0.3 | Schema v2: new columns and tables (including `council_seats` with persona, mandate, veto scope and veto columns, and `jev_decisions`), v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
 | P0.4 | `ext/protocols.py` with built-in no-op wiring; `run_role(..., member=None, skills=None)` | `ext/protocols.py`, `agent.py`, tests | P0.1 | Existing runtime/core suites pass unchanged; a fake CLI records identical argv with and without the new parameters |
-| P0.5 | Built-in roles `council`, `router`, `skill-ranker`: verdict grammar, prompts, read-only capability | `roles.py`, `config.py` (`BUILTIN_ROLES`), `role_prompts/*.md`, tests | P0.1 | `validate_artifact` accepts every verdict example in this document (persona ballots with `persona=` and `scope=`, router `ROSTER picks=`) and rejects unknown words, unknown keys, a `persona` other than the seat's, a CHANGES or ESCALATE without `scope`, unknown scope words and missing finding/reason lines |
+| P0.5 | Built-in roles `council`, `router`, `skill-ranker`: verdict grammar, prompts, read-only capability | `roles.py`, `config.py` (`BUILTIN_ROLES`), `role_prompts/*.md`, tests | P0.1 | `validate_artifact` accepts every verdict example in this document (persona ballots with `persona=` and `scope=`, router `ROSTER picks=` and `DECIDE value=`) and rejects unknown words, unknown keys, a `persona` other than the seat's, a CHANGES or ESCALATE without `scope`, unknown scope words and missing finding/reason lines |
 | P0.6 | SPEC §14 "Extensions" and ARCHITECTURE module table update | `docs/SPEC.md`, `docs/ARCHITECTURE.md` | P0.1-P0.5 | Docs review; Appendix A lists the new contracts |
 
 ### Phase 1: agent groups (6 tasks)
@@ -1586,7 +1864,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | S5 | Optional `skill-ranker` agent, constrained to candidates | `ext/skills.py`, tests | S4, P0.5 | Out-of-list pick → invalid → deterministic order kept |
 | S6 | `.forge/skills.lock` and doctor warnings; board skill chips | `ext/skills.py`, `doctor.py`, `board.py`, tests | S4 | A changed locked skill is excluded and reported |
 
-### Phase 3: JEV routing and budgets (7 tasks)
+### Phase 3: JEV routing, budgets and the decision engine (12 tasks)
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
@@ -1597,6 +1875,11 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; with an unpriced runtime and no `unknown_attempt_usd`, the ticket stops at its `budget.attempts` (infra fallbacks and retries counted) → `needs-owner` with the attempt count; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
+| J8 | Rule engine: decision tables (`[jev.decisions.*]` + package-data `jev_rules.toml`), semantics `first-match`/`most-specific`/`strictest`/`union`, `values` order, tie rules, decision record, rules snapshot and `rules_sha256`, `jev.decided` event, `decisions.md` | `ext/jev.py`, `jev_rules.toml`, `state.py`, tests | J1, P0.3 | Table-driven tests for each semantics and tie rule; every TOML block of 6.9 validates; unknown `when` keys, a `then` outside `values`, duplicate ids, `fallback = "llm"` on a safety table, a `default` less strict than the table's catch-all or equal to the least strict value, or a `failure-action` table not starting with the violation rule raise `ConfigError`; project rules add to safety tables and replace low-impact ones; every decision returns `{value, rule_id, decided_by}` and writes its event and artifact line before use |
+| J9 | Decision points wired to the engine: `ask-or-proceed`, `ticket-type`/`ticket-size`, `risk-bump`, `review-panel`, `council-needed`, `failure-action`, `wait-backoff`; route, tier, budget, upgrade, skills, member and roster decisions emit records | `ext/jev.py`, `orchestrator.py`, `agent.py`, `roles.py`, tests | J8, J2, G4, S2 | One test per inventory row (6.9.1) with its default rule and catch-all; an empty body moves `triage → needs-input` with no runtime call; a migration path, a money path or a `.github/**` path makes `council-needed = council`; signer ESCALATE with `appeal = true` → `council`; safety decisions never decrease across cycles; a violation is never retried; rate-limit backoff doubles and caps at 240 min |
+| J10 | Constrained fallback: `router` `DECIDE` verdict, allowed outputs only, `fallback_weight` member, `fallback_max_usd` / `fallback_daily_usd` caps, strict default without retry, `needs-owner` mode | `ext/jev.py`, `roles.py`, `ext/budget.py`, tests | J8, P0.5, J5 | A table without a catch-all calls the fake router once on the cheapest member; an answer outside the allowed set, ABSTAIN, a timeout or a preflight over the cap gives the strict default with no second call; the record has `decided_by = "fallback"`, prompt SHA-256 and cost; safety decisions never reach the router; `needs-owner` mode names the decision and its inputs |
+| J11 | Deterministic replay and the zero-LLM guarantee | `ext/jev.py`, tests | J9, J10 | `forge jev replay` reproduces every rule decision of a recorded ticket and flags a changed rules hash; a full lifecycle with fake CLIs and the built-in tables records only role invocations (triager, planner, implementer, reviewers, signer or council seats): the `router` and `skill-ranker` CLIs are never invoked and every `jev_decisions.decided_by` is `rule` |
+| J12 | `forge jev report` with proposed rule snippets; `forge jev explain`; board JEV panel and metrics | `ext/jev.py`, `board.py`, tests | J10 | Report groups fallback/default/needs-owner decisions by input pattern and prints TOML that parses and, once pasted, turns those inputs into `decided_by = "rule"`; report and explain never write config; board JSON has per-decision shares (rule, fallback, default), needs-owner count and fallback cost |
 
 ### Phase 4: council (9 tasks)
 
@@ -1609,7 +1892,7 @@ underscore (`P4_1` = P4.1), because mermaid node ids cannot contain a dot.
 | P4.2 | Roster rules: `when` matcher, union, surface floor, decisive set, default roster, `min_seats`/`max_seats`, optional fill, constrained router pick, roster snapshot | `ext/council.py`, `ext/jev.py`, tests | P4.1, J2 | Every row of the 7.3.2 worked-examples table; `labels` count only with `trust_labels`; a router pick outside the candidates or with the wrong count → rules order; required seats over `max_seats` → `needs-owner`; a `sensitive`-only security ticket fills to `min_seats` from the default roster and reaches quorum; a trusted `billing` label on a ticket that otherwise gets `general` keeps solution-architect, qa-lead and product-owner and adds the `pricing-billing` personas as label seats, never more than `max_seats`, never `needs-owner`; property tests: roster ⊇ surface floor, adding a non-label fact never removes a required seat, adding a label never removes any seat; editing `[council.rosters]` or a persona after routing leaves the in-flight roster unchanged until `forge reroute`; a later council only adds seats |
 | P4.3 | Seat assignment and the independence guard | `ext/council.py`, `ext/groups.py`, tests | P4.2, G5 | Same-provider roster: with every member on one provider and `require_distinct_providers = false` all seats are filled, and one member may fill every seat; with `true` the pairwise provider rule applies; on a high-risk ticket the decisive seat skips a member with the implementer's `(runtime, model, profile)` (reported model used when configured model is absent), non-decisive and advisory seats are not guarded; `allow_implementer_model = true` waives the guard but not the SPEC §5 floor; unseatable required persona → WAIT when cooling, else `needs-owner`; advisory seats take unseated optional personas first |
 | P4.4 | Pure tally with scoped veto | `ext/council.py`, tests | P4.1 | Exhaustive table for 1-7 seats over all ballot mixes, in-scope and out-of-scope scopes, required/optional absences and 0-3 advisory ballots of every verdict: advisory ballots never change the outcome; an in-scope ESCALATE beats an in-scope CHANGES; an out-of-scope objection is never a veto and counts as CHANGES; a required seat absent → no quorum; the SPEC §5 floor turns an APPROVE with no independent approval into `needs-owner`; integer threshold comparison; every row of the 7.5 table |
-| P4.5 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | P4.3, P4.4, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
+| P4.5 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | P4.3, P4.4, J3, J9 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
 | P4.6 | Execution: parallel read-only persona seats, per-runtime delivery of persona prompt + skills + artifacts, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | P4.5, S2 | Fake CLIs per runtime receive the persona body before the data blocks and the persona's pinned skills; a Hermes member runs with `-p <profile>`; artifacts `council-<cycle>-roster.md`, `council-<cycle>-<persona>.md`, `council-<cycle>-advisory<k>-<persona>.md` and `council-<cycle>.md` are written; with `rounds = 2` and two advisory seats sharing a decisive persona every seat writes a distinct round-1 and round-2 path; in-scope security CHANGES with 3 APPROVE → `implement`; the same objection from `qa-lead` → lands with dissent; one valid ballot → no quorum; a seat that modifies the worktree is a violation |
 | P4.7 | Cost estimate, trimming and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | P4.6, J5 | The 7.6 examples: $1.25 convened, $1.10 left drops the advisory seat, $0.90 left is not convened; optional seats drop before required ones and required ones never drop; run and day remaining budgets bound the roster; signer fallback only when diverse and never for appeals |
 | P4.8 | `forge council`, `forge council personas`, `forge council roster`, PR dissent comment, board council card, doctor checks | `ext/council.py`, `board.py`, `doctor.py`, tests | P4.6 | From `needs-owner`, `forge council T` moves to `signoff` and convenes; board JSON has roster, persona verdicts, scoped veto and dissent; `forge council roster` makes no model calls; doctor warns when a decisive persona has no guard-passing candidate |
@@ -1629,7 +1912,7 @@ M1 starts only after that task ships.
 | M5 | Allowance reserve/release | `connectors/mahmoud_os.py`, `ext/budget.py`, tests | M1, J5 | 422 maps to budget exhausted; release on landed/declined |
 | M6 | `forge connector test`, doctor, board connector panel; equivalence test | CLI, `doctor.py`, `board.py`, tests | M1-M5 | With the server down, routes, skills and tallies equal a disabled connector except `connector.fallback` events |
 
-Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 9, Phase 5: 6 (40 total).
+Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 12, Phase 4: 9, Phase 5: 6 (45 total).
 
 ### 11.1 Risks
 
@@ -1646,6 +1929,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 9, Phase 5
 | Time-dependent decisions (cooldowns, round-robin) look nondeterministic | Hard-to-reproduce runs | Clock passed explicitly; every decision recorded as an event with its inputs |
 | USD is notional for subscription CLIs | Budgets misread | Attempt meter as the hard bound; `cost_source` shown |
 | The Mahmoud OS service token (D2) does not exist yet and expires | Phase 5 blocked until it ships; connector unusable while a token has lapsed | Phase 5 waits for the MOS task; token re-read per call; 401 opens the circuit and forge falls back to built-ins |
+| JEV rule tables leave gaps or encode a wrong rule | Unexpected fallback calls, or a deterministic wrong decision repeated on every ticket | Catch-alls in built-in tables, doctor lists decisions that can fall back, fallback cost caps, safety tables only add scrutiny, `forge jev explain/report`, replay tests |
 | Mahmoud OS API has no versioned contract for these routes | Adapter breaks silently | Contract stub tests pinned to cited schemas; schema checks on every response; fall back |
 
 ### 11.2 Decisions (owner, 2026-11-18)
@@ -1658,6 +1942,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 9, Phase 5
 | D4 | Default budget caps: $3 per ticket, $25 per run, $50 per day, each overridable per project | 6.3, 6.7; tasks P0.1, J5 |
 | D5 | JEV is the cost-aware router, in the owner's words: "JEV is for small rules and pre-defined rules; for decisions that need a heavy thinker it selects the best (strongest) model; for a small action or monitoring something it selects the lowest-cost one to save money." Routing outputs the pipeline template **and** a model tier per role by task weight | 6.1, 6.3, 6.4, 5.2, 5.3; tasks G1, J2, J3 |
 | D6 | Council seats are defined by **perspective and responsibility**, not by provider. In the owner's words: "about the Council can be same LLM provider but different rules and responsibility (for example architect, PA, BA, PM, ...) depends on the task or topic". Seats are personas from a data-driven library (built-in package data, project add/override in `.forge/council/personas/*.md`); deterministic roster rules choose them from the ticket's facts and JEV route; a persona vetoes only inside its mandate; the same provider and even the same model may fill several seats (`require_distinct_providers = false`). Confirmed by the owner: "PA" means product analyst or product owner, one persona `product-owner` (title "Product owner / product analyst", aliases `product-analyst` and `pa`); `business-analyst` and `project-manager` stay separate with non-overlapping mandates (7.3.1). **Supersedes** from the first revision: the council `diversity = "provider"` default and pairwise seat diversity (7.2, 7.3, 5.5), the `c-gemini` example seat (dropped; no seat needs a particular vendor), the Phase 4 task ids C1-C6 (now P4.1-P4.9), the fixed `seats = 3`, `escalate_is_veto` (replaced by `scoped_veto`), the `council_votes` table (now `council_seats`) and `council-<cycle>-<seat>.md` (now `council-<cycle>-<persona>.md`). D1 and D3 stand; D3's worked example now uses persona seats. The `[council] max_usd` default moves from $1.00 to $1.50 because rosters of four are common | 1.3, 5.3, 5.5, 7 (all), 8.6, 9.5, 10; tasks P0.1, P0.3, P0.5, P4.1-P4.9, M4 |
+| D7 | **JEV is the deterministic decision engine for every small decision.** In the owner's words: "use JEV to decide if we need the Council or not, also in skills, and in many parts that need small decisions based on input — there should be NO LLM calls for these decisions, only in case it can't be decided." Every decision point (6.9.1) is a declarative TOML rule table evaluated by pure Python, returning `{value, rule_id, decided_by}`; a constrained classifier runs only when no rule matches or a tie cannot be resolved, low-impact decisions only, on the cheapest tier under a hard cost cap, with the strict default on any invalid answer; safety decisions (council-needed, protected paths, risk bumps, panel, failure action) never use a model; every decision is audited and replayable from a stored rules hash; `forge jev report` proposes rules and never edits config. **Supersedes**: council triggers as a separate mechanism (now the short form of `council-needed`, which also gains protected, migration and money path rules), the optional router classifier and skill re-rank as independent features (now fallbacks of `route-template` and `skills`, both off by default) | 3, 6.1, 6.5, 6.9, 7.2, 7.3.2, 8.4; tasks J8-J12, P0.1, P0.3, P0.5, P4.5 |
 
 ### 11.3 Proposed defaults (proposed, owner may override)
 
@@ -1671,6 +1956,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 9, Phase 5
 | P6 | Per-model prices | The runtime's reported cost when available, else the config price table; no built-in price guesses | 6.7; task J5 |
 | P7 | Council independence guard | One guard: on high-risk tickets a decisive seat may not run on the implementer's exact `(runtime, model, profile)`; `allow_implementer_model = true` waives it. The SPEC §5 floor (one APPROVE from a different runtime or model whenever the council stands in for the high-risk signer) is not waivable here; letting the implementer's model be the only high-risk approver needs a SPEC §5 change | 7.3.4; tasks P4.3, P4.4 |
 | P8 | Roster defaults | The five example rosters of 7.2 plus `general` ship as package data and apply only when a project has no `[council.rosters]`; a project table replaces them wholesale. Rosters are unions; the surface floor always seats the persona whose `decisive_for` matches a ticket surface; `min_seats = 3`, `max_seats = 7`, `pick = "rules"`, `quorum = 2` plus every required seat | 7.2, 7.3.2; tasks P4.2, P4.4 |
+| P10 | JEV fallback defaults | `llm` for the low-impact `ask-or-proceed`, `ticket-type`, `ticket-size`, `role-tier`, `wait-backoff`; `strict-default` for every safety decision and for `route-template`, `skills`, `member`; safety tables reject `llm`; `fallback_max_usd = 0.05` per call, `fallback_daily_usd = 1.00`, `text_rules_max = 1`; built-in tables end in catch-alls so a default install makes no fallback call; built-in risk-bump, panel and council-needed path globs as in 6.9 | 6.9; tasks J8-J10 |
 | P9 | Scoped veto | An in-scope CHANGES or ESCALATE is a veto (ESCALATE first); an out-of-scope objection is dissent, counted as a CHANGES vote, never a veto | 7.5; task P4.4 |
 
 ---
@@ -1705,6 +1991,7 @@ Searched in `services/api/src` (commit `08c89ca`), the web client and `plans/` o
 | JEV | Facts from triage | §3 triage, §4 | pr5:roles.py:101-108, 120-124 | bridge/models.py:17-48 |
 | JEV | Rules first, bounded classifier | §1 deterministic | pr5:orchestrator.py:238-249 | bridge/classifier.py:65-117; blueprint v2.1.2 §7.1 lines 248-262 |
 | JEV | Panel monotone | §5 panel | pr5:roles.py:42-48, 173-184 | — |
+| JEV | Decision engine: rule tables, fallback, replay, report | §1 deterministic, §4 artifacts | new `ext/jev.py`, `jev_rules.toml`; pr5:agent.py:17 (`MAX_ATTEMPTS`) | bridge/classifier.py:65-117 (rules first, bounded model fallback) |
 | JEV | Budgets | §2 attempts usage/cost | pr5:docs/RUNTIMES-facts.md:11-16 | allowance/models.py:14-64; allowance/routes.py:156-208 |
 | Council | Persona library, rosters by topic | §5 roles, §6 base-branch rule | new `ext/council.py`, `council_personas/*.md`; pr5:runtimes/hermes.py:49-55 (profiles) | workspace/schemas.py:13, 59-68 (perspectives mode, seat label) |
 | Council | Independence guard, SPEC §5 floor | §5 high-risk signer | pr5:roles.py:152-170; pr5:runtimes/hermes.py:84 (reported model) | — |
