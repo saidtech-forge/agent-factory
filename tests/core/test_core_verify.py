@@ -175,3 +175,11 @@ def test_timeout_kills_the_whole_process_tree(tmp_path, monkeypatch):
     assert code == 124 and "process tree killed" in output and seconds < 30
     time.sleep(5)
     assert not marker.exists(), "a grandchild of the timed-out command kept running"
+
+
+def test_verify_fails_when_a_command_rewrites_tracked_files(ticket_env):
+    repo, store, ticket = ticket_env
+    repo.set_config(PERMISSIVE.format(commands='["echo rewritten > README.md", "test -f README.md"]'))
+    ok, report = run_verify(repo.config(), ticket, 1)
+    assert not ok
+    assert "verify commands modified tracked files" in read(report)

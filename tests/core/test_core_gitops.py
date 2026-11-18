@@ -276,3 +276,28 @@ def test_worktree_resumes_the_remote_branch_from_a_single_branch_clone(setup):
         resumed = other.create_ticket("adhoc", "demo", "Demo", "body")
         again = ensure_worktree(load_config(clone), resumed)
         assert repo.git("rev-parse", "HEAD", cwd=again) == work, "the existing remote ticket branch is resumed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="git ignores executable bits on Windows checkouts")
+def test_snapshot_detects_executable_bit_changes(setup):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    repo.write("README.md", "modified\n", cwd=path)
+    first = snapshot(path)
+    os.chmod(path / "README.md", 0o755)
+    assert snapshot(path) != first
+
+
+def test_snapshot_sees_edits_inside_an_already_modified_submodule(setup):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    library = repo.workspace / "library repo"
+    repo.git("init", "-q", "-b", "main", str(library), cwd=repo.workspace)
+    repo.write("lib.txt", "v1\n", cwd=library)
+    repo.commit("feat: library", cwd=library)
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib", cwd=path)
+    repo.commit("chore: add submodule", cwd=path)
+    repo.write("lib/lib.txt", "edited once\n", cwd=path)
+    first = snapshot(path)
+    repo.write("lib/lib.txt", "edited twice\n", cwd=path)
+    assert snapshot(path) != first

@@ -15,6 +15,10 @@ runtimes and models: for example Codex implements, Claude reviews and a Hermes p
 
 > Status: under construction (v0.x). The specification is [docs/SPEC.md](docs/SPEC.md).
 
+[![Agent Factory overview: work sources, deterministic orchestrator, seven-step ticket lifecycle, any agent CLI per role, deterministic landing gate, state and evidence](docs/assets/agent-factory-overview.png)](docs/assets/agent-factory-overview.png)
+
+<sub>Source: [docs/assets/agent-factory-overview.html](docs/assets/agent-factory-overview.html). Re-export the PNG after editing it.</sub>
+
 ## Why
 
 - **Never merge unproven work.** Merging is a deterministic decision on the current PR head: checks green, branch in
