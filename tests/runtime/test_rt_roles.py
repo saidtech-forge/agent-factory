@@ -226,6 +226,16 @@ def test_implementer_prompt_carries_rules_and_previous_feedback(ticketed):
     assert "never rebase" in prompt.lower() or "Never rebase" in prompt
 
 
+def test_implementer_retry_sees_the_failed_post_sync_verify(ticketed):
+    cfg, store, ticket = ticketed
+    adir = Path(store.artifact_dir(ticket.id))
+    (adir / "verify-1.md").write_text("VERDICT: PASS\n\nall green before sync", encoding="utf-8")
+    (adir / "verify-1-sync.md").write_text("VERDICT: FAIL\n\nbroke after merging main", encoding="utf-8")
+    (adir / "verify-1-sync.log").write_text("FAILED test_merge_interaction", encoding="utf-8")
+    prompt = roles.build_prompt(cfg, store, ticket, "implementer", 2)
+    assert "broke after merging main" in prompt and "FAILED test_merge_interaction" in prompt
+
+
 def test_reviewer_prompt_includes_branch_diff(ticketed):
     cfg, store, ticket = ticketed
     worktree = gitops.ensure_worktree(cfg, ticket)

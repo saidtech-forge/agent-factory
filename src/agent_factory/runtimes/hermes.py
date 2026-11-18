@@ -24,7 +24,17 @@ from agent_factory.runtimes.base import (
     read_text,
 )
 
-ARGV_PROMPT_LIMIT = 24_000 if IS_WINDOWS else 120_000
+# Windows caps the whole command line at 32,767 UTF-16 units; Linux caps one argument at 131,072 bytes.
+WINDOWS_ARGV_LIMIT, POSIX_ARGV_LIMIT = 24_000, 120_000
+
+
+def argv_fits(prompt: str) -> bool:
+    """Whether the prompt fits in one argv entry, measured the way the OS counts it."""
+    if IS_WINDOWS:
+        return len(prompt.encode("utf-16-le")) // 2 <= WINDOWS_ARGV_LIMIT
+    return len(prompt.encode("utf-8")) <= POSIX_ARGV_LIMIT
+
+
 SESSION_LINE = re.compile(r"^\s*session_id:\s*\S+\s*$")
 
 
@@ -43,12 +53,7 @@ class HermesRuntime(Adapter):
         mode = self.overrides.get("prompt_via", "auto")
         if mode in {"argv", "file"}:
             return mode == "argv"
-        return (
-            not is_batch_shim(exe)
-            and len(prompt) <= ARGV_PROMPT_LIMIT
-            and "\x00" not in prompt
-            and not prompt.startswith("-")
-        )
+        return not is_batch_shim(exe) and argv_fits(prompt) and "\x00" not in prompt and not prompt.startswith("-")
 
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         head = [exe]

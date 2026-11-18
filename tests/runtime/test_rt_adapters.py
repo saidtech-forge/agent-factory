@@ -153,6 +153,19 @@ def test_hermes_auto_mode_avoids_argv_through_cmd_shims(env):
         assert argv[argv.index("-z") + 1] == PROMPT
 
 
+def test_hermes_argv_limit_counts_encoded_size(tmp_path, monkeypatch):
+    from agent_factory.runtimes import hermes
+
+    runtime = get_runtime(core_config(tmp_path), "hermes")
+    monkeypatch.setattr(hermes, "IS_WINDOWS", False)
+    assert runtime.use_argv_prompt("/usr/bin/hermes", "a" * 45_000)
+    wide = "\u754c" * 45_000  # 45,000 characters but 135,000 UTF-8 bytes
+    assert not runtime.use_argv_prompt("/usr/bin/hermes", wide)
+    monkeypatch.setattr(hermes, "IS_WINDOWS", True)
+    assert runtime.use_argv_prompt("/usr/bin/hermes", "a" * 20_000)
+    assert not runtime.use_argv_prompt("/usr/bin/hermes", "\U0001f600" * 13_000), "26,000 UTF-16 units"
+
+
 def test_hermes_argv_mode_reads_usage_file(env):
     setup, calls, work, log = env
     runtime = setup("hermes", reply="VERDICT: PASS\n\nok", prompt_via="argv")

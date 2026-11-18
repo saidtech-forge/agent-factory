@@ -307,6 +307,8 @@ def context_artifacts(adir: Path, role: str, cycle: int) -> list[tuple[str, str]
         names += ["triage.md", "plan.md", *messages]
         if previous >= 1:
             names += [f"build-{previous}.md", f"verify-{previous}.md", f"verify-{previous}.log"]
+            # landing re-verifies after merging the base; when that failed, its report is what needs fixing
+            names += [f"verify-{previous}-sync.md", f"verify-{previous}-sync.log"]
             names += sorted(p.name for p in adir.glob(f"review-{previous}-*.md"))
             names += ["signoff.md", "land.md"]
     elif role in REVIEWERS:
