@@ -8,6 +8,7 @@ from rt_support import HERE, isolate_git, make_shim
 @pytest.fixture(autouse=True)
 def _isolated_git(monkeypatch, tmp_path):
     isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no codex home"))  # the user's codex config must not leak in
 
 
 @pytest.fixture(autouse=True)

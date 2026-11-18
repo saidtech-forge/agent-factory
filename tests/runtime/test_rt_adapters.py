@@ -319,3 +319,31 @@ def test_command_runtime_uses_the_executable_of_the_selected_template(tmp_path):
     ok, detail = missing.available()
     assert not ok and "no-such-tool" in detail
     assert missing.run("p", tmp_path, WRITE, None, None, 60, logs / "m.log").exit_code == 127
+
+
+def test_codex_carries_model_and_windows_sandbox_from_the_user_config(env, tmp_path, monkeypatch):
+    from agent_factory.runtimes.codex import carried_settings
+
+    home = tmp_path / "codex home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        'model = "gpt-x"\nmodel_reasoning_effort = "high"\napproval_policy = "on-request"\n'
+        '[mcp_servers.serena]\ncommand = "serena"\n[windows]\nsandbox = "elevated"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    assert carried_settings() == [
+        "-c",
+        'model="gpt-x"',
+        "-c",
+        'model_reasoning_effort="high"',
+        "-c",
+        'windows.sandbox="elevated"',
+    ]
+    setup, calls, work, log = env
+    setup("codex").run(PROMPT, work, WRITE, None, None, 60, log)
+    argv = calls()[0]["argv"]
+    assert 'windows.sandbox="elevated"' in argv and "--ignore-user-config" in argv
+    assert not any("serena" in a or "approval_policy=on-request" in a for a in argv)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    assert carried_settings() == []

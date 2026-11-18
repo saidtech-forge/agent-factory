@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
+import tomllib
+from pathlib import Path
 
 from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessOutcome, int_or_none, read_text
 
@@ -11,9 +14,14 @@ from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessO
 # read-only sandbox was auto-approved and the write happened (verified, see docs/RUNTIMES-facts.md).
 # --ignore-user-config keeps runs hermetic: the user's MCP servers and plugin hooks run outside the sandbox (an e2e
 # run had a user-level Serena server create .serena/ in the project, failing the read-only check). Auth still comes
-# from CODEX_HOME; set the model per role or in [runtimes.codex] model.
+# from CODEX_HOME, and the few user settings a run needs are carried over explicitly (CARRIED_SETTINGS).
 READ_ONLY_ARGS = ["-s", "read-only", "-c", "approval_policy=never", "--ignore-user-config"]
 WRITE_ARGS = ["-s", "workspace-write", "-c", "approval_policy=never", "--ignore-user-config"]
+
+# Carried from the user's config.toml when --ignore-user-config is in effect: the default model and effort, and the
+# Windows sandbox mode (without `windows.sandbox = "elevated"` the workspace-write sandbox reported a read-only
+# filesystem on the e2e host and the implementer could not write).
+CARRIED_SETTINGS = (("model",), ("model_reasoning_effort",), ("windows", "sandbox"))
 
 USAGE_FIELDS = {
     "input_tokens": "input_tokens",
@@ -22,6 +30,27 @@ USAGE_FIELDS = {
     "cache_write_input_tokens": "cache_write_tokens",
     "reasoning_output_tokens": "reasoning_tokens",
 }
+
+
+def user_config_path() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return Path(home) / "config.toml" if home else Path.home() / ".codex" / "config.toml"
+
+
+def carried_settings(path: Path | None = None) -> list[str]:
+    """`-c key=value` overrides for CARRIED_SETTINGS found in the user's codex config (strings only)."""
+    try:
+        data = tomllib.loads((path or user_config_path()).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    args: list[str] = []
+    for keys in CARRIED_SETTINGS:
+        value: object = data
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        if isinstance(value, str) and value:
+            args += ["-c", f"{'.'.join(keys)}={json.dumps(value)}"]
+    return args
 
 
 def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
@@ -72,6 +101,8 @@ class CodexRuntime(Adapter):
             str(output_path),
             *self.capability_args(capability),
         ]
+        if "--ignore-user-config" in argv:
+            argv += carried_settings()
         if model:
             argv += ["-m", model]
         if profile:
