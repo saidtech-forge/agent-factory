@@ -68,6 +68,10 @@ wait_minutes = 120
 Optional role settings (all keys are validated; a typo is a config error):
 
 ```toml
+[roles.defaults]              # refines [defaults] for every role
+runtime = "claude"
+timeout_minutes = 40
+
 [roles.panel]                 # review panel per risk / surface; defaults shown in SPEC §5
 medium = ["reviewer-correctness", "reviewer-tests"]
 data = ["reviewer-security"]
