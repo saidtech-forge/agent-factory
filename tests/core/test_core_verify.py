@@ -1,0 +1,131 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+import os
+
+import pytest
+
+from agent_factory.gitops import ensure_worktree
+from agent_factory.verify import base_config, git_bash, run_verify, shell_command
+
+PERMISSIVE = """\
+[verify]
+commands = {commands}
+protected = []
+"""
+
+
+@pytest.fixture
+def ticket_env(forge_repo):
+    store = forge_repo.store(max_cycles=3)
+    ticket = store.create_ticket("adhoc", "v", "Verify me", "body")
+    yield forge_repo, store, ticket
+    store.close()
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def test_verify_passes_and_writes_artifacts(ticket_env):
+    repo, store, ticket = ticket_env
+    ok, report = run_verify(repo.config(), ticket, 1)
+    assert ok
+    assert report.name == "verify-1.md" and report.parent == store.artifact_dir(ticket.id)
+    text = read(report)
+    assert text.splitlines()[0] == "VERDICT: PASS"
+    assert "Commands from: origin/main:.forge/config.toml" in text
+    assert "- PASS `test -f README.md`" in text
+    log = read(report.with_name("verify-1.log"))
+    assert "$ test -f README.md" in log and "[exit 0" in log
+
+
+def test_verify_failure_runs_every_command_and_reports(ticket_env):
+    repo, store, ticket = ticket_env
+    repo.set_config(PERMISSIVE.format(commands='["echo first-out && test -f MISSING.txt", "echo second-out"]'))
+    ok, report = run_verify(repo.config(), ticket, 2)
+    assert not ok
+    text = read(report)
+    assert text.splitlines()[0] == "VERDICT: FAIL"
+    assert "command failed: echo first-out && test -f MISSING.txt (exit 1)" in text
+    log = read(report.with_name("verify-2.log"))
+    assert "first-out" in log and "second-out" in log
+
+
+def test_verify_uses_the_base_branch_command_list(ticket_env):
+    repo, store, ticket = ticket_env
+    repo.set_config(PERMISSIVE.format(commands='["echo from-base"]'))
+    cfg = repo.config()
+    path = ensure_worktree(cfg, ticket)
+    repo.write(".forge/config.toml", PERMISSIVE.format(commands='["echo from-ticket"]'), cwd=path)
+    repo.commit("chore: try to weaken checks (T1)", cwd=path)
+    # Even the local checkout's working copy cannot change the commands: only the base branch counts.
+    repo.write(".forge/config.toml", PERMISSIVE.format(commands='["echo from-working-copy"]'))
+    ok, report = run_verify(repo.config(), ticket, 1)
+    log = read(report.with_name("verify-1.log"))
+    assert ok
+    assert "from-base" in log
+    assert "from-ticket" not in log and "from-working-copy" not in log
+
+
+def test_verify_fails_on_protected_changes(ticket_env):
+    repo, store, ticket = ticket_env
+    cfg = repo.config()
+    path = ensure_worktree(cfg, ticket)
+    repo.write(".forge/config.toml", "[verify]\ncommands = []\n", cwd=path)
+    repo.commit("chore: weaken (T1)", cwd=path)
+    ok, report = run_verify(cfg, ticket, 1)
+    assert not ok
+    assert "protected paths modified or deleted: .forge/config.toml" in read(report)
+
+
+def test_verify_fails_on_uncommitted_tracked_changes(ticket_env):
+    repo, store, ticket = ticket_env
+    cfg = repo.config()
+    path = ensure_worktree(cfg, ticket)
+    repo.write("README.md", "dirty\n", cwd=path)
+    ok, report = run_verify(cfg, ticket, 1)
+    assert not ok
+    assert "uncommitted changes" in read(report)
+
+
+def test_verify_after_sync_writes_separate_artifacts(ticket_env):
+    repo, store, ticket = ticket_env
+    ok, report = run_verify(repo.config(), ticket, 3, after_sync=True)
+    assert ok and report.name == "verify-3-sync.md"
+    assert report.with_name("verify-3-sync.log").exists()
+    assert "after sync with base" in read(report)
+
+
+def test_verify_with_no_commands_still_checks_protected_paths(ticket_env):
+    repo, store, ticket = ticket_env
+    repo.set_config("[verify]\ncommands = []\n")
+    ok, report = run_verify(repo.config(), ticket, 1)
+    assert ok
+    assert "No verify commands are configured" in read(report)
+
+
+def test_invalid_base_config_fails_verify(ticket_env):
+    repo, store, ticket = ticket_env
+    cfg = repo.config()
+    repo.set_config("[verify]\ncommands = 5\n")
+    ok, report = run_verify(cfg, ticket, 1)
+    assert not ok
+    assert "base-branch config is invalid" in read(report)
+
+
+def test_base_config_reads_the_fetched_base(forge_repo):
+    forge_repo.commit_on_origin(".forge/config.toml", PERMISSIVE.format(commands='["echo remote"]'), "chore: cfg")
+    base, origin = base_config(forge_repo.config())
+    assert base.verify_commands == ["echo remote"]
+    assert origin == "origin/main:.forge/config.toml"
+
+
+def test_shell_selection():
+    assert shell_command("cmd", "dir") == ("dir", True)
+    args, use_shell = shell_command("bash", "echo hi")
+    assert not use_shell and args[1:] == ["-c", "echo hi"]
+    args, use_shell = shell_command(None, "echo hi")
+    if os.name == "nt":
+        assert git_bash() is not None, "Git for Windows ships bash next to git"
+        assert args[0] == git_bash() and "System32" not in args[0]
+    else:
+        assert args == ["/bin/sh", "-c", "echo hi"]
