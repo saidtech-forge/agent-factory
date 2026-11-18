@@ -12,8 +12,10 @@ Owner decisions this design implements:
    OS is reachable only through an **optional connector** (section 9). Agent Factory must work fully without Mahmoud OS;
    the connector is never a hard dependency, never imported unless enabled, and every connector call falls back to the
    built-in implementation.
-3. The owner's answers of 2026-11-18 to this design's open questions are recorded as decisions D1-D5 (section 11.2)
-   and proposed defaults P1-P6 (section 11.3); every section below already implements them.
+3. The owner's answers of 2026-11-18 to this design's open questions are recorded as decisions D1-D6 (section 11.2)
+   and proposed defaults P1-P9 (section 11.3); every section below already implements them. D6 (council seats are
+   personas chosen by the ticket's topic, same provider allowed) revises the council of the first revision; 11.2 lists
+   what it supersedes.
 
 Clean-room note: this design is written from SPEC.md, the Agent Factory PR heads listed above, and the owner's own
 Mahmoud OS repository read only for concepts and API surfaces (cited as `MOS path:line` at commit `08c89ca`). No Mahmoud
@@ -58,7 +60,7 @@ means `services/api/src/dynamic_factory/bridge/routes.py` line 155 in Mahmoud OS
 | Agent groups | Signer and council independence is checked against the member that actually implemented, not the configured one | Cheapest-capable member per role; no wasted retries on a provider that is rate-limited or out of credit | A run stops with every ticket in `needs-owner` because one subscription hit its cap (OpenCode keeps retrying "Insufficient balance" until killed by timeout: AF pr5:docs/RUNTIMES-facts.md:88-91); a high-risk ticket is "independently" signed by the same model that wrote it after a silent fallback |
 | Skill search | Each role gets the owner's relevant procedures (TDD, security review, framework rules) instead of none or all | Only the top few skills are included, under a character budget, instead of whole libraries | Agents ignore project conventions that already exist as skills; prompts bloated with 40+ skill bodies; the owner cannot tell which guidance an attempt received |
 | JEV routing | High-risk or unexpectedly large changes get the stricter template; templates can add reviewers or a council; decisions that need a heavy thinker get the strongest model | Low-risk docs/chore tickets run on the cheapest members with a small budget and fewer cycles; small actions and monitoring get the cheapest capable model | One pipeline for everything: expensive models on typo fixes, or cheap models on security changes; runaway spend on a ticket that loops |
-| Council | Several diverse models vote on high-risk or contested tickets; dissent is recorded | Used only on configured triggers and under a cost cap; replaces, rather than adds to, an escalation the owner would otherwise have to read in full | A single signer's mistake lands a risky change, or a single signer's caution escalates a sound change; split review panels at the cycle limit all land on the owner's desk |
+| Council | Several focused perspectives (personas such as architect, product owner, security engineer, QA lead, chosen by the ticket's topic) vote on high-risk or contested tickets; each persona vetoes only inside its mandate; dissent is recorded | Used only on configured triggers and under a cost cap; the same subscription may fill several seats; replaces, rather than adds to, an escalation the owner would otherwise have to read in full | A single signer's mistake lands a risky change, or a single signer's caution escalates a sound change; a risk outside the signer's focus (an irreversible migration, an unmet acceptance criterion) is never examined; split review panels at the cycle limit all land on the owner's desk |
 
 ---
 
@@ -122,7 +124,7 @@ No new phases and no new transitions are required. The table maps each hook to a
 | Group fallback | any agent phase | none (stays in phase) | Next healthy member tried inside the same step; if none is healthy the ticket WAITs with `next_check_at` |
 | All members need credentials | any agent phase | `<phase> → needs-owner` | Reason names the members and failure classes |
 | Skills selected | every agent step | none | Prompt section and/or native flag; recorded per attempt |
-| Council: high risk / surface trigger | `signoff` | `signoff → land`, `signoff → implement`, `signoff → needs-owner` | Council runs in place of or in addition to the signer (section 7.4) |
+| Council: high risk / surface trigger | `signoff` | `signoff → land`, `signoff → implement`, `signoff → needs-owner` | Persona roster chosen from the ticket's facts (7.3); council runs in place of or in addition to the signer (7.4) |
 | Council: signer ESCALATE appeal | `signoff` | same | With `[council] appeal = true` (default), a signer that actually ran and returned ESCALATE is appealed to the council instead of going straight to `needs-owner`, in every `mode` (7.4) |
 | Council: split panel at cycle limit | `review` | `review → signoff` (exists) | When the next cycle would exceed `max_cycles` and the panel is split (at least one PASS and one CHANGES), the ticket moves to `signoff` with note `council:review-split` instead of to `needs-owner` |
 | Council: owner request | `needs-owner` | `needs-owner → signoff` (exists, `needs-owner` may enter any phase) | `forge council <ticket>` |
@@ -146,9 +148,9 @@ stateDiagram-v2
     review --> signoff: every reviewer PASS
     review --> signoff: split panel at cycle limit (council trigger)
     review --> implement: any CHANGES (cycles left)
-    signoff --> land: signer APPROVE or council APPROVE (incl. appeal)
-    signoff --> implement: council CHANGES (cycles left)
-    signoff --> needs_owner: unappealed ESCALATE, council ESCALATE, tie or no quorum, cost cap
+    signoff --> land: signer APPROVE or persona council APPROVE (incl. appeal)
+    signoff --> implement: council CHANGES or in-scope CHANGES veto (cycles left)
+    signoff --> needs_owner: unappealed ESCALATE, council ESCALATE, tie or no quorum, unseatable persona, cost cap
     land --> land: WAIT (next_check_at)
     land --> landed: merged
     land --> implement: checks failing
@@ -240,7 +242,7 @@ Inputs: group, role, ticket, `member_health` rows, `group_cursor` row, implement
 
 1. Candidates = members in listed order, minus members whose health is `blocked` (auth, until an owner reset), minus
    members whose health is `cooling` with `until > now`, minus members failing the diversity rule for this role
-   (signer and council seats only, 5.5).
+   (signer only, 5.5; council seats use the persona rules of 7.3.3 instead).
    Task weight from the route (6.4) then narrows the choice: `heavy` defines the **tier-eligible pool** as the group's
    members of the highest `tier` among those that pass the diversity rule (healthy or not), and keeps only candidates
    from that pool, so the strongest model is used. The no-candidate checks of 5.4 then apply to that pool, never to
@@ -301,7 +303,9 @@ with `role = implementer` and `outcome = ok` for this ticket. Rules:
 - `diversity = "model"` (default, equals SPEC): differ in `(runtime, model)`.
 - `diversity = "runtime"`: differ in runtime.
 - `diversity = "provider"`: differ in provider label (strongest; avoids two models from one vendor).
-- Council seats must also be pairwise distinct under the same key (section 7.3).
+- Council seats are not pairwise diverse by default (D6): they are chosen by persona, with one independence guard for
+  decisive seats plus the SPEC §5 floor (7.3.4); `[council] require_distinct_providers = true` restores pairwise
+  distinct providers.
 - `[roles.signer] alternate` remains supported as a one-member fallback group for configs without groups.
 
 ### 5.6 Interactions
@@ -341,7 +345,9 @@ with `role = implementer` and `outcome = ok` for this ticket. Rules:
 - `forge groups list` (resolved groups and role assignments), `forge groups health [--json]`,
   `forge groups reset <group>[/<member>]`.
 - `forge doctor`: every member's runtime available (`Runtime.available()`), signatures compile, every high-risk-capable
-  configuration has at least one signer candidate that can satisfy diversity for each implementer member (warn).
+  configuration has at least one signer candidate that can satisfy diversity for each implementer member (warn), and
+  every persona that can be decisive has a candidate that passes the independence guard for each implementer member
+  (warn).
 
 ---
 
@@ -608,61 +614,164 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 
 ## 7. Council
 
+[![Council seats are personas chosen by the ticket's topic](../assets/council-personas.png)](../assets/council-personas.html)
+
+Owner-approved overview of this section (source: [docs/assets/council-personas.html](../assets/council-personas.html)).
+It shows the 7.2 example config on a high-risk API + schema ticket.
+
 ### 7.1 Concept
 
-A council is a single, bounded, multi-model vote on one question about one ticket at one head: "should this change
-land as it is?". Seats are diverse members (5.5) running the read-only role `council`. Each seat votes independently;
-the tool tallies the ballots with a fixed rule. There is no agent "chair" and no agent-written synthesis: the outcome
-and the dissent summary are produced by code.
+A council is a single, bounded vote on one question about one ticket at one head: "should this change land as it
+is?". Each seat is a **persona**: a perspective with a responsibility (solution architect, product owner, security
+engineer, QA lead, ...), defined by a prompt, a mandate, the evidence it needs and a **veto scope**. A persona seat runs
+the read-only role `council` on any agent-group member. Seats are defined by perspective, not by provider (owner
+decision D6): the same provider, and even the same model, may fill several seats, each with its own persona prompt.
+Which personas sit is decided per ticket by deterministic **roster rules** over the ticket's facts and its JEV route
+(7.3.2). Each seat votes independently; the tool tallies the ballots with a fixed rule in which a persona's veto
+counts only inside its own mandate (7.5). There is no agent "chair" and no agent-written synthesis: the outcome and
+the dissent summary are produced by code.
+
+Why perspective rather than provider: the failures a council exists to catch are changes that are right in one
+dimension and wrong in another (a correct migration that cannot be rolled back, a working screen that misses an
+acceptance criterion, a pricing change that breaks a business rule). A seat with a narrow mandate looks for exactly
+that; a second vendor asked the same generic question mostly repeats the first. Provider diversity is still
+available as an option (`require_distinct_providers = true`), and the one independence guard of 7.3.4 covers the case
+where shared blind spots matter most.
 
 Mahmoud OS has a council record with seats, modes `perspectives|models`, stages
 `opinions → critiques → synthesis → complete`, a budget and a free-text synthesis (MOS workspace/models.py:40-66,
 workspace/schemas.py:13-16, workspace/routes.py:43, 189-236). Its backend makes no model calls (the web client labels
-backend councils "no provider call", MOS apps/web-mahmoud-os/src/workspace-live.ts:85) and has no voting, quorum or tie
-rule. Agent Factory keeps the useful ideas (distinct model per seat, bounded calls per seat, recorded history) and adds
+backend councils "no provider call", MOS apps/web-mahmoud-os/src/workspace-live.ts:85) and has no voting, quorum, tie
+or veto rule. Agent Factory's council is the `perspectives` kind with bounded calls per seat and recorded history, plus
 the decision rule it needs to gate a ticket.
 
 ### 7.2 Config schema
 
 ```toml
 [council]
-group = "council"                   # members eligible for seats
-seats = 3                           # odd recommended; 3-7
-diversity = "provider"              # model | runtime | provider (pairwise and against the implementer)
+group = "council"                   # default members for persona seats without an [council.assign] entry
+personas_dir = ".forge/council/personas"   # project personas, read from the base branch (7.3.1)
+default_roster = "general"          # roster used when no roster rule matches (7.3.2)
+min_seats = 3                       # deciding seats; a roster may require more
+max_seats = 7                       # hard cap on deciding seats
+pick = "rules"                      # rules | agent: the router may pick among optional personas (7.3.2)
+require_distinct_providers = false  # D6: one provider, even one model, may fill several seats
+allow_implementer_model = false     # P7: independence guard for decisive seats on high-risk tickets (7.3.4)
 rounds = 1                          # 1 = independent vote; 2 = seats see anonymised round-1 ballots and may revise
-quorum = 2                          # valid non-abstaining ballots required
+quorum = 2                          # valid non-abstaining deciding ballots required; every required seat must answer too
 approve_threshold = "2/3"           # fraction of valid ballots that must APPROVE (integer comparison)
-escalate_is_veto = true             # any ESCALATE ballot blocks APPROVE
+scoped_veto = true                  # a CHANGES or ESCALATE inside the persona's veto scope is a veto (7.5)
 tie = "escalate"                    # escalate | changes   (changes only while cycles remain)
 advisory_seats = 1                  # 0-3 non-deciding seats for free/low-tier members (D3); default 0
-max_usd = 1.00                      # estimated council cost cap ((seats + advisory_seats) x rounds x reserve)
+max_usd = 1.50                      # council cost cap, estimate rule in 7.6
 on_unaffordable = "escalate"        # escalate | signer
 triggers = ["risk:high", "surface:security", "review:split-at-limit"]
 mode = "replace-signer"             # replace-signer | after-signer | in-addition (directly triggered councils only)
 appeal = true                       # a signer that ran and returned ESCALATE is appealed to the council (7.4)
 post_dissent = true                 # comment the dissent summary on the PR (does not create review threads)
 
+[council.rosters.sensitive]
+order = 5                           # listing and optional-fill order; unique
+when = { risks = ["high"], surfaces = ["data", "security"] }
+required = ["security-engineer"]
+lead = "security-engineer"
+
+[council.rosters.api-schema]
+order = 10
+when = { surfaces = ["data"], paths = ["**/api/**", "**/migrations/**", "**/alembic/**", "**/*.sql", "**/openapi*.json"] }
+required = ["solution-architect", "db-engineer", "qa-lead"]
+optional = ["product-owner"]
+lead = "solution-architect"
+
+[council.rosters.ui-journey]
+order = 20
+when = { surfaces = ["ui"] }
+required = ["ux-designer", "product-owner", "qa-lead"]
+optional = ["solution-architect"]
+lead = "ux-designer"
+
+[council.rosters.pricing-billing]
+order = 30
+trust_labels = true                 # requester labels may select this roster (they can only add seats)
+when = { labels = ["billing", "pricing"], paths = ["src/**/billing/**", "src/**/pricing/**"] }
+required = ["business-analyst", "project-manager", "security-engineer", "cost-finops"]
+optional = ["product-owner"]
+lead = "business-analyst"
+
+[council.rosters.infra]
+order = 40
+when = { surfaces = ["infra"], paths = [".github/**", "**/Dockerfile", "deploy/**"] }
+required = ["devops-sre", "security-engineer", "solution-architect"]
+optional = ["cost-finops"]
+lead = "devops-sre"
+
+[council.rosters.general]
+order = 90                          # the default roster; no `when`, so it is used only when nothing else matches
+required = ["solution-architect", "qa-lead"]
+optional = ["product-owner", "project-manager", "business-analyst"]
+lead = "solution-architect"
+
 [groups.council]
 policy = "priority"
 members = [
-  { name = "c-claude", runtime = "claude",   model = "opus",        provider = "anthropic", tier = "heavy" },
-  { name = "c-codex",  runtime = "codex",    model = "gpt-6.1-sol", provider = "openai",    tier = "heavy" },
-  { name = "c-hermes", runtime = "hermes",   profile = "solution-architect", provider = "openai", tier = "heavy" },
-  { name = "c-gemini", runtime = "hermes",   profile = "gemini-pro", provider = "google", tier = "heavy" },  # example profile name
-  { name = "c-oc",     runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode", tier = "light", cost_rank = 0 },
+  { name = "c-opus",  runtime = "claude",   model = "opus",        provider = "anthropic", tier = "heavy" },
+  { name = "c-codex", runtime = "codex",    model = "gpt-6.1-sol", provider = "openai",    tier = "heavy" },
+  { name = "c-oc",    runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode", tier = "light", cost_rank = 0 },
 ]
 ```
 
+Personas backed by Hermes bot profiles. The profiles below exist on the owner's host under
+`%LOCALAPPDATA%/hermes/profiles` (2026-11-18); `provider` is each profile's configured provider, used only for display
+and for `require_distinct_providers`. A Hermes member runs as `hermes -p <profile>` (AF pr5:runtimes/hermes.py:49-55),
+so the bot's own system prompt, tools and model apply, and the persona prompt arrives as the task.
+
+```toml
+[groups.bots]
+policy = "priority"
+members = [
+  { name = "h-architect", runtime = "hermes", profile = "solution-architect", provider = "openai-codex", tier = "heavy" },
+  { name = "h-security",  runtime = "hermes", profile = "security-engineer",  provider = "openai-codex", tier = "heavy" },
+  { name = "h-db",        runtime = "hermes", profile = "db-engineer",        provider = "openai-codex", tier = "heavy" },
+  { name = "h-qa",        runtime = "hermes", profile = "qa-tester",          provider = "openai-codex", tier = "heavy" },
+  { name = "h-devops",    runtime = "hermes", profile = "devops-engineer",    provider = "opencode-go",  tier = "heavy" },
+  { name = "h-ux",        runtime = "hermes", profile = "ui-ux-designer",     provider = "opencode-go",  tier = "heavy" },
+  { name = "h-pm",        runtime = "hermes", profile = "project-manager",    provider = "ollama-cloud", tier = "heavy" },
+]
+
+[council.assign]                    # persona (or alias) -> preferred members in order; then the [council] group
+solution-architect = ["h-architect"]
+security-engineer = ["h-security"]
+db-engineer = ["h-db"]
+qa-lead = ["h-qa"]
+devops-sre = ["h-devops"]
+ux-designer = ["h-ux"]
+project-manager = ["h-pm"]
+pa = ["c-opus"]                     # alias of product-owner (7.3.1)
+# business-analyst and cost-finops are not assigned: they use the [council] group
+```
+
+Validation (config load, `ConfigError`): every persona named in `rosters` or `assign` resolves to a loaded persona or
+alias (7.3.1); a persona and its alias may not both appear as `assign` keys; `assign` names existing members;
+`when` keys are `surfaces`, `paths`, `types`, `risks`, `labels`, `routes`; `labels` requires `trust_labels = true`;
+`surfaces` values are from SPEC §5; `routes` name JEV templates; `lead` is one of the roster's `required`; `order` is
+unique; `default_roster` exists; `3 <= min_seats <= max_seats <= 7`; `2 <= quorum <= min_seats`. The previous
+revision's `[council] seats`, `[council] diversity` and `[council] escalate_is_veto` keys no longer exist (D6) and are
+rejected as unknown keys.
+
 **Advisory seats (owner decision D3).** A free or low-tier member (`tier = "light"` or `cost_rank = 0`, e.g. OpenCode
 free) may sit on the council only as an advisory seat. Up to `advisory_seats` such seats are filled after the deciding
-seats, from those members only, in policy order; deciding seats never use them. An advisory ballot is validated and
-recorded (`council_votes.advisory = 1`, event `council.ballot {advisory: true}`) and shown in `council-<cycle>.md`, on
-the board card and in the PR dissent comment, but it never counts toward `V`, `quorum` or `approve_threshold` and is
-never a veto. Advisory seats need no diversity and are exempt from the `heavy` weight filter (5.3), which applies to
-deciding seats only; an empty or failed advisory seat never blocks a council. With the example above and an
-implementer from another provider (e.g. `oc-free`), the deciding seats are `c-claude`, `c-codex` and `c-gemini`
-(`c-hermes` shares `c-codex`'s provider) and `c-oc` is the advisory seat; with `codex-sol` as implementer the OpenAI
-members are excluded too, and the two remaining deciding seats still meet `quorum = 2`.
+seats, from those members only, in policy order; deciding seats never use them. Each advisory seat takes a roster
+persona: first the optional candidates that were not seated, then the decisive personas (7.3.2), so a free model adds
+a perspective the roster could not afford, or a second opinion on the riskiest one. An
+advisory ballot is validated and recorded (`council_seats.advisory = 1`, event `council.ballot {advisory: true}`) and
+shown in `council-<cycle>.md`, on the board card and in the PR dissent comment, but it never counts toward `V`,
+`quorum` or `approve_threshold` and is never a veto. Advisory seats are exempt from the independence guard and the
+`heavy` weight filter (5.3), which apply to deciding seats only; an empty or failed advisory seat never blocks a
+council. With the example above and implementer `codex-sol` on a high-risk `data` ticket (the diagram at the top of
+this section), `sensitive` and `api-schema` match; the deciding seats are `solution-architect` on `h-architect`,
+`db-engineer` on `h-db`, `security-engineer` on `h-security` and `qa-lead` on `h-qa`, all four on one provider, and
+`c-oc` is the advisory seat with the `product-owner` persona (optional, not seated because the four required seats
+already exceed `min_seats`).
 
 A template's `signoff` is a per-ticket rule that the global `mode` cannot weaken:
 
@@ -680,14 +789,174 @@ the separate `appeal` key, and config validation rejects `signer:escalate` in `t
 as today; config validation rejects a template with `signoff = "council"` or `"signer+council"` when no `[council]`
 table exists.
 
-### 7.3 Seat selection
+### 7.3 Personas, rosters and seats
 
-Deciding seats are filled from `[council] group` in policy order, excluding advisory-only members (7.2), skipping
-unhealthy members (5.4) and enforcing diversity:
-each seat differs from the actual implementer and from every other seat under `diversity`. If fewer than `quorum`
-seats can be filled, the council is not convened: `needs-owner` with reason `council cannot seat a quorum`. Infra
-failures during voting fall back to the next eligible member exactly like any other role (5.4), so a rate-limited seat
-is replaced rather than lost.
+#### 7.3.1 Persona library
+
+A persona is one Markdown file: a TOML front matter block between `+++` lines (parsed with `tomllib`, standard
+library) and a prompt body. Built-in personas ship as package data in `agent_factory/council_personas/<name>.md`.
+A project adds or overrides personas with files in `[council] personas_dir` (default `.forge/council/personas/*.md`):
+a project file whose `name` equals a built-in replaces that persona entirely, any other name adds a persona. Nothing
+in code maps topics to personas; personas, their mandates and the roster rules are all data.
+
+```markdown
++++
+name = "security-engineer"
+title = "Security engineer"
+aliases = []
+mandate = "Threats this change introduces or leaves open: authn/authz, injection, secrets, supply chain, data exposure."
+checks = [
+  "new inputs are validated and encoded at every trust boundary",
+  "authorisation is checked on every new route, command or action",
+  "no secret reaches code, logs, artifacts or the PR",
+  "new dependencies are pinned and free of known CVEs",
+  "error paths do not leak data",
+]
+evidence = ["diff", "plan.md", "verify log", "reviewer-security artifact", "dependency manifest diff"]
+veto_scope = ["security"]
+decisive_for = ["security"]
+skills = ["security-review"]
++++
+You are the security engineer on an Agent Factory council. Judge only whether this change may land as it is ...
+```
+
+Rules: `name` equals the file stem; `title`, `mandate`, `checks`, `evidence` and `veto_scope` are required and
+non-empty; `decisive_for` is a subset of the SPEC §5 surfaces `ui, security, data, infra` (default empty); `skills`
+are pinned for that seat (8.4); `aliases` are unique across every name and alias; the body is non-empty and at most
+16 KiB. The scope vocabulary is the union of every loaded persona's `veto_scope`, so a project persona can add a new
+scope word. A malformed file is a `ConfigError` naming the file; `forge doctor` shows the resolved library with the
+source (`builtin` or `project`) and SHA-256 of each persona.
+
+Project persona files are read from `origin/<base>` (`git show`), never from the ticket worktree. SPEC §6 makes the
+same choice for verify commands, and `.forge/**` is protected only against modification, not against new files, so a
+ticket branch could otherwise add or edit a persona that reviews itself.
+
+Built-in persona library (each file states its mandate, checks, evidence and veto scope as below):
+
+| Persona | Title | Mandate (what it owns) | Must check | Evidence it needs | Veto scope | Decisive for |
+|---|---|---|---|---|---|---|
+| `solution-architect` | Solution architect | Structure: module boundaries, contracts between components, coupling, consistency with recorded architecture decisions | public interfaces and contracts stay compatible or are versioned; no new cross-layer dependency; the design in `plan.md` is what was built | diff, `plan.md`, `docs/ARCHITECTURE.md`, API/schema diffs | `architecture` | — |
+| `product-owner` (aliases `product-analyst`, `pa`) | Product owner / product analyst | **What** is built and **why**: the problem statement, user value, the quality of the acceptance criteria, scope and priority, trade-offs against the roadmap | every AC in `plan.md` is met and testable; the change solves the request's problem; nothing outside the request was added or dropped | request (data block), triage summary, `plan.md`, diffstat, verify summary | `acceptance` (AC not met), `scope` (scope drift from the request) | — |
+| `business-analyst` | Business analyst | **How the business works**: processes, business rules, calculations, data definitions (meaning, units, states), stakeholder impact | rules and calculations match the stated policy; states and transitions match the process; field meanings are unchanged or migrated; affected stakeholders are named | request, `plan.md`, diff of rules/calculations, domain docs | `rules` | — |
+| `project-manager` | Product / project manager | **When and in what order** it ships: delivery, sequencing, dependencies on other tickets, PRs or teams, rollout order, risk to the timeline | dependencies landed or are flagged; rollout and migration order is safe; the change does not block planned work; breaking changes have a release note | `plan.md`, linked tickets/PRs, diffstat, release notes | `delivery` | — |
+| `security-engineer` | Security engineer | Threats introduced or left open (see the file above) | as in the file above | diff, `plan.md`, verify log, `reviewer-security` artifact, dependency diff | `security` | `security` |
+| `qa-lead` | QA lead | Whether the evidence proves the change works: test coverage of each AC, regression risk, test quality | each AC has a test; failure paths are tested; no test was weakened or skipped; verify ran the full suite | diff of tests, verify log, `plan.md`, `reviewer-tests` artifact | `tests` | — |
+| `db-engineer` | Data / DB engineer | Schema, migrations, data integrity, query cost, retention | migrations are reversible or explicitly one-way with a backup step; constraints and indexes match queries; no silent data loss; personal data handling unchanged or justified | schema and migration diff, queries in the diff, `plan.md` | `data` | `data` |
+| `devops-sre` | DevOps / SRE | Build, CI/CD, deployment, configuration, observability, rollback | CI still gates merges; secrets come from the environment; deploy and rollback paths exist; logs and metrics cover new failure modes | CI/workflow diff, Dockerfiles, deploy config, verify log | `infra` | `infra` |
+| `ux-designer` | UX designer | User journeys, interaction, accessibility, visual consistency | the journey in the AC works end to end; keyboard and screen-reader access; error states are visible; consistent with the design system | UI diff, screenshots or browser-test evidence, `reviewer-experience` artifact | `ux` | `ui` |
+| `cost-finops` | Cost / FinOps | Run-time and infrastructure cost the change causes: paid APIs, compute, storage, model calls, pricing exposure | new paid calls are bounded; no unbounded loops over billable resources; pricing changes match the stated price list | diff, config diff, `plan.md`, budget notes | `cost` | — |
+
+**Boundary between the three product personas** (owner decision D6). They never share a veto scope:
+
+- `product-owner` answers "is this the right thing, and is it what was asked?": problem, value, acceptance criteria,
+  scope, priority. It does not judge business-rule correctness or delivery order.
+- `business-analyst` answers "does it follow how the business works?": process steps, rules, calculations, data
+  definitions, stakeholders. It does not judge whether the feature is wanted, nor schema mechanics (`db-engineer`).
+- `project-manager` answers "can it ship now, in this order?": delivery, sequencing, dependencies, timeline risk. It
+  does not judge scope (`product-owner`) or rules (`business-analyst`).
+
+An objection from one of them that belongs to another's scope is still recorded, as dissent (7.5).
+
+#### 7.3.2 Roster selection by topic (deterministic first)
+
+Inputs: the ticket facts of 6.2 (`risk`, `surfaces`, `type`, `labels`), the changed paths of the current diffstat
+(`git diff --stat origin/<base>...HEAD`, the same data the 6.4 upgrade uses), the ticket's current JEV template name,
+the rosters and the persona library. Output: the deciding personas, the decisive personas and the advisory personas.
+
+1. A roster matches when **any** key of its `when` table hits: `surfaces` intersects the ticket's surfaces; `types`,
+   `risks` or `routes` contain the ticket's value; `labels` intersects the ticket's labels (only with
+   `trust_labels = true`); `paths` has a glob matching a changed path. A roster without `when` never matches by rule.
+2. No roster matches → the `default_roster`, `source=default`; otherwise every matching roster, `source=rules`.
+3. **Required** = the union of the matched rosters' `required` plus the **surface floor**: every persona whose
+   `decisive_for` intersects the ticket's surfaces. The floor is not optional, so a security-surface ticket always
+   seats the security persona whatever the rosters say.
+4. **Decisive** = the surface-floor personas; when the ticket has no surfaces, the `lead` of each matched roster.
+5. Target size `n = max(min_seats, |required|)`. When `|required| > max_seats` the council is not convened:
+   `needs-owner` with `council roster needs <N> seats, max_seats = <M>`.
+6. **Optional** candidates = the union of matched `optional` minus `required`, in roster `order`, then list order.
+   With `pick = "rules"` the first `n − |required|` candidates are seated. With `pick = "agent"` and more candidates
+   than open places, the read-only `router` role (6.5) sees the candidate personas as `name: mandate` lines and the
+   facts, and answers `VERDICT: ROSTER picks=product-owner,business-analyst` naming exactly `n − |required|` of them,
+   or `VERDICT: ABSTAIN`. Picks outside the candidates, a wrong count, ABSTAIN, invalid output or a timeout → the
+   rules order. The picker never runs when the rules leave no choice.
+7. The cost rule of 7.6 may then drop advisory and optional seats; it never drops a required one.
+8. The result is written before any seat runs: tool-written `council-<cycle>-roster.md` with first line
+   `VERDICT: ROSTER rosters=sensitive,api-schema seats=4 decisive=db-engineer source=rules`, the facts, every roster
+   that matched and the key that fired, the candidates and the picks; event `council.roster`.
+
+**Snapshot and saved roster.** The roster rules, `min_seats`, `max_seats`, `pick` and the persona library (names,
+aliases, veto scopes, `decisive_for`, plus the base commit and package version the persona files were read from) are
+part of the route snapshot (6.4 rule 8), so editing `[council.rosters]` or a persona file never changes a ticket in
+flight; seats read persona bodies from that recorded commit. The first council for a ticket saves its roster
+(`tickets.route`, key `council_roster`). A later council for the same ticket (a new cycle, or `forge council`) re-runs
+the rules against the new diffstat and takes the union with the saved roster, so it can only add seats. Only
+`forge reroute` re-resolves rules and personas against the current config.
+
+Adding a fact can only add rosters, and the result is a union, so rosters are monotone: a new surface, path or label
+never removes a seat. Requester labels can only add seats; the seat cap and the cost cap bound what that costs.
+
+Worked examples with the 7.2 config (`min_seats = 3`):
+
+| Ticket | Rosters matched (key) | Deciding personas | Decisive |
+|---|---|---|---|
+| High risk, surfaces `data`, changes `services/api/runs.py` and an Alembic migration (the diagram) | `sensitive` (risks), `api-schema` (surfaces, paths) | security-engineer, solution-architect, db-engineer, qa-lead | db-engineer |
+| Medium risk, no surfaces, changes `src/app/api/orders.py` only | `api-schema` (paths) | solution-architect, db-engineer, qa-lead | solution-architect (lead) |
+| Low risk, surfaces `ui`, signer escalated (appeal) | `ui-journey` (surfaces) | ux-designer, product-owner, qa-lead | ux-designer |
+| Trusted label `billing`, surfaces `security` | `sensitive` (surfaces), `pricing-billing` (labels) | security-engineer, business-analyst, project-manager, cost-finops | security-engineer |
+| High risk, surfaces `infra, security`, changes `.github/workflows/ci.yml` | `sensitive`, `infra` (surfaces, paths) | security-engineer, devops-sre, solution-architect | security-engineer, devops-sre |
+| Medium risk, surfaces `data, ui`, changes an API handler and a page | `sensitive`, `api-schema`, `ui-journey` | security-engineer, solution-architect, db-engineer, qa-lead, ux-designer, product-owner | db-engineer, ux-designer |
+| Docs-only appeal, no surfaces, no path match | none → `general` | solution-architect, qa-lead, product-owner (first optional) | solution-architect (lead) |
+
+#### 7.3.3 Seat assignment (same provider allowed)
+
+For each persona, in the order of 7.3.2 (decisive first, then required, then optional):
+
+1. Candidates = the persona's `[council.assign]` members in order, then the `[council] group` members not already
+   listed, minus advisory-only members (7.2), minus unhealthy members (5.4).
+2. The `council` task weight (6.4, `heavy` by default and always on high risk) applies the tier filter of 5.3 to that
+   pool, so a persona never silently runs on a weaker tier.
+3. Decisive seats on a high-risk ticket also apply the independence guard (7.3.4).
+4. With `require_distinct_providers = true` (off by default, D6) a member is also skipped when its provider equals the
+   implementer's or an already seated persona's provider; this is the previous revision's provider-diversity rule,
+   kept as an option.
+5. The first remaining candidate takes the seat. The same member may take several seats: each seat is its own
+   read-only attempt with its own persona prompt, so a one-member `[council] group` can seat a whole roster.
+
+A required persona that cannot be seated makes the council wait or stop: some candidate cooling → group WAIT (5.4);
+otherwise `needs-owner` with `council cannot seat required persona db-engineer: <reason>`. An optional persona that
+cannot be seated is dropped (event `council.seat {persona, skipped: reason}`). Infra failures during voting fall back
+to the persona's next candidate exactly like any other role (5.4), so a rate-limited seat is replaced, not lost.
+
+Delivery per runtime is unchanged (8.5): the seat's prompt is the `council` role template, then the persona body as
+instructions (built-in package data or the base branch, both owner-controlled), then the selected skills, then the
+ticket artifacts and diff inside nonce data blocks. The skill query adds the persona's name and mandate, and its
+`skills` are pinned (8.4).
+
+#### 7.3.4 Independence guard (one guard)
+
+Same-provider and same-model seats share training data and therefore blind spots; the place where that hurts most is
+an author grading its own work on the surface where the change is riskiest. Agent Factory keeps exactly one guard for
+it, plus the SPEC §5 rule it already had.
+
+- **Guard (P7, proposed, owner may override).** On a high-risk ticket, a decisive seat (7.3.2) may not be filled by a
+  member whose `(runtime, model, profile)` equals that of the actual implementer (the last `ok` implementer attempt,
+  5.5). `model` is the member's configured `model`, else the model its most recent attempt reported in usage (Hermes
+  `--usage-file` reports it, AF pr5:runtimes/hermes.py:84), else empty. Non-decisive seats and advisory seats are
+  not guarded: the implementer's model may sit as, say, `qa-lead` on a security ticket. `[council]
+  allow_implementer_model = true` waives the guard.
+- **SPEC §5 floor (not configurable here).** When a council APPROVE can land a high-risk ticket without a separately
+  independent signer also approving (`replace-signer`, `after-signer` and appeals, 7.4), the council is acting as the
+  high-risk signer, so its APPROVE additionally needs at least one APPROVE ballot from a deciding seat that differs
+  from the implementer in runtime or effective model, SPEC §5's own test (AF pr5:roles.py:152-170); otherwise the
+  outcome is `needs-owner` with `no SPEC §5-independent approval`. `allow_implementer_model` cannot waive this
+  (section 3 rule 5). In `in-addition` and `signer+council` the signer already carries SPEC §5.
+
+Examples with the 7.2 config on a high-risk `data` ticket: implementer `codex-sol` (`codex`, `gpt-6.1-sol`) → the
+decisive `db-engineer` seat goes to `h-db` (`hermes`, profile `db-engineer`), a different member, so the guard passes,
+and the runtime differs, so the floor can be met. If the implementer was `h-db` itself, `h-db` is skipped for the
+`db-engineer` seat and `c-opus` takes it. The guard sees configured and reported identity only: a Hermes profile
+that uses the same underlying model through another runtime is a different member, which is why
+`require_distinct_providers` remains available.
 
 ### 7.4 When the council replaces or adds to signoff
 
@@ -697,12 +966,14 @@ by `appeal` alone and applies in every mode.
 
 | Trigger | `replace-signer` (default) | `after-signer` | `in-addition` |
 |---|---|---|---|
-| `risk:high`, `surface:<s>`, template `signoff = "council"` | council instead of signer; council seats satisfy SPEC §5 independence | signer first; council only if signer ESCALATEs | signer and council must both APPROVE |
+| `risk:high`, `surface:<s>`, template `signoff = "council"` | council instead of signer; SPEC §5 is met through the 7.3.4 floor | signer first; council only if signer ESCALATEs | signer and council must both APPROVE |
 | template `signoff = "signer+council"` (with or without another trigger) | signer and council must both APPROVE | same | same |
 | Signer ESCALATE appeal (`appeal = true`) on a ticket with no direct trigger | council is the appeal | same | same |
 | Signer ESCALATE on a directly triggered ticket | n/a (no signer ran; a council ESCALATE is never appealed); `signer+council` tickets: `needs-owner` | council (the mode itself; runs even with `appeal = false`); `signer+council` tickets: `needs-owner` | `needs-owner` (both approvals are required, so the council cannot overrule the signer) |
 | `review:split-at-limit` | council decides whether the remaining CHANGES findings block landing | same | same |
 | `forge council <ticket>` (from `needs-owner`) | council runs at `signoff` | same | same |
+
+The roster is chosen the same way for every trigger (7.3.2); the trigger only decides whether the council runs.
 
 **Appeal.** `[council] appeal` (boolean, default `true` when a `[council]` table exists) means: whenever a signer
 actually ran for the ticket in the current cycle and returned ESCALATE, the council is convened at `signoff` (event
@@ -720,9 +991,9 @@ mode, where the council after the signer is the mode's own definition. Rules tha
 - The appeal runs inside the current cycle and does not consume one. Its outcomes follow 7.5: APPROVE → `land`;
   CHANGES → `implement`, which `Store.move()` caps by `max_cycles` (at the cap the ticket goes to `needs-owner` with
   the tally); ESCALATE, tie or no quorum → `needs-owner`.
-- An appeal that cannot be convened (fewer than `quorum` seats, 7.3, or over the cost cap, 7.6; `on_unaffordable =
-  "signer"` does not apply because the signer already escalated) sends the ticket to `needs-owner` with reason
-  `signer ESCALATE; appeal not convened: <reason>`.
+- An appeal that cannot be convened (a required persona cannot be seated or the roster exceeds `max_seats`, 7.3, or
+  over the cost cap, 7.6; `on_unaffordable = "signer"` does not apply because the signer already escalated) sends the
+  ticket to `needs-owner` with reason `signer ESCALATE; appeal not convened: <reason>`.
 - Every `needs-owner` note after an appeal carries both the signer's `Reason:` line and the council tally, so the
   owner reads one summary instead of two artifacts.
 - A signer that is not independent of the implementer on a high-risk ticket is not an ESCALATE and is not appealed;
@@ -731,94 +1002,170 @@ mode, where the council after the signer is the mode's own definition. Rules tha
 For `review:split-at-limit` the council prompt includes the CHANGES findings and asks whether they must be fixed
 before landing. A CHANGES majority there cannot start a new cycle (none left); it becomes `needs-owner` with the tally.
 
-### 7.5 Ballots, tally and outcomes
+### 7.5 Ballots, scoped veto, tally and outcomes
 
-Seat artifact `council-<cycle>-<seat>.md` (agent-written, validated):
-
-```
-VERDICT: CHANGES
-- src/agent_factory/land.py: merge is attempted before the review bot verdict for the new head is read.
-```
-
-Allowed words: `APPROVE`, `CHANGES` (needs at least one `- ` finding line), `ESCALATE` (needs a `Reason:` line),
-`ABSTAIN`. Invalid or failed ballots are retried once (SPEC §4); a second failure counts as `absent`.
-
-Tally (pure function, `council-<cycle>.md`, tool-written):
+Seat artifact `council-<cycle>-<persona>.md` (agent-written, validated; advisory seats write
+`council-<cycle>-<persona>-advisory.md`):
 
 ```
-VERDICT: APPROVE approve=2 changes=1 escalate=0 abstain=0 absent=0 quorum=2 seats=3 advisory=1
+VERDICT: CHANGES persona=security-engineer scope=security
+- services/api/runs.py: the list endpoint filters by run id but not tenant_id; one tenant can read another's runs.
 ```
 
-Let `V` = APPROVE + CHANGES + ESCALATE ballots (valid, non-abstaining) from deciding seats. `advisory` counts the
-advisory ballots, which are listed with their verdicts but never tallied (7.2).
+```
+VERDICT: ESCALATE persona=db-engineer scope=data
+Reason: the migration rewrites every row of runs under an exclusive lock; production needs a batched backfill plan.
+```
 
-1. `V < quorum` → **no quorum** → `needs-owner`.
-2. `escalate_is_veto` and ESCALATE ≥ 1 → **ESCALATE** → `needs-owner`.
-3. APPROVE / V ≥ `approve_threshold` → **APPROVE** → `land` (or, in `in-addition` mode and for template
-   `signoff = "signer+council"` tickets, APPROVE only if the signer also approved).
-4. CHANGES / V ≥ `approve_threshold` → **CHANGES** → `implement` (next cycle, capped by `max_cycles` in
-   `Store.move()`; at the cap → `needs-owner`).
-5. Otherwise **tie** → `tie = "escalate"`: `needs-owner`; `tie = "changes"`: as rule 4 while cycles remain.
+```
+VERDICT: APPROVE persona=solution-architect
+The handler keeps the existing service boundary; the contract change is versioned as v2.
+```
+
+Grammar (fits AF pr5:roles.py:36): `VERDICT: <WORD> persona=<name>`, plus `scope=<s>[,<s>...]` from the scope
+vocabulary (7.3.1) on CHANGES and ESCALATE. Words: `APPROVE`, `CHANGES` (requires `scope=` and at least one `- `
+finding line), `ESCALATE` (requires `scope=` and a `Reason:` line), `ABSTAIN`. `persona` must equal the seat's
+canonical persona name; APPROVE and ABSTAIN take no `scope` (an APPROVE body may still note remarks, which are shown
+but never counted). A body must follow the verdict line. Invalid or failed ballots are retried once (SPEC §4); a
+second failure counts as `absent`.
+
+**Scoped veto.** With `scoped_veto = true` (default) a CHANGES or ESCALATE ballot is an **in-scope veto** when its
+`scope` intersects the persona's `veto_scope`: the security engineer blocking on `security`, the DB engineer on
+`data`, the product owner on `acceptance` or `scope`. A ballot whose scopes all lie outside the persona's mandate (for
+example `qa-lead` objecting with `scope=security`) is an **out-of-scope objection**: recorded as dissent, never a
+veto; it counts as a CHANGES vote in the threshold (an out-of-scope ESCALATE is downgraded to CHANGES). One persona
+therefore cannot block landing on a question it does not own, and cannot be outvoted on one it does. With
+`scoped_veto = false` there are no vetoes: every ESCALATE counts as CHANGES and the threshold alone decides.
+
+Tally (pure function, `council-<cycle>.md`, tool-written). The diagram's ticket, one in-scope security CHANGES:
+
+```
+VERDICT: CHANGES approve=3 changes=1 escalate=0 abstain=0 absent=0 vetoes=1 outofscope=0 quorum=2 seats=4 advisory=1 roster=sensitive,api-schema
+```
+
+The same ballots with the objection raised by `qa-lead` instead (out of its scope):
+
+```
+VERDICT: APPROVE approve=3 changes=1 escalate=0 abstain=0 absent=0 vetoes=0 outofscope=1 quorum=2 seats=4 advisory=1 roster=sensitive,api-schema
+```
+
+Let `V` = APPROVE + CHANGES + ESCALATE ballots (valid, non-abstaining) from deciding seats, with out-of-scope ESCALATEs
+counted as CHANGES. `advisory` counts the advisory ballots, which are listed with their verdicts but never tallied
+(7.2). Rules, in order:
+
+1. Any **required** seat is absent or abstains, or `V < quorum` → **no quorum** → `needs-owner` (the reason names
+   the missing persona).
+2. An in-scope ESCALATE veto → **ESCALATE** → `needs-owner`.
+3. An in-scope CHANGES veto → **CHANGES** → `implement` (next cycle, capped by `max_cycles` in `Store.move()`; at the
+   cap → `needs-owner` with the tally).
+4. Out-of-scope objections are dissent only; they take part in rules 5-7 as CHANGES votes, never as vetoes.
+5. APPROVE / V ≥ `approve_threshold` → **APPROVE** → `land`, subject to the SPEC §5 floor (7.3.4) and, in
+   `in-addition` mode and for template `signoff = "signer+council"` tickets, only if the signer also approved.
+6. CHANGES / V ≥ `approve_threshold` → **CHANGES** → `implement` (capped as in rule 3).
+7. Otherwise **tie** → `tie = "escalate"`: `needs-owner`; `tie = "changes"`: as rule 6 while cycles remain.
+   Advisory seats are never counted in any rule.
 
 The threshold is a fraction, not a float: `approve_threshold = "2/3"` (the default) and the tally compares integers,
 `approve * 3 >= 2 * V`. A decimal such as `0.67` would reject a 2-of-3 vote (0.666... < 0.67), so config validation
-(P0.1) accepts only `"n/d"` strings.
+(P0.1) accepts only `"n/d"` strings. The tally takes the seat facts (persona, veto scope, required, advisory,
+SPEC-independent) as inputs, so it stays a pure function of the recorded ballots.
 
-Worked examples with `seats=3, quorum=2, approve_threshold="2/3", escalate_is_veto=true`:
+Worked examples with `quorum = 2`, `approve_threshold = "2/3"`, `scoped_veto = true` (every seat required unless
+noted):
 
-| Ballots (A/C/E/abstain/absent) | Outcome |
-|---|---|
-| 3/0/0/0/0 | APPROVE |
-| 2/1/0/0/0 | APPROVE, one dissent recorded |
-| 2/0/1/0/0 | ESCALATE (veto) |
-| 1/2/0/0/0 | CHANGES |
-| 1/1/0/0/1 | tie → `tie` rule |
-| 1/0/0/1/1 | no quorum |
+| Seats | Ballots | Outcome |
+|---|---|---|
+| 3 | 3 APPROVE | APPROVE |
+| 3 | 2 APPROVE, 1 out-of-scope CHANGES | APPROVE, one dissent recorded |
+| 3 | 2 APPROVE, 1 in-scope CHANGES | CHANGES (veto) |
+| 3 | 2 APPROVE, 1 in-scope ESCALATE | ESCALATE (veto) |
+| 3 | 1 in-scope CHANGES, 1 in-scope ESCALATE, 1 APPROVE | ESCALATE (rule 2 before rule 3) |
+| 3 | 1 APPROVE, 2 out-of-scope CHANGES | CHANGES |
+| 3 (one optional) | 1 APPROVE, 1 out-of-scope CHANGES, optional seat absent | tie → `tie` rule |
+| 3 | 2 APPROVE, 1 required seat absent | no quorum |
+| 4 (diagram) | 3 APPROVE, `security-engineer` CHANGES `scope=security` | CHANGES (in-scope veto) |
+| 4 (diagram) | 3 APPROVE, `qa-lead` ESCALATE `scope=security` | APPROVE; `qa-lead` dissent, out-of-scope, downgraded |
+| 4 (high risk, `replace-signer`) | 4 APPROVE, every seat on the implementer's runtime and model (`allow_implementer_model = true`) | `needs-owner`: no SPEC §5-independent approval |
 
-**Dissent.** Every ballot that differs from the outcome is listed in `council-<cycle>.md` with seat, member,
-runtime/model and its first finding or reason line; events `council.ballot` (one per seat) and `council.result
-{outcome, tally, dissent:[seat...]}`. With `post_dissent = true` the summary is posted as a PR comment.
+**Dissent.** Every ballot that differs from the outcome, and every downgraded veto, is listed in `council-<cycle>.md`
+with persona, member, runtime/model/profile, scope, `in-scope veto` or `out-of-scope` and its first finding or reason
+line; events `council.ballot` (one
+per seat) and `council.result {outcome, tally, dissent:[persona...]}`. With `post_dissent = true` the summary is posted
+as a PR comment.
 
-**Round 2 (optional).** Seats receive the anonymised round-1 ballots (labels `seat A/B/C`, no member names) inside a
-data block and vote again; only round-2 ballots are tallied. This is the Agent Factory counterpart of the opinions →
-critiques stages in Mahmoud OS, at twice the cost, so it is off by default.
+**Round 2 (optional).** Seats receive the round-1 ballots labelled by persona, without member names, inside a data
+block, and vote again; only round-2 ballots (`council-<cycle>-r2-<persona>.md`) are tallied. This is the Agent Factory
+counterpart of the opinions → critiques stages in Mahmoud OS, at twice the cost, so it is off by default.
 
 ### 7.6 Cost cap
 
-Estimate = `(seats + advisory_seats) × rounds × reserve_per_attempt_usd` (or the members' median observed cost when at least five
-attempts exist). If the estimate exceeds `[council] max_usd` or the ticket's remaining budget, the council is not
-convened: `on_unaffordable = "escalate"` → `needs-owner`; `"signer"` → the plain signer runs instead (only allowed when
-the signer satisfies 5.5). Mahmoud OS bounds council calls the same way, "at most one opinion and one critique per
-seat, plus one synthesis" (MOS workspace/schemas.py:132-134).
+The roster's size is bounded by money as well as by `max_seats`. Estimate rule:
+
+- Per seat: `e(member)` = the median `cost_usd` of that member's last five or more priced `council` attempts, else
+  `[budget] reserve_per_attempt_usd`.
+- Estimate = `rounds × Σ e(member)` over the deciding and advisory seats, plus one `e` for the router pick when
+  `pick = "agent"` will run.
+- Limit = the smallest of `[council] max_usd`, the ticket's remaining USD budget, the run's and the day's remaining
+  USD (6.7).
+- Over the limit → drop advisory seats (last first), then optional seats (last first), recomputing after each drop
+  (event `council.trimmed {dropped, estimate, limit}`). Required seats are never dropped. Still over → not convened:
+  `on_unaffordable = "escalate"` → `needs-owner`; `"signer"` → the plain signer runs instead (only when the signer
+  satisfies 5.5, and never for `signer+council` tickets or appeals).
+
+Each seat attempt still passes the 6.7 preflight, including the attempt meter; a seat refused there is `absent`.
+Example with the default `reserve_per_attempt_usd = 0.25` and no price history: the diagram's ticket (`sensitive` +
+`api-schema`) has 4 required seats + 1 advisory = $1.25 ≤ $1.50 → convened; with $1.10 left on the ticket the advisory seat is dropped ($1.00) → convened;
+with $0.90 left, the required seats alone cost $1.00 → not convened. Mahmoud OS bounds council calls the same way, "at
+most one opinion and one critique per seat, plus one synthesis" (MOS workspace/schemas.py:132-134).
 
 ### 7.7 Interactions
 
 | With | Behaviour |
 |---|---|
-| Reviewers | Unchanged; council never replaces the review panel, only signoff or a split at the limit. |
-| Signer rule | Seats are diverse against the actual implementer; `replace-signer` satisfies SPEC §5 for high risk. |
+| Reviewers | Unchanged; council never replaces the review panel, only signoff or a split at the limit. Personas complement reviewers: `reviewer-security` checks the diff, the `security-engineer` seat decides whether it may land. |
+| Signer rule | `replace-signer` satisfies SPEC §5 through the 7.3.4 floor; signer diversity (5.5) is unchanged for the signer itself. |
+| JEV | The route's template name feeds roster `routes`; the `council` task weight applies to every deciding seat; templates choose whether a council runs (`signoff`), never which personas sit. |
+| Skills | Per seat: the persona's `skills` are pinned and its name and mandate join the skill query (8.4). |
 | Landing gate | APPROVE moves to `land`; all SPEC §7 conditions still apply on the current head. A council approval is tied to the head it reviewed (`council.result.head`); if `land` pushes a new head after a base sync, the council does not re-run (verify and checks gate the sync), matching today's signer behaviour. |
 | `max_cycles` | Council CHANGES is a normal return to implement. An appeal does not consume a cycle; its CHANGES is capped like any other return. |
-| WAIT / `needs-owner` | Group WAIT applies to seats; tie, no quorum, veto and unaffordable go to `needs-owner` with the tally attached. |
+| WAIT / `needs-owner` | Group WAIT applies to seats; tie, no quorum, veto, unseatable required persona, oversized roster and unaffordable go to `needs-owner` with the roster and tally attached. |
 
 ### 7.8 Security
 
 - Seats are read-only (`capability = read-only`, snapshot enforced). A seat that modifies the worktree is a violation
   and the council is not convened again for that head (`needs-owner`).
-- Ballots from other seats (round 2) and all artifacts reach seats only inside nonce data blocks.
-- A seat cannot introduce new candidates: verdict words are fixed; findings are text only.
-- Cost bounded by 7.6 and by the ticket budget.
+- Persona prompts are instructions only because they come from package data or the base branch (7.3.1); a ticket
+  branch cannot add, edit or select a persona. Request text, artifacts, the diff and round-1 ballots reach seats only
+  inside nonce data blocks.
+- A seat cannot introduce new candidates: verdict words, `persona` and `scope` values are fixed vocabularies; findings
+  are text only. The roster picker can only choose among computed optional personas.
+- The scoped veto limits what one manipulated or confused seat can do: outside its mandate it can only add a CHANGES
+  vote. Inside its mandate a veto can only send the ticket back to `implement` or to the owner, never to `land`.
+- Same-model seats can be swayed together by one prompt injection in the diff. Mitigations: the decisive-seat guard
+  and SPEC §5 floor (7.3.4), the unchanged review panel, `require_distinct_providers` for owners who want vendor
+  diversity, and data blocks for all ticket text.
+- Cost is bounded by 7.6 and by the ticket, run and day budgets.
 
 ### 7.9 Data model, observability, CLI
 
-- Table `council_votes(id, ticket_id, cycle, round, seat, advisory, member, attempt_id, verdict, outcome, head_sha,
-  created_at)`.
-- Artifacts: `council-<cycle>-<seat>.md` (and `council-<cycle>-r2-<seat>.md`), `council-<cycle>.md`.
-- Events: `council.convened {trigger, mode, seats, estimate}`, `council.ballot`, `council.result`, `council.skipped
-  {reason}`.
-- Board: council card per ticket with seat grid (member, verdict), outcome, dissent, cost.
+- Table `council_seats(id, ticket_id, cycle, round, seat, persona, mandate, persona_source, persona_sha256,
+  veto_scope, required, decisive, advisory, independent, member, runtime, model, profile, attempt_id, verdict, scope, veto,
+  outcome, head_sha, created_at)`. `mandate` is the persona's one-line mandate at vote time, `veto_scope` and `scope`
+  are comma lists, `independent` records the SPEC §5 test, `veto` is `in-scope | out-of-scope | none`. It replaces the
+  previous revision's `council_votes` table (never shipped).
+- Artifacts: `council-<cycle>-roster.md` (tool-written roster decision), `council-<cycle>-<persona>.md`,
+  `council-<cycle>-<persona>-advisory.md`, `council-<cycle>-r2-<persona>.md`, `council-<cycle>.md` (tally).
+- Events: `council.roster {rosters, required, optional, picked, decisive, source}`, `council.convened {trigger, mode,
+  roster, seats, estimate}`, `council.seat {persona, member, decisive, skipped}`, `council.trimmed`,
+  `council.ballot {persona, verdict, scope, veto, advisory}`, `council.result {outcome, tally, dissent, head}`,
+  `council.skipped {reason}`.
+- Board: council card per ticket: the rosters and the rule key that fired; a seat grid with persona title, member
+  (runtime/model/profile), required and decisive markers, verdict, scope, veto (`in-scope` or `out-of-scope`), advisory
+  marker; the
+  outcome; the dissent list; estimated and actual cost.
 - CLI: `forge council <ticket>` (show tallies; from `needs-owner` it moves the ticket to `signoff` with a forced
-  council), `forge council <ticket> --json`.
+  council), `forge council <ticket> --json`, `forge council personas` (resolved library with source and SHA-256),
+  `forge council roster <ticket>` (dry run of 7.3.2 and 7.6 for the current head, no model calls).
 
 ---
 
@@ -942,7 +1289,8 @@ the read-only snapshot check (SPEC §5), and would leak into commits for the imp
   `skills-<role>-<cycle>.md` (tool-written: chosen skills, scores, the rule that selected each); event
   `skills.selected`.
 - Roles: read-only roles get skills too; capability unchanged. Panel, signer, landing, `max_cycles`, WAIT: unaffected.
-- JEV: `skills_max` per template; council seats get the same skill set as the signer would.
+- JEV: `skills_max` per template. Council seats: the persona's `skills` are pinned and its name and mandate join the
+  query, so each seat gets the skills of its perspective (7.3.3).
 - Security: skill text is owner-installed but may be third-party; trust levels decide instruction vs data placement;
   `deny` and per-role `allow` lists; size caps; optional `.forge/skills.lock` (`forge skills lock`) pins
   `name → sha256` and excludes (with a doctor warning) any skill whose content changed since locking; request text
@@ -1050,9 +1398,11 @@ skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
 
 ### 9.5 Council and escalation mirror (Mirror)
 
-- Council: `POST /api/v1/councils` with `mode = "models"`, one seat per member and `model_routes` = the seats'
-  `runtime:model` strings (a models-mode council needs at least two distinct routes and exactly one seat per route,
-  MOS workspace/schemas.py:77-97; seat fields MOS workspace/schemas.py:59-68; route MOS workspace/routes.py:139-163).
+- Council: `POST /api/v1/councils` with `mode = "perspectives"`, one seat per persona (seat `id` `s1`, `s2`, ...,
+  `label` = persona title, `model` = the member's `runtime:model[:profile]`) and no `model_routes`. Persona seats may
+  share a model route (D6), and only `models` mode requires distinct routes and one seat per route; `perspectives` has
+  no such rule and allows up to 12 seats, enough for `max_seats` 7 plus 3 advisory (MOS workspace/schemas.py:13,
+  59-68, 77-97; route MOS workspace/routes.py:139-163).
   Then `PATCH /api/v1/councils/{id}` with seats carrying `status = "opinion"`, `opinion` = ballot (truncated to 4000
   characters), then `stage = "synthesis"` with `synthesis` = the tally text, then `stage = "complete"` (forward-only
   stages, MOS workspace/routes.py:189-236; `action` is required, MOS workspace/schemas.py:107). Mirroring is
@@ -1082,7 +1432,7 @@ skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
 | Direction | Data | When |
 |---|---|---|
 | AF → MOS | ticket id, title, facts (risk, surfaces, type, size, labels) | routing |
-| AF → MOS | council seats (member labels, runtime:model), ballots (≤ 4000 chars each), tally | after a council |
+| AF → MOS | council seats (persona titles, runtime:model[:profile]), ballots (≤ 4000 chars each), tally | after a council |
 | AF → MOS | escalation reason, ticket id, phase, PR number | on `needs-owner` |
 | AF → MOS | reservation units | routing; release at terminal |
 | MOS → AF | tier, planned workflow version id, explanation | routing |
@@ -1110,7 +1460,8 @@ flowchart LR
         SKILLS["skills: index, rank, deliver"]
         JEV["jev: facts, route + tier, upgrade"]
         BUDGET["budget: meters, preflight"]
-        COUNCIL["council: seats, tally"]
+        COUNCIL["council: personas, rosters, seats, scoped tally"]
+        PERS["persona library: package data + base-branch personas"]
     end
     subgraph conn["agent_factory.connectors (optional)"]
         MOS[mahmoud_os adapter]
@@ -1123,6 +1474,8 @@ flowchart LR
     ROLES --> SKILLS
     COUNCIL --> AGENT
     COUNCIL --> GROUPS
+    COUNCIL --> PERS
+    COUNCIL --> SKILLS
     JEV --> PROTO
     SKILLS --> PROTO
     BUDGET --> PROTO
@@ -1152,11 +1505,11 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError`; without `[budget]` the limits are $3 ticket / $25 run / $50 day and a template `budget.usd` above `ticket_usd` raises; member `tier` defaults to `standard`; `[jev.weight]` and `advisory_seats` are validated |
+| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError`; without `[budget]` the limits are $3 ticket / $25 run / $50 day and a template `budget.usd` above `ticket_usd` raises; member `tier` defaults to `standard`; `[jev.weight]` and `advisory_seats` are validated; `[council]` defaults `require_distinct_providers = false`, `allow_implementer_model = false`, `scoped_veto = true`, `quorum = 2`; `[council.rosters]` and `[council.assign]` name only loaded personas or aliases (`pa`, `product-analyst` → `product-owner`), `labels` in `when` without `trust_labels` raises; the removed keys `seats`, `diversity`, `escalate_is_veto` raise as unknown |
 | P0.2 | Reconcile panel/alternate keys between `config.py` and `roles.py` | `config.py`, `roles.py`, tests | PR #3, PR #5 | A config with a panel override and a signer alternate loads and `panel_for()` / `signer_settings()` use them |
-| P0.3 | Schema v2: new columns and tables, v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
+| P0.3 | Schema v2: new columns and tables (including `council_seats` with persona, mandate, veto scope and veto columns), v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
 | P0.4 | `ext/protocols.py` with built-in no-op wiring; `run_role(..., member=None, skills=None)` | `ext/protocols.py`, `agent.py`, tests | P0.1 | Existing runtime/core suites pass unchanged; a fake CLI records identical argv with and without the new parameters |
-| P0.5 | Built-in roles `council`, `router`, `skill-ranker`: verdict grammar, prompts, read-only capability | `roles.py`, `config.py` (`BUILTIN_ROLES`), `role_prompts/*.md`, tests | P0.1 | `validate_artifact` accepts every verdict example in this document and rejects unknown words, unknown keys and missing finding/reason lines |
+| P0.5 | Built-in roles `council`, `router`, `skill-ranker`: verdict grammar, prompts, read-only capability | `roles.py`, `config.py` (`BUILTIN_ROLES`), `role_prompts/*.md`, tests | P0.1 | `validate_artifact` accepts every verdict example in this document (persona ballots with `persona=` and `scope=`, router `ROSTER picks=`) and rejects unknown words, unknown keys, a `persona` other than the seat's, a CHANGES or ESCALATE without `scope`, unknown scope words and missing finding/reason lines |
 | P0.6 | SPEC §14 "Extensions" and ARCHITECTURE module table update | `docs/SPEC.md`, `docs/ARCHITECTURE.md` | P0.1-P0.5 | Docs review; Appendix A lists the new contracts |
 
 ### Phase 1: agent groups (6 tasks)
@@ -1193,16 +1546,19 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
 
-### Phase 4: council (6 tasks)
+### Phase 4: council (9 tasks)
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| C1 | Seat selection with diversity and the pure tally (quorum, threshold fraction, veto, tie) | `ext/council.py`, tests | G5 | Exhaustive table for 1-7 seats over all ballot mixes plus 0-3 advisory ballots of every verdict: advisory ballots never change the outcome, quorum or veto; a `light` or `cost_rank = 0` member never takes a deciding seat; integer comparison, no float rounding |
-| C2 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
-| C3 | Execution: parallel read-only seats, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | C2 | 2-1 vote lands with the dissent recorded; 1-1-1 with ESCALATE → `needs-owner`; one valid ballot → no quorum |
-| C4 | Cost cap and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | C3, J5 | Over-cap council not convened; signer fallback only when diverse |
-| C5 | `forge council`, PR dissent comment, board council card | `ext/council.py`, `board.py`, tests | C3 | From `needs-owner`, `forge council T` moves to `signoff` and convenes |
-| C6 | End-to-end high-risk ticket with fake CLIs on Windows, macOS, Linux CI | `tests/ext/test_council_e2e.py` | C1-C5 | Passes on the CI matrix; crash between ballots and tally resumes without duplicate ballots |
+| C1 | Persona library: ten built-in personas as package data, `+++` TOML front matter loader, project add/override from the base branch, aliases | `ext/council.py`, `council_personas/*.md`, tests | P0.1, P0.5 | Built-ins load with mandate, checks, evidence, veto scope; a project file with a built-in name replaces it (source `project` and SHA-256 recorded), a new name adds a persona; `pa` and `product-analyst` resolve to `product-owner` in rosters and `assign`, events and artifacts always use the canonical name; a duplicate alias, `decisive_for` outside the SPEC surfaces or malformed front matter raises `ConfigError` naming the file; a persona added or edited only in the ticket worktree is ignored (base branch only); the three product personas have disjoint veto scopes |
+| C2 | Roster rules: `when` matcher, union, surface floor, decisive set, default roster, `min_seats`/`max_seats`, optional fill, constrained router pick, roster snapshot | `ext/council.py`, `ext/jev.py`, tests | C1, J2 | Every row of the 7.3.2 worked-examples table; `labels` count only with `trust_labels`; a router pick outside the candidates or with the wrong count → rules order; required seats over `max_seats` → `needs-owner`; property tests: roster ⊇ surface floor, adding a fact never removes a seat; editing `[council.rosters]` or a persona after routing leaves the in-flight roster unchanged until `forge reroute`; a later council only adds seats |
+| C3 | Seat assignment and the independence guard | `ext/council.py`, `ext/groups.py`, tests | C2, G5 | Same-provider roster: with every member on one provider and `require_distinct_providers = false` all seats are filled, and one member may fill every seat; with `true` the pairwise provider rule applies; on a high-risk ticket the decisive seat skips a member with the implementer's `(runtime, model, profile)` (reported model used when configured model is absent), non-decisive and advisory seats are not guarded; `allow_implementer_model = true` waives the guard but not the SPEC §5 floor; unseatable required persona → WAIT when cooling, else `needs-owner`; advisory seats take unseated optional personas first |
+| C4 | Pure tally with scoped veto | `ext/council.py`, tests | C1 | Exhaustive table for 1-7 seats over all ballot mixes, in-scope and out-of-scope scopes, required/optional absences and 0-3 advisory ballots of every verdict: advisory ballots never change the outcome; an in-scope ESCALATE beats an in-scope CHANGES; an out-of-scope objection is never a veto and counts as CHANGES; a required seat absent → no quorum; the SPEC §5 floor turns an APPROVE with no independent approval into `needs-owner`; integer threshold comparison; every row of the 7.5 table |
+| C5 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C3, C4, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
+| C6 | Execution: parallel read-only persona seats, per-runtime delivery of persona prompt + skills + artifacts, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | C5, S2 | Fake CLIs per runtime receive the persona body before the data blocks and the persona's pinned skills; a Hermes member runs with `-p <profile>`; artifacts `council-<cycle>-roster.md`, `council-<cycle>-<persona>.md`, `-advisory.md` and `council-<cycle>.md` are written; in-scope security CHANGES with 3 APPROVE → `implement`; the same objection from `qa-lead` → lands with dissent; one valid ballot → no quorum; a seat that modifies the worktree is a violation |
+| C7 | Cost estimate, trimming and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | C6, J5 | The 7.6 examples: $1.25 convened, $1.10 left drops the advisory seat, $0.90 left is not convened; optional seats drop before required ones and required ones never drop; run and day remaining budgets bound the roster; signer fallback only when diverse and never for appeals |
+| C8 | `forge council`, `forge council personas`, `forge council roster`, PR dissent comment, board council card, doctor checks | `ext/council.py`, `board.py`, `doctor.py`, tests | C6 | From `needs-owner`, `forge council T` moves to `signoff` and convenes; board JSON has roster, persona verdicts, scoped veto and dissent; `forge council roster` makes no model calls; doctor warns when a decisive persona has no guard-passing candidate |
+| C9 | End-to-end high-risk ticket with fake CLIs on Windows, macOS, Linux CI | `tests/ext/test_council_e2e.py` | C1-C8 | Passes on the CI matrix with an all-one-provider roster; crash between ballots and tally resumes without duplicate ballots or a changed roster |
 
 ### Phase 5: Mahmoud OS connector (6 tasks)
 
@@ -1214,18 +1570,21 @@ M1 starts only after that task ships.
 | M1 | Connector base: lazy import, urllib client, token from env, redacted logging, circuit breaker | `connectors/__init__.py`, `connectors/base.py`, tests | P0.4, MOS service-token task | Token never appears in DB, artifacts or logs (grep test); token re-read per call (rotation without restart); an expired token's 401 opens the circuit and the run continues on built-ins; disabled connector imports nothing |
 | M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route; a connector template looser than the built-in route (e.g. `standard` for a medium-risk `security` ticket) is ignored; an accepted connector route is joined with the built-in one, so its approvals, reviewers and weights are never lower |
 | M3 | Skills adapter as an index source | `connectors/mahmoud_os.py`, tests | M1, S1 | Stub skills appear with source `mahmoud-os` and reference trust |
-| M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C3 | Mirror calls follow the forward-only stages; decisions act only while the connector is enabled with `escalations` in `use` and `accept_decisions = true`, never with the connector disabled; approved → resume, denied → decline, both logged |
+| M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C6 | Mirror calls use `perspectives` mode (seats sharing one model route are accepted) and follow the forward-only stages; decisions act only while the connector is enabled with `escalations` in `use` and `accept_decisions = true`, never with the connector disabled; approved → resume, denied → decline, both logged |
 | M5 | Allowance reserve/release | `connectors/mahmoud_os.py`, `ext/budget.py`, tests | M1, J5 | 422 maps to budget exhausted; release on landed/declined |
 | M6 | `forge connector test`, doctor, board connector panel; equivalence test | CLI, `doctor.py`, `board.py`, tests | M1-M5 | With the server down, routes, skills and tallies equal a disabled connector except `connector.fallback` events |
 
-Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5: 6 (37 total).
+Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 9, Phase 5: 6 (40 total).
 
 ### 11.1 Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
 | The design edits files owned by in-flight PRs #3/#5/#2 (`state.py`, `config.py`, `roles.py`, `agent.py`, `orchestrator.py`, `board.py`) | Merge conflicts, rework | Start Phase 0 only after all three are merged; keep each phase's diffs to small hooks around new `ext/*` modules |
-| Council cost (seats × rounds) | Spend spikes on high-risk tickets | Cost cap, ticket budget, default `rounds = 1`, triggers opt-in per template |
+| Council cost (seats × rounds) | Spend spikes on high-risk tickets or wide rosters | Estimate before seating, trim advisory then optional seats, `max_seats`, cost cap, ticket/run/day budgets, default `rounds = 1`, triggers opt-in per template |
+| Same-provider or same-model seats share blind spots (D6) | Several seats miss the same defect, or one prompt injection sways them together | Independence guard on decisive seats and the SPEC §5 floor (7.3.4); review panel unchanged; `require_distinct_providers` available; ticket text only in data blocks |
+| Personas edited by a ticket branch | A change selects or rewrites its own reviewers | Personas and roster rules read from package data and the base branch, snapshotted with the route (7.3.1, 7.3.2) |
+| Persona mandates overlap or leave gaps | Double vetoes, or a risk no persona owns | Disjoint veto scopes for the product personas (7.3.1), surface floor, board shows out-of-scope dissent so the owner can adjust mandates |
 | Failure-signature false positives or misses | Needless fallbacks, or a capped provider retried | Classify only failed attempts; signatures configurable; `group.fallback` events visible on the board |
 | Irrelevant or excessive skills | Worse output, larger prompts | `max_per_role`, `min_score`, char budgets, deny lists, board visibility per attempt |
 | Third-party skill content used as instructions | Prompt injection with owner trust | `reference` trust by default for shared dirs, lock file, deny lists |
@@ -1238,11 +1597,12 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5
 
 | # | Decision | Where implemented |
 |---|---|---|
-| D1 | The council **replaces** the signer for high-risk tickets, with an appeal path when a signer escalates: `mode = "replace-signer"` and `appeal = true` are the defaults | 7.2, 7.4; tasks P0.1, C2 |
+| D1 | The council **replaces** the signer for high-risk tickets, with an appeal path when a signer escalates: `mode = "replace-signer"` and `appeal = true` are the defaults. Under D6 the replacing council satisfies SPEC §5 through the floor of 7.3.4 instead of through provider-diverse seats | 7.2, 7.3.4, 7.4; tasks P0.1, C5 |
 | D2 | Mahmoud OS will add a scoped, expiring service token (separate Mahmoud OS task). The connector reads it from the environment on every call and never stores it. Phase 5 depends on that task | 9.2, 12; Phase 5 note, task M1 |
-| D3 | Free or low-tier models (e.g. OpenCode free) may sit on the council only as non-deciding **advisory** seats: their verdicts are recorded and shown, never counted toward quorum or the 2/3 threshold, and never a veto | 7.2, 7.3, 7.5, 7.6, 7.9; task C1 |
+| D3 | Free or low-tier models (e.g. OpenCode free) may sit on the council only as non-deciding **advisory** seats: their verdicts are recorded and shown, never counted toward quorum or the 2/3 threshold, and never a veto. Under D6 an advisory seat also takes a persona (unseated optional ones first) | 7.2, 7.3.3, 7.5, 7.6, 7.9; tasks C3, C4 |
 | D4 | Default budget caps: $3 per ticket, $25 per run, $50 per day, each overridable per project | 6.3, 6.7; tasks P0.1, J5 |
 | D5 | JEV is the cost-aware router, in the owner's words: "JEV is for small rules and pre-defined rules; for decisions that need a heavy thinker it selects the best (strongest) model; for a small action or monitoring something it selects the lowest-cost one to save money." Routing outputs the pipeline template **and** a model tier per role by task weight | 6.1, 6.3, 6.4, 5.2, 5.3; tasks G1, J2, J3 |
+| D6 | Council seats are defined by **perspective and responsibility**, not by provider. In the owner's words: "about the Council can be same LLM provider but different rules and responsibility (for example architect, PA, BA, PM, ...) depends on the task or topic". Seats are personas from a data-driven library (built-in package data, project add/override in `.forge/council/personas/*.md`); deterministic roster rules choose them from the ticket's facts and JEV route; a persona vetoes only inside its mandate; the same provider and even the same model may fill several seats (`require_distinct_providers = false`). Confirmed by the owner: "PA" means product analyst or product owner, one persona `product-owner` (title "Product owner / product analyst", aliases `product-analyst` and `pa`); `business-analyst` and `project-manager` stay separate with non-overlapping mandates (7.3.1). **Supersedes** from the first revision: the council `diversity = "provider"` default and pairwise seat diversity (7.2, 7.3, 5.5), the `c-gemini` example seat (dropped; no seat needs a particular vendor), the fixed `seats = 3`, `escalate_is_veto` (replaced by `scoped_veto`), the `council_votes` table (now `council_seats`) and `council-<cycle>-<seat>.md` (now `council-<cycle>-<persona>.md`). D1 and D3 stand; D3's worked example now uses persona seats. The `[council] max_usd` default moves from $1.00 to $1.50 because rosters of four are common | 1.3, 5.3, 5.5, 7 (all), 8.6, 9.5, 10; tasks P0.1, P0.3, P0.5, C1-C9, M4 |
 
 ### 11.3 Proposed defaults (proposed, owner may override)
 
@@ -1254,6 +1614,9 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5
 | P4 | Groups | Stay local to forge; no Mahmoud OS groups API yet | 9.6 |
 | P5 | Mahmoud OS approve/deny | May resume or decline forge tickets only through the connector, and only while it is enabled with `escalations` in `use` (`accept_decisions` can turn it off) | 9.2, 9.5; task M4 |
 | P6 | Per-model prices | The runtime's reported cost when available, else the config price table; no built-in price guesses | 6.7; task J5 |
+| P7 | Council independence guard | One guard: on high-risk tickets a decisive seat may not run on the implementer's exact `(runtime, model, profile)`; `allow_implementer_model = true` waives it. The SPEC §5 floor (one APPROVE from a different runtime or model whenever the council stands in for the high-risk signer) is not waivable here; letting the implementer's model be the only high-risk approver needs a SPEC §5 change | 7.3.4; tasks C3, C4 |
+| P8 | Roster defaults | The five example rosters of 7.2 plus `general` ship as package data and apply only when a project has no `[council.rosters]`; a project table replaces them wholesale. Rosters are unions; the surface floor always seats the persona whose `decisive_for` matches a ticket surface; `min_seats = 3`, `max_seats = 7`, `pick = "rules"`, `quorum = 2` plus every required seat | 7.2, 7.3.2; tasks C2, C4 |
+| P9 | Scoped veto | An in-scope CHANGES or ESCALATE is a veto (ESCALATE first); an out-of-scope objection is dissent, counted as a CHANGES vote, never a veto | 7.5; task C4 |
 
 ---
 
@@ -1261,7 +1624,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5
 
 Searched in `services/api/src` (commit `08c89ca`), the web client and `plans/` of Mahmoud OS:
 
-- Council voting, quorum, tie-breaking or dissent: none. Councils are stored records with stages and a synthesis text;
+- Council voting, quorum, tie-breaking, dissent or persona-scoped vetoes: none. Councils are stored records with stages and a synthesis text;
   the backend makes no model calls.
 - Groups, teams or agent pools in the backend: none. "Teams" exist in the web client state and as a package resource
   kind only (MOS library/schemas.py:71).
@@ -1288,6 +1651,8 @@ Searched in `services/api/src` (commit `08c89ca`), the web client and `plans/` o
 | JEV | Rules first, bounded classifier | §1 deterministic | pr5:orchestrator.py:238-249 | bridge/classifier.py:65-117; blueprint v2.1.2 §7.1 lines 248-262 |
 | JEV | Panel monotone | §5 panel | pr5:roles.py:42-48, 173-184 | — |
 | JEV | Budgets | §2 attempts usage/cost | pr5:docs/RUNTIMES-facts.md:11-16 | allowance/models.py:14-64; allowance/routes.py:156-208 |
+| Council | Persona library, rosters by topic | §5 roles, §6 base-branch rule | new `ext/council.py`, `council_personas/*.md`; pr5:runtimes/hermes.py:49-55 (profiles) | workspace/schemas.py:13, 59-68 (perspectives mode, seat label) |
+| Council | Independence guard, SPEC §5 floor | §5 high-risk signer | pr5:roles.py:152-170; pr5:runtimes/hermes.py:84 (reported model) | — |
 | Council | Signoff replacement/appeal | §3 signoff, §5 | pr5:orchestrator.py:313-326 | workspace/models.py:40-66; workspace/routes.py:43, 189-236 |
 | Council | Split at cycle limit | §3 max_cycles | pr3:state.py:31-43, 409-421; pr5:orchestrator.py:299-311 | — |
 | Council | Cost cap | §8 | new `ext/budget.py` | workspace/schemas.py:132-134 |
