@@ -7,7 +7,7 @@ project root (the directory that contains `.forge/`). Commands are written for b
 General rules while operating:
 
 - Read state through `forge status`, `forge show <ticket>` and the board. Do not edit `.forge/state/forge.db` by
-  hand: `agent_factory.state` is the only writer, and the audit log must stay complete.
+  hand: every write must go through `agent_factory.state` so the audit log stays complete.
 - Never rebase or force-push a `forge/<ticket>` branch. Bring a branch up to date with a normal merge.
 - Never merge a forge PR with admin override. If you merge by hand (`land.auto = false`), merge the head that
   `forge show` reports.

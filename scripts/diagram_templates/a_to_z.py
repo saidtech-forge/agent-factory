@@ -166,7 +166,7 @@ def _lifecycle(c: Canvas, ctx) -> None:
             364,
             "agent",
             "3 Implement",
-            "the only writer",
+            "writes the worktree",
             ("code + tests together", "BLOCKED after 2 tries", "at the same error"),
         ),
         (

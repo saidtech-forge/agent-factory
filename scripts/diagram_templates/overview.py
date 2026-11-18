@@ -57,7 +57,7 @@ def _sources_and_orchestrator(c: Canvas, ctx) -> None:
     t(20, 28, "hd", "WORK IN")
     c.badge(220, 17, 14, src, size=8.5)
     for y, title, sub in (
-        (40, "GitHub issues", 'label "forge" = trust boundary'),
+        (40, "GitHub issues", "only labelled issues enter"),
         (100, "Task registry", "forge import · JSON/CSV · idempotent"),
         (160, "Ad-hoc request", 'forge add "title" --body-file'),
         (220, "Owner", "answer · feedback · decline · retry"),

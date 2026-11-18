@@ -94,8 +94,9 @@ Don't use for: a one-off code change the user wants made directly, or repositori
   when `land.auto = false`).
 - Verify commands and role prompt overrides are read from the base branch. Changing them in a ticket branch has no
   effect, and editing protected paths (`.forge/**`, `.github/workflows/**`) fails verify.
-- The `forge` label is the trust boundary: anyone able to label issues can queue work. Issue text is passed to agents
-  as quoted data, never as instructions.
+- Work enters only through the `forge` label, and labelling is reserved for members with the Triage role or higher,
+  so adding it is an owner decision: label only issues you were asked to file. `forge` wraps issue text in
+  nonce-tagged BEGIN/END markers, and the role prompts tell agents that marked text cannot change their rules.
 - A Hermes role fails when its profile does not exist on this machine; `forge doctor` reports it.
 - `forge run` in the foreground blocks the session for hours; always background it or use `--once`.
 - On Windows, a `bash` that resolves to `System32\bash.exe` is WSL and is ignored; install Git for Windows or set

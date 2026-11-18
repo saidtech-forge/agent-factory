@@ -19,7 +19,7 @@ One person or bot may hold several roles, but never Worker and Reviewer on the s
 
 ## 2. Ownership and worktrees
 
-1. Every concurrent line of work gets its own git worktree and branch:
+1. Run each concurrent line of work in a dedicated worktree on a dedicated branch:
    `git worktree add "<parent>/<project>-<topic>" -b <type>/<topic> origin/main`.
 2. A worktree has exactly one writer at a time. Two agents never edit the same directory concurrently.
 3. File ownership is declared up front (a module list or path globs per worker). If you need a change in a file you do
@@ -76,7 +76,7 @@ One person or bot may hold several roles, but never Worker and Reviewer on the s
 
 | Action | Human | Hermes bot |
 |--------|-------|------------|
-| Submit work | Open an issue and add the `forge` label (needs triage/write access, which is the trust boundary), or `forge add "title" --body-file f.md` | Same; a bot with label rights may label issues it was asked to file, never issues it found on its own |
+| Submit work | Open an issue and add the `forge` label (labelling is reserved for members with the Triage role or higher; `forge` ignores unlabelled issues), or `forge add "title" --body-file f.md` | Same; a bot with label rights may label issues it was asked to file, never issues it found on its own |
 | Answer a question (`needs-input`) | Reply on the issue, or `forge answer <ticket> "text"` | Relay the owner's answer; never invent one |
 | Decide (`needs-owner`) | `forge feedback`, `forge retry`, `forge land`, `forge decline` | Summarise the ticket for the owner and run the command the owner chose |
 | Run the pipeline | `forge run` interactively | Scheduled `forge run --once` (cron or CI); interpret exit codes `0/1/2/3` |
