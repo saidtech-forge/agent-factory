@@ -247,6 +247,29 @@ def _sleeper(own_group: bool) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **flags)
 
 
+def test_capture_files_held_open_briefly_are_still_removed(tmp_path, monkeypatch):
+    from agent_factory.runtimes import base
+
+    held = tmp_path / "a.log.stdout"
+    held.write_text("x", encoding="utf-8")
+    real_unlink, calls = Path.unlink, []
+
+    def busy_then_free(self, missing_ok=False):
+        calls.append(self)
+        if len(calls) < 3:
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", busy_then_free)
+    base._remove_when_released(held, delay=0)
+    assert len(calls) == 3 and not held.exists()
+    calls.clear()
+    monkeypatch.setattr(
+        Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(PermissionError(32, "busy"))
+    )
+    base._remove_when_released(held, attempts=2, delay=0)  # still locked: left behind, never raises
+
+
 def test_run_process_removes_its_pid_marker(env):
     setup, _, work, log = env
     setup("claude").run(PROMPT, work, READ_ONLY, None, None, 60, log)

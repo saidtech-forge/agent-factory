@@ -58,7 +58,14 @@ def run_role(
         before = _snapshots(watched)
         attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model)
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
-        result = runtime.run(prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path)
+        try:
+            result = runtime.run(
+                prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path
+            )
+        except Exception as exc:
+            store.finish_attempt(attempt_id, None, "error", None)
+            store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
+            raise
         changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]
         if changed:
             outcome, detail = "violation", f"read-only role changed {', '.join(changed)}"

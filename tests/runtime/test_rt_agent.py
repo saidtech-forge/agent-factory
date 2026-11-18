@@ -56,6 +56,23 @@ def test_ok_writes_artifact_and_records_attempt(setup):
     assert "attempt.ok" in kinds(store, ticket.id)
 
 
+def test_runner_crash_closes_the_attempt(setup, monkeypatch):
+    from agent_factory.runtimes.command import CommandRuntime
+
+    build, _ = setup
+    cfg, store, ticket = build()
+
+    def crash(self, *args, **kwargs):
+        raise OSError(32, "capture file still locked")
+
+    monkeypatch.setattr(CommandRuntime, "run", crash)
+    with pytest.raises(OSError):
+        agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
+    (attempt,) = store.attempts(ticket.id)
+    assert attempt["outcome"] == "error" and attempt["ended_at"] is not None
+    assert "attempt.error" in kinds(store, ticket.id)
+
+
 def test_triage_runs_in_project_root_before_worktree_exists(setup):
     build, calls = setup
     cfg, store, ticket = build(reply="VERDICT: ACCEPT risk=low surfaces=none\n\nok", worktree=False)

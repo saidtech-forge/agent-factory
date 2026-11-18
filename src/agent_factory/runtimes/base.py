@@ -190,6 +190,16 @@ def stop_orphan(marker: Path) -> int | None:
     return stopped
 
 
+def _remove_when_released(path: Path, attempts: int = 20, delay: float = 0.25) -> None:
+    """Delete a capture file. On Windows a killed tree can hold the handle for a moment after taskkill returns."""
+    for _ in range(attempts):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(delay)
+
+
 def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
@@ -236,8 +246,8 @@ def run_process(
     duration = time.monotonic() - started
     stdout = _decode(out_file.read_bytes())
     stderr = _decode(err_file.read_bytes())
-    out_file.unlink(missing_ok=True)
-    err_file.unlink(missing_ok=True)
+    _remove_when_released(out_file)
+    _remove_when_released(err_file)
     header = [
         f"argv: {argv!r}",
         f"cwd: {cwd}",
