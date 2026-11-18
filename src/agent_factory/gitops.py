@@ -164,6 +164,7 @@ def snapshot(path: Path) -> str:
             # Git records the link itself, not what it points to: hash the target path, never follow it.
             digest.update(f"LINK {os.readlink(target)}\n".encode())
         elif target.is_file():
+            digest.update(f"MODE {target.stat().st_mode & 0o111:o}\n".encode())
             digest.update(hashlib.sha256(target.read_bytes()).digest())
     return digest.hexdigest()
 

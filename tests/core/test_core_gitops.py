@@ -276,3 +276,13 @@ def test_worktree_resumes_the_remote_branch_from_a_single_branch_clone(setup):
         resumed = other.create_ticket("adhoc", "demo", "Demo", "body")
         again = ensure_worktree(load_config(clone), resumed)
         assert repo.git("rev-parse", "HEAD", cwd=again) == work, "the existing remote ticket branch is resumed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="git ignores executable bits on Windows checkouts")
+def test_snapshot_detects_executable_bit_changes(setup):
+    repo, cfg, store, ticket = setup
+    path = ensure_worktree(cfg, ticket)
+    repo.write("README.md", "modified\n", cwd=path)
+    first = snapshot(path)
+    os.chmod(path / "README.md", 0o755)
+    assert snapshot(path) != first
