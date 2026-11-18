@@ -76,7 +76,7 @@ One person or bot may hold several roles, but never Worker and Reviewer on the s
 
 | Action | Human | Hermes bot |
 |--------|-------|------------|
-| Submit work | Open an issue and add the `forge` label (only accounts with triage or write access can add it; `forge` ignores unlabelled issues), or `forge add "title" --body-file f.md` | Same; a bot with label rights may label issues it was asked to file, never issues it found on its own |
+| Submit work | Open an issue and add the `forge` label (labelling is reserved for members with the Triage role or higher; `forge` ignores unlabelled issues), or `forge add "title" --body-file f.md` | Same; a bot with label rights may label issues it was asked to file, never issues it found on its own |
 | Answer a question (`needs-input`) | Reply on the issue, or `forge answer <ticket> "text"` | Relay the owner's answer; never invent one |
 | Decide (`needs-owner`) | `forge feedback`, `forge retry`, `forge land`, `forge decline` | Summarise the ticket for the owner and run the command the owner chose |
 | Run the pipeline | `forge run` interactively | Scheduled `forge run --once` (cron or CI); interpret exit codes `0/1/2/3` |

@@ -136,9 +136,9 @@ remains, 1 errors, 2 environment/config problems. Ctrl-C / SIGTERM finishes the 
 ## 9. Sources
 
 - `github`: open issues that carry the intake label (`forge` by default, configurable). Intake rule: an issue becomes
-  a ticket only after someone adds that label, and GitHub allows only accounts with triage or write access to add
-  labels. Opening an issue therefore never queues work by itself; `forge` ignores unlabelled issues. Questions and
-  answers flow through issue comments; the PR closes the issue.
+  a ticket only after someone adds that label, and on GitHub labelling is reserved for repository members holding
+  the Triage role or higher. Opening an issue therefore never queues work by itself; `forge` ignores unlabelled
+  issues. Questions and answers flow through issue comments; the PR closes the issue.
 - `registry`: a JSON or CSV file of tasks (configurable id/title/body fields, JSON path to the list). `forge import`
   creates GitHub issues idempotently (hidden marker with the task id) or runs registry tasks directly.
 - `adhoc`: `forge add "title" --body-file f.md`.
