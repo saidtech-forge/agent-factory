@@ -235,10 +235,12 @@ def run_verify_checks(cfg: Any) -> list[Check]:
             else:
                 tail = output.strip().splitlines()[-5:]
                 checks.append(_fail(f"check `{command}`", f"exit {code} after {took}: " + " | ".join(tail)))
-        changed = git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+        changed = [
+            line for line in git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.splitlines() if line
+        ]
         if changed:
             # verify fails a ticket in this case, so doctor must not report the checks as healthy.
-            files = ", ".join(line[3:] for line in changed.splitlines())
+            files = ", ".join(line[3:] for line in changed)
             checks.append(_fail("run-checks", f"verify commands modified tracked files: {files}"))
     finally:
         git(root, "worktree", "remove", "--force", str(worktree))
