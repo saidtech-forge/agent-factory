@@ -349,6 +349,29 @@ def test_recovery_stops_an_agent_that_outlived_its_runner(project):
     assert event["data"] == {"attempt": attempt, "pid": agent_proc.pid}
 
 
+def test_recovery_stops_a_verify_command_that_outlived_its_runner(project):
+    cfg = make_config(project, {})
+    store = Store(project)
+    ticket = store.create_ticket("adhoc", "1", "Orphaned verify", "x")
+    adir = store.artifact_dir(ticket.id)
+    adir.mkdir(parents=True, exist_ok=True)
+    flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    check = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **flags)
+    marker = adir / "verify-1.pid"
+    marker.write_text(json.dumps({"pid": check.pid, "started": time.time()}), encoding="utf-8")
+    try:
+        orch = Orchestrator(cfg, make_deps(), 1, None)
+        orch.main_store = store
+        orch.recover_interrupted()
+        assert check.wait(timeout=15) is not None, "the surviving verify command is stopped before verify reruns"
+    finally:
+        if check.poll() is None:
+            check.kill()
+    assert not marker.exists()
+    (event,) = store.events(ticket.id, "verify.orphan-stopped")
+    assert event["data"] == {"marker": "verify-1.pid", "pid": check.pid}
+
+
 def test_empty_review_panel_needs_the_owner(project, monkeypatch):
     from agent_factory import roles
 

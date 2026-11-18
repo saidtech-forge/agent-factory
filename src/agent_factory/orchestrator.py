@@ -193,15 +193,23 @@ class Orchestrator:
         Agents run in their own process group/session, so they can outlive a killed runner. Before an interrupted step
         is redone, the agent recorded for it is stopped, so two agents never work in the same worktree.
         """
+        # Every live process (agent attempt or verify command) has a marker; we hold the lock, so any marker left
+        # on disk belongs to a runner that died.
+        tickets_dir = Path(self.cfg.project_root) / ".forge" / "state" / "tickets"
+        for marker in sorted([*tickets_dir.glob("*/logs/*.pid"), *tickets_dir.glob("*/*.pid")]):
+            ticket_id = marker.parent.parent.name if marker.parent.name == "logs" else marker.parent.name
+            attempt_id = re.search(r"-(\d+)\.log\.pid$", marker.name)
+            pid = stop_orphan(marker)
+            if pid is None:
+                continue
+            if attempt_id:
+                kind, data = "attempt.orphan-stopped", {"attempt": int(attempt_id.group(1)), "pid": pid}
+            else:
+                kind, data = "verify.orphan-stopped", {"marker": marker.name, "pid": pid}
+            self.main_store.event(ticket_id, kind, data)
+            self.say(f"[{ticket_id}] stopped pid {pid} ({marker.name}) left running by an earlier run")
         for attempt in self.main_store.attempts():
             if attempt.get("ended_at") is None:
-                logs = Path(self.main_store.artifact_dir(attempt["ticket_id"])) / "logs"
-                for marker in sorted(logs.glob(f"{attempt['role']}-c*-{attempt['id']}.log.pid")):
-                    pid = stop_orphan(marker)
-                    if pid is not None:
-                        data = {"attempt": attempt["id"], "pid": pid}
-                        self.main_store.event(attempt["ticket_id"], "attempt.orphan-stopped", data)
-                        self.say(f"[{attempt['ticket_id']}] stopped agent pid {pid} left running by an earlier run")
                 self.main_store.finish_attempt(attempt["id"], None, "interrupted", None)
                 self.say(
                     f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "

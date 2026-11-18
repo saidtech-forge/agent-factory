@@ -270,6 +270,20 @@ def test_capture_files_held_open_briefly_are_still_removed(tmp_path, monkeypatch
     base._remove_when_released(held, attempts=2, delay=0)  # still locked: left behind, never raises
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_agent_background_children_are_stopped_after_a_normal_exit(tmp_path):
+    from agent_factory.runtimes.base import run_process
+
+    late = tmp_path / "late-write.txt"
+    child = tmp_path / "child.py"
+    child.write_text(f"import pathlib, time\ntime.sleep(3)\npathlib.Path({str(late)!r}).write_text('x')\n")
+    parent = f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(child)!r}])\nprint('done')\n"
+    outcome = run_process([sys.executable, "-c", parent], tmp_path, 60, tmp_path / "logs" / "a.log")
+    assert outcome.exit_code == 0
+    time.sleep(5)
+    assert not late.exists(), "the agent's background child kept writing after the attempt ended"
+
+
 def test_run_process_removes_its_pid_marker(env):
     setup, _, work, log = env
     setup("claude").run(PROMPT, work, READ_ONLY, None, None, 60, log)

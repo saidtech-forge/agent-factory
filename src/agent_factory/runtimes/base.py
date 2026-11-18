@@ -104,6 +104,29 @@ def pid_file(log_path: Path) -> Path:
     return log_path.with_name(log_path.name + ".pid")
 
 
+def write_pid_marker(marker: Path, pid: int) -> None:
+    marker.write_text(json.dumps({"pid": pid, "started": time.time()}), encoding="utf-8")
+
+
+def stop_leftover_group(pid: int, grace: float = 3.0) -> None:
+    """POSIX: once a group leader has exited, stop whatever it left running in its process group, so nothing keeps
+    writing to the worktree after the step is judged. (Windows has no group to signal after the leader exits.)"""
+    if IS_WINDOWS:
+        return
+    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 0.0)):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
+
+
 def _windows_process_created(pid: int) -> float | None:
     """Creation time (unix seconds) of a live Windows process, None when it has exited or cannot be opened."""
     import ctypes
@@ -231,9 +254,10 @@ def run_process(
     ):
         proc = subprocess.Popen(argv, cwd=str(cwd), stdin=stdin, stdout=out, stderr=err, env=child_env, **kwargs)
         marker = pid_file(log_path)
-        marker.write_text(json.dumps({"pid": proc.pid, "started": time.time()}), encoding="utf-8")
+        write_pid_marker(marker, proc.pid)
         try:
             exit_code = proc.wait(timeout=max(1, timeout_s))
+            stop_leftover_group(proc.pid)
         except subprocess.TimeoutExpired:
             timed_out = True
             kill_tree(proc)
