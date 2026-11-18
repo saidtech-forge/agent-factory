@@ -5,6 +5,12 @@ This document explains how Agent Factory (`forge`) is put together. The binding 
 [SPEC.md](SPEC.md); where this page and the spec disagree, the spec wins, and the code (`agent_factory.state`
 transition table, `agent_factory.config`) is authoritative for exact names.
 
+The canonical picture of the whole system is the generated A-to-Z diagram,
+[assets/agent-factory-a-to-z.svg](assets/agent-factory-a-to-z.svg); its status badges, and the status colours of the
+diagrams below, are computed from [assets/factory-status.toml](assets/factory-status.toml) by
+`scripts/render_factory_diagram.py`. The older `assets/agent-factory-overview.{html,png}` are kept for history only;
+the live overview is [assets/agent-factory-overview.svg](assets/agent-factory-overview.svg).
+
 ## 1. Design in one paragraph
 
 `forge` is a deterministic state machine wrapped around non-deterministic workers. Every ticket moves through a
@@ -53,6 +59,7 @@ on state.
 
 ### 3.1 Dependency picture
 
+<!-- factory-diagram:module-dependencies:start -->
 ```mermaid
 flowchart LR
     CLI[cli] --> ORCH[orchestrator]
@@ -78,7 +85,18 @@ flowchart LR
     SRC --> STATE
     BOARD -. read only .-> STATE
     CONFIG[config] --> ORCH
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class BOARD,CLI,CONFIG,DOC,GH,GITOPS,INIT,LAND,SRC,STATE,VERIFY available
+    class AGENT,ORCH,ROLES,RT inpr
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:module-dependencies:end -->
 
 ## 4. Data model
 
@@ -119,6 +137,7 @@ counts as a failed attempt: it is retried once and then the ticket goes to `need
 The diagram shows the intended flow; the transition table in `agent_factory.state` is the single source of legal
 moves and anything not in it raises `IllegalTransition`.
 
+<!-- factory-diagram:architecture-lifecycle:start -->
 ```mermaid
 stateDiagram-v2
     state "needs-input" as needs_input
@@ -147,7 +166,27 @@ stateDiagram-v2
     needs_owner --> declined: forge decline
     landed --> [*]
     declined --> [*]
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class declined available
+    class land available
+    class landed available
+    class needs_input available
+    class needs_owner available
+    class verify available
+    class implement inpr
+    class plan inpr
+    class review inpr
+    class signoff inpr
+    class triage inpr
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:architecture-lifecycle:end -->
 
 Cycle accounting: every return to `implement` increments `cycle`. If the next cycle would exceed `max_cycles`
 (default 3), the ticket goes to `needs-owner` with a summary of what kept failing instead.
@@ -157,13 +196,14 @@ Owner commands map onto the waiting states: `forge answer` (needs-input), `forge
 
 ## 6. One step, end to end
 
+<!-- factory-diagram:one-step:start -->
 ```mermaid
 sequenceDiagram
-    participant O as orchestrator
-    participant S as state
-    participant A as agent
-    participant R as runtime adapter
-    participant G as gitops
+    participant O as orchestrator (in PR #5)
+    participant S as state (available)
+    participant A as agent (in PR #5)
+    participant R as runtime adapter (in PR #5)
+    participant G as gitops (available)
     O->>S: list non-waiting tickets
     O->>A: run_role(ticket, role, cycle)
     A->>G: snapshot(worktree), snapshot(checkout)
@@ -176,6 +216,9 @@ sequenceDiagram
     A-->>O: (outcome, verdict)
     O->>S: move(ticket, next phase), rejected unless legal
 ```
+
+<sub>Live status from [factory-status.toml](assets/factory-status.toml): participant labels carry the live status of the code behind them. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:one-step:end -->
 
 ## 7. Safety properties and how they are enforced
 

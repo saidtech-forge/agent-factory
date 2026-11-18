@@ -91,7 +91,21 @@ Rules for bots driving forge:
 4. One `forge run` per project at a time. A bot that finds the lock held waits for the next schedule instead of
    competing.
 
-## 8. Definition of done for an assignment
+## 8. Keeping the diagrams live
+
+Every diagram in the repository (the SVGs in `docs/assets/` and the marked mermaid blocks in the markdown) is
+generated from one status file, so they all update together.
+
+1. If this PR finishes a diagram part or plan task: update `docs/assets/factory-status.toml` (remove `pr`, add the
+   task ids to `done_tasks`), run `python scripts/render_factory_diagram.py`, and commit the regenerated SVGs and
+   markdown. All diagrams update together.
+2. A PR that builds a part but is not merged yet sets `pr = <number>` on that part, so it shows as "in PR #N".
+3. Never edit a generated SVG or the `%% factory-status` lines of a marked mermaid block by hand; change the status
+   file or the template in `scripts/diagram_templates/` and re-run the script.
+4. CI runs `python scripts/render_factory_diagram.py --check`; it fails when any diagram differs from what the status
+   file and the tree produce.
+
+## 9. Definition of done for an assignment
 
 1. The branch contains `origin/main` (normal merge) and the completed work; local gates pass; the branch is pushed.
 2. A PR exists against `main` with a body that explains why, lists the evidence (commands and counts) and names the
