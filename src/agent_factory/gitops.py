@@ -60,9 +60,18 @@ def _ref_exists(cwd: Path, ref: str) -> bool:
 
 
 def fetch_base(cfg: Config) -> str:
-    """Fetch the base branch and return the ref to compare against (`origin/<base>` or the local base)."""
+    """Fetch the base branch and return the ref to compare against (`origin/<base>` or the local base).
+
+    A failed fetch raises GitError rather than silently comparing against a stale `origin/<base>`; only a base
+    branch that does not exist on origin (e.g. a fresh repository) falls back to the local base branch.
+    """
     if _has_remote(cfg.project_root):
-        git(cfg.project_root, "fetch", "--quiet", "origin", cfg.base_branch, check=False)
+        proc = git(cfg.project_root, "fetch", "--quiet", "origin", cfg.base_branch, check=False)
+        if proc.returncode != 0:
+            output = proc.stdout + proc.stderr
+            if "couldn't find remote ref" not in output.lower():
+                raise GitError(["fetch", "--quiet", "origin", cfg.base_branch], proc.returncode, output)
+            return cfg.base_branch
         remote_ref = f"origin/{cfg.base_branch}"
         if _ref_exists(cfg.project_root, remote_ref):
             return remote_ref
@@ -138,6 +147,9 @@ def snapshot(path: Path) -> str:
     path = Path(path)
     head = git(path, "rev-parse", "--verify", "--quiet", "HEAD", check=False).stdout.strip() or "no-head"
     digest = hashlib.sha256(f"HEAD {head}\n".encode())
+    # Index entries (mode + blob id) of changed paths: staged content counts even when the working tree is equal.
+    staged = git(path, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", check=False).stdout
+    digest.update(f"INDEX {staged}\n".encode())
     for code, name in sorted(_status_entries(path), key=lambda entry: entry[1]):
         digest.update(f"{code} {name}\n".encode())
         target = path / name

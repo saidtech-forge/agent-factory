@@ -63,6 +63,28 @@ def _login_key(login: str) -> str:
     return login.lower().removesuffix("[bot]")
 
 
+# A bot conversation comment only counts as a clean review when it says so explicitly; a comment that merely
+# names the head (e.g. "could not review abc1234: rate limited") stays pending.
+_CLEAN_VERDICT = re.compile(
+    r"(didn'?t|did not) find any (major )?issues|no (major |blocking )?(issues|findings)( were)? found"
+    r"|no major issues|\blgtm\b",
+    re.IGNORECASE,
+)
+_BOT_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->", re.DOTALL)
+
+
+def _bot_state(body: str) -> dict | None:
+    """The machine-readable code-review state some bots embed in their summary comment, if present."""
+    match = _BOT_STATE.search(body)
+    if not match:
+        return None
+    try:
+        state = json.loads(match.group(1)).get("code_review")
+    except (json.JSONDecodeError, AttributeError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
 class GitHub:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -236,8 +258,9 @@ class GitHub:
         """ "clean" | "findings" | "pending" for the bot's review of exactly `head`.
 
         A bot review whose commit is `head` decides: CHANGES_REQUESTED or any inline comment in it means
-        findings, otherwise clean. Without such a review, a bot conversation comment that names the head SHA
-        counts as clean. Anything else (including reviews of older heads) is pending.
+        findings, otherwise clean. Without such a review, the bot's conversation comments decide: an embedded
+        `codex-review-state` for `head` reports clean/findings directly, and a comment naming the head SHA counts
+        as clean only with an explicit clean verdict. Anything else (including reviews of older heads) is pending.
         """
         if not self.cfg.review_bot:
             return "clean"
@@ -255,11 +278,23 @@ class GitHub:
                 return "findings"
             return "clean"
         short = head[:7].lower()
+        verdict = "pending"
         for item in self.api_list(f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"):
-            body = (item.get("body") or "").lower()
-            if self._is_bot(item.get("user")) and short in body and "forge:review-request" not in body:
-                return "clean"
-        return "pending"
+            if not self._is_bot(item.get("user")):
+                continue
+            body = item.get("body") or ""
+            state = _bot_state(body)
+            if state is not None:
+                if (state.get("commit_sha") or "").lower() == head.lower() and state.get("status") == "completed":
+                    if state.get("has_unresolved_findings") is True:
+                        return "findings"
+                    if state.get("has_unresolved_findings") is False:
+                        verdict = "clean"
+                continue
+            lowered = body.lower()
+            if short in lowered and "forge:review-request" not in lowered and _CLEAN_VERDICT.search(body):
+                verdict = "clean"
+        return verdict
 
     def merge(self, pr: int, head: str) -> None:
         """Normal merge commit, only if the PR head is still `head`. Never uses admin override or auto-merge."""

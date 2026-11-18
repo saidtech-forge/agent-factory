@@ -280,6 +280,19 @@ def bot_user(login="chatgpt-codex-connector"):
     return {"login": login}
 
 
+def bot_state_comment(sha, unresolved, status="completed"):
+    state = {
+        "code_review": {
+            "commit_sha": sha,
+            "has_any_findings": unresolved,
+            "has_unresolved_findings": unresolved,
+            "status": status,
+        },
+        "security_review": {"commit_sha": None},
+    }
+    return f"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {json.dumps(state)} -->\nSummary"
+
+
 @pytest.mark.parametrize(
     ("reviews", "review_comments", "issue_comments", "expected"),
     [
@@ -309,6 +322,17 @@ def bot_user(login="chatgpt-codex-connector"):
         ([], [], [{"user": bot_user(), "body": f"Reviewed {HEAD[:10]}: no major issues."}], "clean"),
         ([], [], [{"user": bot_user(), "body": f"Reviewed {OLD[:10]}: no major issues."}], "pending"),
         ([], [], [{"user": bot_user("intruder"), "body": f"Reviewed {HEAD[:10]}"}], "pending"),
+        ([], [], [{"user": bot_user(), "body": f"Could not review {HEAD[:7]}: rate limit exceeded"}], "pending"),
+        (
+            [],
+            [],
+            [{"user": bot_user(), "body": "Didn't find any major issues.\n\n**Reviewed commit:** `" + HEAD[:10] + "`"}],
+            "clean",
+        ),
+        ([], [], [{"user": bot_user(), "body": bot_state_comment(HEAD, False)}], "clean"),
+        ([], [], [{"user": bot_user(), "body": bot_state_comment(HEAD, True)}], "findings"),
+        ([], [], [{"user": bot_user(), "body": bot_state_comment(OLD, False)}], "pending"),
+        ([], [], [{"user": bot_user(), "body": bot_state_comment(HEAD, False, status="in_progress")}], "pending"),
     ],
 )
 def test_review_bot_verdict(cfg, fake_gh, reviews, review_comments, issue_comments, expected):
