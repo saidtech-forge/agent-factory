@@ -57,7 +57,7 @@ means `services/api/src/dynamic_factory/bridge/routes.py` line 155 in Mahmoud OS
 |---|---|---|---|
 | Agent groups | Signer and council independence is checked against the member that actually implemented, not the configured one | Cheapest-capable member per role; no wasted retries on a provider that is rate-limited or out of credit | A run stops with every ticket in `needs-owner` because one subscription hit its cap (OpenCode keeps retrying "Insufficient balance" until killed by timeout: AF pr5:docs/RUNTIMES-facts.md:88-91); a high-risk ticket is "independently" signed by the same model that wrote it after a silent fallback |
 | Skill search | Each role gets the owner's relevant procedures (TDD, security review, framework rules) instead of none or all | Only the top few skills are included, under a character budget, instead of whole libraries | Agents ignore project conventions that already exist as skills; prompts bloated with 40+ skill bodies; the owner cannot tell which guidance an attempt received |
-| JEV routing | High-risk or unexpectedly large changes get the stricter template; templates can add reviewers or a council; decisions that need a heavy thinker get the strongest model | Low-risk docs/chore tickets run on cheap groups with a small budget and fewer cycles; small actions and monitoring get the cheapest capable model | One pipeline for everything: expensive models on typo fixes, or cheap models on security changes; runaway spend on a ticket that loops |
+| JEV routing | High-risk or unexpectedly large changes get the stricter template; templates can add reviewers or a council; decisions that need a heavy thinker get the strongest model | Low-risk docs/chore tickets run on the cheapest members with a small budget and fewer cycles; small actions and monitoring get the cheapest capable model | One pipeline for everything: expensive models on typo fixes, or cheap models on security changes; runaway spend on a ticket that loops |
 | Council | Several diverse models vote on high-risk or contested tickets; dissent is recorded | Used only on configured triggers and under a cost cap; replaces, rather than adds to, an escalation the owner would otherwise have to read in full | A single signer's mistake lands a risky change, or a single signer's caution escalates a sound change; split review panels at the cycle limit all land on the owner's desk |
 
 ---
@@ -412,7 +412,7 @@ council = "heavy"
 order = 20                       # lower = stricter; duplicate orders are a config error
 trust_labels = true
 match = { risk = ["low"], size = ["xs", "s"], type = ["docs", "chore", "test", "fix"], surfaces = [] }
-groups = { implementer = "cheap-coders", planner = "reviewers", "reviewer-*" = "reviewers" }
+groups = { implementer = "coders", planner = "reviewers", "reviewer-*" = "reviewers" }   # light weight → cheapest member
 panel_extra = []
 signoff = "signer"               # signer | council | signer+council
 weight = { implementer = "light", "reviewer-*" = "light" }
@@ -445,7 +445,7 @@ budget = { usd = 3.00, attempts = 60 }
 ```
 
 Validation: template names unique, `order` unique, groups exist, `panel_extra` names known reviewers, `upgrade_to` names a
-template with a lower `order` (stricter), budgets positive and `usd` ≤ `[budget] ticket_usd` (6.7), `weight` values in
+template with a lower `order` (stricter), budgets positive, `usd` ≤ `[budget] ticket_usd` and `attempts` ≤ `[budget] ticket_attempts` (6.7), `weight` values in
 `light | standard | heavy` for known roles, `skills_max` 0-10, `max_cycles` ≤ `[defaults] max_cycles`.
 
 ### 6.4 Deterministic routing rule
@@ -535,7 +535,8 @@ contains the baseline.
 
 Two meters per ticket, both computed from `attempts` (no separate ledger, nothing stored twice):
 
-- `attempts`: count of attempts for the ticket (always known).
+- `attempts`: count of attempts for the ticket (always known), including validity retries and infra fallbacks (5.4),
+  whether priced or not.
 - `usd`: sum of `attempts.cost_usd`, where `cost_usd` is the CLI-reported cost when present (Claude, OpenCode, Hermes
   `-z`), else tokens × the member's configured `price` (Codex reports tokens only). Forge ships no built-in price table
   and never guesses a price (P6). An attempt with neither (Hermes `--query-file` reports nothing,
@@ -547,6 +548,7 @@ Two meters per ticket, both computed from `attempts` (no separate ledger, nothin
 ```toml
 [budget]                          # these values are the defaults (D4); each project overrides them in its own config
 ticket_usd = 3.0                  # per ticket; a template's budget.usd may only be lower
+ticket_attempts = 60              # design default (not an owner decision); a template's budget.attempts may only be lower
 run_usd = 25.0                    # per `forge run` invocation
 daily_usd = 50.0                  # rolling 24 h across runs, from attempts.ended_at
 reserve_per_attempt_usd = 0.25    # preflight estimate used before an attempt starts
@@ -557,8 +559,12 @@ The defaults apply when a key is absent: $3 per ticket, $25 per run, $50 per day
 changes them in its own `.forge/config.toml`. A ticket's USD limit is its template's `budget.usd` when set (validation
 keeps it ≤ `ticket_usd`), else `ticket_usd`.
 
-Preflight (in `run_role`, before `start_attempt`): if `spent + reserve > limit` for the ticket, or the run/day meter
-would be exceeded, the attempt is not started. Ticket limit → `needs-owner` with `budget exhausted: $2.90 of $3.00`.
+Preflight runs in `run_role` before **every** `start_attempt`, including validity retries and each infra fallback to
+another member (5.4). The attempt is not started when any of these holds: the ticket's attempt count is already at its
+attempt limit (the template's `budget.attempts`, else `[budget] ticket_attempts`); `spent + reserve > limit` for the
+ticket's USD limit; or the run or day USD meter would be exceeded. The attempt check is separate from the USD check, so
+it binds even when every attempt is unpriced. Ticket limit → `needs-owner` with `budget exhausted: $2.90 of $3.00` or
+`budget exhausted: 12 of 12 attempts`.
 Run or daily limit → no new attempts this run; tickets stay where they are and `forge run` exits 3 (only waiting work),
 SPEC §8. The owner raises a ticket budget with `forge budget <ticket> --add 2.00` (event `budget.raised`) and resumes
 with `forge retry`. Subscription-billed CLIs report notional USD; the attempt meter is the hard bound there.
@@ -1164,9 +1170,9 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 |---|---|---|---|---|
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
 | J2 | Template matcher (specificity, strictest tie-break, safety override) and per-role task weight, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4, including their weights; the high-risk floor (no role below `standard`; planner, signer, council `heavy`) holds for every template; the complete 6.3 example, including `[jev.weight]`, passes validation and an unknown weight key (e.g. `triage`) raises `ConfigError`; editing or removing a template after routing (e.g. `signer+council` → `signer`) leaves the in-flight ticket's panel, signoff, weights and upgrade chain unchanged until `forge reroute`; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
-| J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs, its `light` roles on the cheapest member and planner/signer on the strongest |
+| J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs end to end with fake CLIs, its `light` roles on the cheapest member and planner/signer on the strongest |
 | J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; no downgrade path exists |
-| J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
+| J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; with an unpriced runtime and no `unknown_attempt_usd`, the ticket stops at its `budget.attempts` (infra fallbacks and retries counted) → `needs-owner` with the attempt count; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
 
