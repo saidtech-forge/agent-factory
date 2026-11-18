@@ -100,6 +100,10 @@ Don't use for: a one-off code change the user wants made directly, or repositori
 - `forge run` in the foreground blocks the session for hours; always background it or use `--once`.
 - On Windows, a `bash` that resolves to `System32\bash.exe` is WSL and is ignored; install Git for Windows or set
   `[verify] shell`.
+- When working on agent-factory itself: if a PR finishes a diagram part or plan task, update
+  `docs/assets/factory-status.toml` (remove `pr`, add `done_tasks`), run `python scripts/render_factory_diagram.py`
+  and commit the regenerated SVGs and markdown; all diagrams update together, and the lint job's `--check` step fails
+  otherwise.
 
 ## Verification
 
