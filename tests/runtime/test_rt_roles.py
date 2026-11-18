@@ -239,3 +239,20 @@ def test_unknown_role_prompt_rejected(ticketed):
     cfg, store, ticket = ticketed
     with pytest.raises(ValueError):
         roles.build_prompt(cfg, store, ticket, "intern", 1)
+
+
+def test_roles_read_defaults_panel_and_alternate_from_raw_role_tables(tmp_path):
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(
+        project_root=tmp_path,
+        runtimes={},
+        roles={
+            "defaults": {"runtime": "codex", "timeout_minutes": 2},
+            "signer": {"alternate": {"runtime": "claude", "model": "opus"}},
+            "panel": {"low": ["reviewer-tests"]},
+        },
+    )
+    assert roles.role_settings(cfg, "planner") == roles.RoleSettings("planner", "codex", None, None, 120)
+    assert roles.panel_for(cfg, T("low")) == ["reviewer-tests"]
+    assert roles.signer_settings(cfg, T("high")) == roles.RoleSettings("signer", "claude", "opus", None, 120)

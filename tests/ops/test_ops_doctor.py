@@ -244,3 +244,19 @@ def test_windows_shell_is_git_bash_not_wsl() -> None:
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell resolution")
 def test_posix_shell_resolves() -> None:
     assert resolve_shell(None)
+
+
+@pytest.mark.parametrize(
+    ("snippet", "fragment"),
+    [
+        ('[roles.panel]\nlow = ["reviewer-vibes"]\n', "unknown reviewer(s) reviewer-vibes"),
+        ('[roles.signer.alternate]\nmodel = "x"\n', "roles.signer.alternate.runtime is required"),
+        ('[roles.defaults]\nruntime = "nope"\n', "unknown runtime"),
+        ('[runtimes.codex]\nmodle = "x"\n', "unknown key(s) in [runtimes.codex]"),
+    ],
+)
+def test_doctor_reports_invalid_role_and_runtime_settings(ready: Path, snippet: str, fragment: str) -> None:
+    config = ready / ".forge" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8") + "\n" + snippet, encoding="utf-8")
+    code, out, _ = run_cli([forge_doctor.register], ["--project", str(ready), "doctor"])
+    assert code == 2 and "FAIL  config:" in out and fragment in out

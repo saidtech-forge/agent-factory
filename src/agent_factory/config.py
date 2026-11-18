@@ -10,9 +10,10 @@ Schema (every table and key is optional unless noted):
     [land]      auto = false; wait_minutes = 60; required_checks = "required" | "all" | "none"
     [land.review_bot]  login = "..."; request = "@codex review"
     [roles.<role>]     runtime = "..."; model = "..."; profile = "..."; timeout_minutes = 30
+    [roles.defaults]   same keys as [roles.<role>]; refines [defaults] for every role
     [roles.signer.alternate]  runtime = "..."; model = "..."; profile = "..."   (independent signer for high risk)
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
-    [runtimes.<name>]  adapter overrides (free-form, interpreted by the runtime layer)
+    [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
 
 Unknown tables or keys in the fixed sections are rejected so that typos never silently change behaviour.
@@ -128,6 +129,37 @@ class _Reader:
         return list(value)
 
 
+# [runtimes.<name>] adapter overrides, by value type (interpreted by agent_factory.runtimes).
+RUNTIME_STRING_KEYS = frozenset(
+    {"kind", "binary", "model", "prompt", "output", "usage", "prompt_via", "read_only_agent", "write_agent"}
+)
+RUNTIME_LIST_KEYS = frozenset(
+    {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv"}
+)
+RUNTIME_INT_KEYS = frozenset({"max_turns"})
+RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
+
+
+def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> None:
+    where = f"runtimes.{name}"
+    reader.only_keys(overrides, set(RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | {"env"}), f"[{where}]")
+    for key in overrides:
+        if key in RUNTIME_STRING_KEYS:
+            reader.string(overrides, key, where, None)
+        elif key in RUNTIME_LIST_KEYS:
+            reader.string_list(overrides, key, where, [])
+        elif key in RUNTIME_INT_KEYS:
+            reader.integer(overrides, key, where, 1, 1)
+    env = overrides.get("env", {})
+    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
+        raise reader.fail(f"{where}.env must be a table of strings")
+    kind = overrides.get("kind")
+    if kind is not None and kind not in RUNTIME_KINDS:
+        raise reader.fail(f"{where}.kind must be one of {', '.join(RUNTIME_KINDS)}")
+    if kind == "command" and not any(k in overrides for k in ("argv", "argv_read_only", "argv_write")):
+        raise reader.fail(f'{where}: kind = "command" needs argv (or argv_read_only and argv_write)')
+
+
 def parse_config(project_root: Path, text: str, path: Path | None = None) -> Config:
     """Validate TOML text as a forge config. `path` is only used in error messages."""
     path = path or project_root / CONFIG_RELPATH
@@ -147,20 +179,29 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
     project, defaults, verify, land = (sections[name] for name in ("project", "defaults", "verify", "land"))
     base_branch = reader.string(project, "base_branch", "project", "main")
 
-    default_runtime = reader.string(defaults, "runtime", "defaults", "claude")
-    default_model = reader.string(defaults, "model", "defaults", None)
-    default_profile = reader.string(defaults, "profile", "defaults", None)
-    default_timeout = reader.integer(defaults, "timeout_minutes", "defaults", 30, 1)
+    raw_roles = dict(reader.table(data, "roles", ""))
+    # [roles.defaults] refines [defaults] for every role (same keys as a [roles.<role>] table).
+    role_defaults = raw_roles.pop("defaults", {})
+    if not isinstance(role_defaults, dict):
+        raise reader.fail("[roles.defaults] must be a table")
+    reader.only_keys(role_defaults, _ROLE_KEYS, "[roles.defaults]")
+    defaults = {**defaults, **role_defaults}
+    where_defaults = "roles.defaults" if role_defaults else "defaults"
+
+    default_runtime = reader.string(defaults, "runtime", where_defaults, "claude")
+    default_model = reader.string(defaults, "model", where_defaults, None)
+    default_profile = reader.string(defaults, "profile", where_defaults, None)
+    default_timeout = reader.integer(defaults, "timeout_minutes", where_defaults, 30, 1)
 
     runtimes = reader.table(data, "runtimes", "")
     for name, overrides in runtimes.items():
         if not isinstance(overrides, dict):
             raise reader.fail(f"[runtimes.{name}] must be a table")
+        _check_runtime_overrides(reader, name, overrides)
     known_runtimes = set(BUILTIN_RUNTIMES) | set(runtimes)
     if default_runtime not in known_runtimes:
-        raise reader.fail(f"defaults.runtime: unknown runtime {default_runtime!r}")
+        raise reader.fail(f"{where_defaults}.runtime: unknown runtime {default_runtime!r}")
 
-    raw_roles = dict(reader.table(data, "roles", ""))
     review_panel: dict[str, list[str]] = {}
     panel = raw_roles.pop("panel", {})
     if not isinstance(panel, dict):

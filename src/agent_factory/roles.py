@@ -141,8 +141,14 @@ def artifact_name(role: str, cycle: int) -> str:
 
 
 def role_settings(cfg: Any, role: str) -> RoleSettings:
-    """Runtime settings of a role. core's config already folds `[defaults]` into every `[roles.<role>]` entry."""
-    entry = (getattr(cfg, "roles", None) or {}).get(role) or {}
+    """Runtime settings of a role: `[roles.<role>]` over `[roles.defaults]`.
+
+    core's config loader already folds `[defaults]` and `[roles.defaults]` into every role entry; a `defaults`
+    entry is still honoured for configs built in code.
+    """
+    configured = getattr(cfg, "roles", None) or {}
+    defaults = configured.get("defaults") if isinstance(configured.get("defaults"), dict) else {}
+    entry = {**defaults, **(configured.get(role) or {})}
     minutes = entry.get("timeout_minutes") or DEFAULT_TIMEOUT_MINUTES
     return RoleSettings(
         role,
@@ -151,6 +157,22 @@ def role_settings(cfg: Any, role: str) -> RoleSettings:
         entry.get("profile") or None,
         int(float(minutes) * 60),
     )
+
+
+def review_panel(cfg: Any) -> dict[str, list[str]]:
+    """`[roles.panel]` overrides (validated by the config loader into `Config.review_panel`)."""
+    panel = getattr(cfg, "review_panel", None)
+    if panel is None:
+        panel = (getattr(cfg, "roles", None) or {}).get("panel")
+    return dict(panel or {})
+
+
+def signer_alternate(cfg: Any) -> dict:
+    """`[roles.signer.alternate]` (validated by the config loader into `Config.signer_alternate`)."""
+    alternate = getattr(cfg, "signer_alternate", None)
+    if alternate is None:
+        alternate = ((getattr(cfg, "roles", None) or {}).get("signer") or {}).get("alternate")
+    return dict(alternate or {})
 
 
 def effective_model(cfg: Any, settings: RoleSettings) -> str | None:
@@ -176,7 +198,7 @@ def signer_settings(cfg: Any, ticket: Any) -> RoleSettings | None:
     implementer = role_settings(cfg, "implementer")
     if not _same_agent(cfg, signer, implementer):
         return signer
-    alternate = getattr(cfg, "signer_alternate", None) or {}
+    alternate = signer_alternate(cfg)
     if alternate.get("runtime"):
         alt = RoleSettings(
             "signer",
@@ -192,8 +214,7 @@ def signer_settings(cfg: Any, ticket: Any) -> RoleSettings | None:
 
 def panel_for(cfg: Any, ticket: Any) -> list[str]:
     """Reviewers for the ticket: by risk (unknown risk counts as medium), plus surface-specific reviewers."""
-    configured = getattr(cfg, "review_panel", None) or {}
-    panel = {**DEFAULT_PANEL, **{k: list(v) for k, v in configured.items()}}
+    panel = {**DEFAULT_PANEL, **{k: list(v) for k, v in review_panel(cfg).items()}}
     risk = getattr(ticket, "risk", None) or "medium"
     chosen = list(panel.get(risk, panel["medium"]))
     for surface in getattr(ticket, "surfaces", None) or []:
