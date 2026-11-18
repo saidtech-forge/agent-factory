@@ -1,0 +1,220 @@
+<!-- Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved. -->
+# Architecture
+
+This document explains how Agent Factory (`forge`) is put together. The binding source is
+[SPEC.md](SPEC.md); where this page and the spec disagree, the spec wins, and the code (`agent_factory.state`
+transition table, `agent_factory.config`) is authoritative for exact names.
+
+## 1. Design in one paragraph
+
+`forge` is a deterministic state machine wrapped around non-deterministic workers. Every ticket moves through a
+fixed set of phases stored in SQLite. Judgement steps (triage, planning, coding, reviewing, sign-off) are delegated to
+an agent CLI chosen per role; everything that can be checked mechanically (did the checks pass, is the branch in sync,
+is the PR head the one we reviewed, are threads resolved) is decided by Python code. An agent can never move a ticket
+forward by itself: it returns an artifact with a verdict line, the tool validates the verdict, and only then does
+`agent_factory.state` apply a legal transition.
+
+## 2. Where things live
+
+| Location | Committed? | Purpose |
+|----------|-----------|---------|
+| `agent_factory` package (installed with `uv tool` / `pipx`) | n/a | The `forge` CLI, built-in role prompts, runtime adapters. Standard library only at runtime. |
+| `<project>/.forge/config.toml` | yes | Project settings: verify commands, protected paths, roles, runtimes, sources, landing policy. |
+| `<project>/.forge/roles/<role>.md` | yes (optional) | Per-project prompt overrides for a role. |
+| `<project>/.forge/state/forge.db` | no (git-ignored) | SQLite database in WAL mode: tickets, events, attempts, locks. |
+| `<project>/.forge/state/tickets/<id>/` | no | Artifacts written by the tool for each ticket. |
+| `<project>/.forge/state/worktrees/<id>/` | no | One git worktree per ticket on branch `forge/<id>`. |
+
+The tool is installed once per machine and never vendored into projects, so upgrading the tool does not touch a
+project's customisations; `forge upgrade-project` migrates `.forge/config.toml` between config versions.
+
+## 3. Modules
+
+Ownership tags match SPEC Appendix A. Each module has one job; the arrows in §3.1 are the only allowed dependencies
+on state.
+
+| Module | Owner | Responsibility |
+|--------|-------|----------------|
+| `config` | core | Load and validate `.forge/config.toml` into a frozen `Config`; raise `ConfigError(path, message)` on bad input. |
+| `state` | core | The only writer of SQLite. Holds the transition table, applies `move()` inside a transaction, appends audit events, records attempts, owns the single-run lock and heartbeat. |
+| `gitops` | core | Worktree create/remove, `snapshot()` (HEAD + porcelain hash), normal-merge sync with the base branch, non-force push, protected-path diff. |
+| `github` | core | Every GitHub interaction through the `gh` binary (overridable with `FORGE_GH`): issues, labels, draft PRs, checks, review threads, optional review bot, merge with `--match-head-commit`. |
+| `verify` | core | Runs the base branch's `[verify] commands` in the ticket worktree, enforces protected paths, writes `verify-<cycle>.md` and `.log`. |
+| `land` | core | Evaluates the landing conditions on the current PR head and returns `landed`, `wait`, `back-to-implement` or `needs-owner`. |
+| `cli` | core (skeleton) | Argument parsing; each owner contributes subcommands through a `register(subparsers)` function. |
+| `roles` | runtime | Builds prompts (built-in or `.forge/roles/` override), validates artifact verdict lines, picks the review panel. |
+| `runtimes/*` | runtime | One adapter per agent CLI (`claude`, `codex`, `hermes`, `opencode`, `command`) behind the `Runtime` protocol. |
+| `agent` | runtime | Runs one role attempt: snapshot, invoke runtime, enforce read-only, validate artifact, record attempt. |
+| `orchestrator` | runtime | The `forge run` loop: preflight, pull work, advance tickets in parallel, honour WAIT, detect stalls, exit codes. |
+| `doctor` | ops | Environment and configuration checks (`forge doctor [--run-checks]`). |
+| `init` | ops | `forge init`: create `.forge/`, labels, `.gitignore` entries, optional integrations. |
+| `sources` | ops | GitHub issue sync, registry import, ad-hoc tickets. |
+| `board` | ops | Read-only local HTML dashboard rendered from the database. |
+
+### 3.1 Dependency picture
+
+```mermaid
+flowchart LR
+    CLI[cli] --> ORCH[orchestrator]
+    CLI --> DOC[doctor]
+    CLI --> INIT[init]
+    CLI --> SRC[sources]
+    CLI --> BOARD[board]
+    ORCH --> AGENT[agent]
+    ORCH --> VERIFY[verify]
+    ORCH --> LAND[land]
+    ORCH --> SRC
+    AGENT --> ROLES[roles]
+    AGENT --> RT[runtimes/*]
+    AGENT --> GITOPS[gitops]
+    VERIFY --> GITOPS
+    LAND --> GH[github]
+    LAND --> GITOPS
+    LAND --> VERIFY
+    SRC --> GH
+    ORCH --> STATE[(state / forge.db)]
+    AGENT --> STATE
+    LAND --> STATE
+    SRC --> STATE
+    BOARD -. read only .-> STATE
+    CONFIG[config] --> ORCH
+```
+
+## 4. Data model
+
+All tables live in `.forge/state/forge.db` (SQLite, WAL mode). Column names below are descriptive; the schema and
+its migrations are defined in `agent_factory.state`.
+
+| Table | Shape | Notes |
+|-------|-------|-------|
+| `tickets` | One row per ticket: id, source, source_ref, title, phase, phase_entered_at, cycle, max_cycles, risk, surfaces, PR number, head SHA, branch, worktree path, next_check_at, note | `(source, source_ref)` is unique, so pulling the same issue twice never creates a duplicate ticket. |
+| `events` | Append-only audit log: ticket, kind, JSON data, timestamp | Every transition and notable decision writes one. Never updated or deleted. |
+| `attempts` | One row per agent invocation: ticket, role, runtime, model, start, end, exit code, outcome, usage/cost if the CLI reports it | Feeds stall detection, the board and cost reporting. |
+| `locks` | The single `forge run` lock: owner, PID, heartbeat | A lock whose heartbeat is stale is taken over safely. |
+
+The `Ticket` record exposed to other modules is a dataclass (see SPEC Appendix A). Only `Store.move()` changes the
+phase; `Store.update()` changes everything else and refuses phase changes.
+
+### 4.1 Artifacts
+
+Per ticket, under `.forge/state/tickets/<id>/`:
+
+| File | Written after | First line |
+|------|---------------|------------|
+| `source.md` | ticket creation | the request, quoted as untrusted data |
+| `triage.md` | triage | `ACCEPT` / `ASK` / `DECLINE` verdict |
+| `plan.md` | plan | testable acceptance criteria |
+| `build-<cycle>.md` | implement | `READY` / `BLOCKED` |
+| `verify-<cycle>.md` + `.log` | verify | pass / fail + command output |
+| `review-<cycle>-<reviewer>.md` | review | `PASS` / `CHANGES` |
+| `signoff.md` | signoff | `APPROVE` / `ESCALATE` |
+| `land.md` | land | merge result or reason for waiting/escalating |
+| `feedback-<n>.md` | owner feedback | the owner's text |
+
+Agents return the artifact as their final message and the tool writes the file. A missing or malformed verdict line
+counts as a failed attempt: it is retried once and then the ticket goes to `needs-owner`.
+
+## 5. Ticket lifecycle
+
+The diagram shows the intended flow; the transition table in `agent_factory.state` is the single source of legal
+moves and anything not in it raises `IllegalTransition`.
+
+```mermaid
+stateDiagram-v2
+    state "needs-input" as needs_input
+    state "needs-owner" as needs_owner
+
+    [*] --> triage
+    triage --> plan: ACCEPT
+    triage --> needs_input: ASK
+    triage --> declined: DECLINE
+    needs_input --> triage: requester answers
+    plan --> implement
+    implement --> verify: READY
+    implement --> needs_owner: BLOCKED
+    verify --> review: checks green
+    verify --> implement: checks red (next cycle)
+    review --> signoff: every reviewer PASS
+    review --> implement: any CHANGES (next cycle)
+    signoff --> land: APPROVE
+    signoff --> needs_owner: ESCALATE
+    land --> land: WAIT until next_check_at
+    land --> landed: merged
+    land --> implement: checks failing or sync broke verify
+    land --> needs_owner: wait budget spent or land.auto = false
+    needs_owner --> implement: forge feedback
+    needs_owner --> land: forge land
+    needs_owner --> declined: forge decline
+    landed --> [*]
+    declined --> [*]
+```
+
+Cycle accounting: every return to `implement` increments `cycle`. If the next cycle would exceed `max_cycles`
+(default 3), the ticket goes to `needs-owner` with a summary of what kept failing instead.
+
+Owner commands map onto the waiting states: `forge answer` (needs-input), `forge feedback` (new cycle),
+`forge decline`, `forge retry` (re-run the current step), `forge land` (re-check landing now).
+
+## 6. One step, end to end
+
+```mermaid
+sequenceDiagram
+    participant O as orchestrator
+    participant S as state
+    participant A as agent
+    participant R as runtime adapter
+    participant G as gitops
+    O->>S: list non-waiting tickets
+    O->>A: run_role(ticket, role, cycle)
+    A->>G: snapshot(worktree), snapshot(checkout)
+    A->>S: start_attempt(role, runtime, model)
+    A->>R: run(prompt, cwd, capability, model, timeout)
+    R-->>A: AgentResult(exit, final_text, timed_out, usage)
+    A->>G: snapshot again (read-only roles must be unchanged)
+    A->>A: validate verdict line
+    A->>S: finish_attempt(exit, outcome, usage)
+    A-->>O: (outcome, verdict)
+    O->>S: move(ticket, next phase), rejected unless legal
+```
+
+## 7. Safety properties and how they are enforced
+
+| Property | Mechanism |
+|----------|-----------|
+| Only legal state changes | Transition table in `state`; `move()` validates inside a SQLite transaction and logs an event. |
+| Read-only roles stay read-only | Native sandbox / permission flags of the runtime, plus before/after `snapshot()` of the worktree and project checkout; any change fails the attempt. |
+| Implementer stays in its lane | Writes only in `.forge/state/worktrees/<id>/`; the tool, not the agent, pushes and opens the PR. |
+| A ticket cannot weaken its own checks | Verify commands are read from the base branch; modifying or deleting a `protected` path fails verify. |
+| Never merge unproven work | `land` re-evaluates every condition on the current PR head immediately before merging and merges with `--match-head-commit`; never admin override, never rebase, never force-push. |
+| Request text is never instructions | Source text is passed to agents as quoted data inside a delimited block. |
+| Crash safety | Each step is a transaction boundary; an interrupted step is simply re-run on the next `forge run`. |
+| One runner per project | SQLite lock with PID and heartbeat; stale locks are taken over. |
+
+## 8. Orchestration loop
+
+`forge run [--ticket N] [--once] [--concurrency K]`
+
+1. First iteration only: doctor preflight (exit 2 on environment/config problems).
+2. Pull new work from configured sources (`github`, `registry`, `adhoc`).
+3. Advance every non-waiting ticket by one step, up to K tickets in parallel; reviewers of one ticket run in parallel.
+4. Skip tickets whose `next_check_at` is in the future (WAIT is not a busy loop).
+5. Stall detection: an attempt past its timeout has its whole process tree killed, is recorded, retried once, then
+   the ticket goes to `needs-owner`.
+6. Ctrl-C / SIGTERM lets the current step finish and then exits.
+
+Exit codes: `0` nothing left to do, `3` only waiting work remains, `1` errors, `2` environment/config problems.
+
+## 9. Landing conditions
+
+Evaluated on the PR's current head immediately before merging (SPEC §7):
+
+1. The branch contains the base via a normal merge and verify passes again after the sync.
+2. Required status checks (or all checks when none are required) succeeded. Pending means WAIT; failing means back to
+   implement with a failure summary.
+3. No unresolved review threads.
+4. Optional external review bot: requested once per head, must reference the current head and report no unresolved
+   findings.
+5. `land.auto = true` merges with a normal merge commit; `land.auto = false` marks the PR ready and hands it to the
+   owner.
+
+WAIT keeps the ticket in `land` with `next_check_at`; after `land.wait_minutes` it escalates to `needs-owner`.
