@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from rt_harness import core_config
 from rt_support import FAKE_CLI, make_shim
 
 from agent_factory.runtimes import READ_ONLY, WRITE, RuntimeConfigError, get_runtime
+from agent_factory.runtimes.base import pid_file, stop_orphan
 from agent_factory.runtimes.command import render
 from agent_factory.state import pid_alive
 
@@ -221,6 +223,53 @@ def test_timeout_kills_whole_process_tree(env, tmp_path):
         time.sleep(0.2)
     assert not pid_alive(grandchild), "grandchild survived the timeout kill"
     assert "timed_out: True" in log.read_text(encoding="utf-8")
+
+
+def _sleeper(own_group: bool) -> subprocess.Popen:
+    flags = {}
+    if own_group and os.name == "nt":
+        flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    elif own_group:
+        flags = {"start_new_session": True}
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **flags)
+
+
+def test_run_process_removes_its_pid_marker(env):
+    setup, _, work, log = env
+    setup("claude").run(PROMPT, work, READ_ONLY, None, None, 60, log)
+    assert log.exists() and not pid_file(log).exists()
+
+
+def test_stop_orphan_kills_the_recorded_agent(tmp_path):
+    proc = _sleeper(own_group=True)
+    marker = tmp_path / "implementer-c1-1.log.pid"
+    marker.write_text(json.dumps({"pid": proc.pid, "started": time.time()}), encoding="utf-8")
+    try:
+        assert stop_orphan(marker) == proc.pid
+        assert proc.wait(timeout=15) is not None
+        assert not marker.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_stop_orphan_ignores_dead_and_reused_pids(tmp_path):
+    marker = tmp_path / "a.log.pid"
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    marker.write_text(json.dumps({"pid": done.pid, "started": time.time()}), encoding="utf-8")
+    assert stop_orphan(marker) is None and not marker.exists()
+
+    stranger = _sleeper(own_group=False)  # a live process that is not the agent we recorded
+    try:
+        marker.write_text(json.dumps({"pid": stranger.pid, "started": 0}), encoding="utf-8")
+        assert stop_orphan(marker) is None
+        assert stranger.poll() is None, "a process that merely reuses the pid is left alone"
+    finally:
+        stranger.kill()
+        stranger.wait()
+    marker.write_text("not json", encoding="utf-8")
+    assert stop_orphan(marker) is None and not marker.exists()
 
 
 # -- command runtime ---------------------------------------------------------------------------------------------

@@ -324,6 +324,31 @@ def test_lock_held_by_live_process_exits_2(project):
         other.wait()
 
 
+def test_recovery_stops_an_agent_that_outlived_its_runner(project):
+    cfg = make_config(project, {})
+    store = Store(project)
+    ticket = store.create_ticket("adhoc", "1", "Orphaned", "x")
+    attempt = store.start_attempt(ticket.id, "implementer", "fake", None)
+    logs = store.artifact_dir(ticket.id) / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    agent_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **flags)
+    marker = logs / f"implementer-c1-{attempt}.log.pid"
+    marker.write_text(json.dumps({"pid": agent_proc.pid, "started": time.time()}), encoding="utf-8")
+    try:
+        orch = Orchestrator(cfg, make_deps(), 1, None)
+        orch.main_store = store
+        orch.recover_interrupted()
+        assert agent_proc.wait(timeout=15) is not None, "the surviving agent is stopped before its step is redone"
+    finally:
+        if agent_proc.poll() is None:
+            agent_proc.kill()
+    assert not marker.exists()
+    assert [a["outcome"] for a in store.attempts(ticket.id)] == ["interrupted"]
+    (event,) = store.events(ticket.id, "attempt.orphan-stopped")
+    assert event["data"] == {"attempt": attempt, "pid": agent_proc.pid}
+
+
 def test_doctor_failure_exits_2(project):
     Doctor.result = 2
     code, _, ticket, _, _ = start(project, {})

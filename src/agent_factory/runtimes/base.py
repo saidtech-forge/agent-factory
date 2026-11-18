@@ -7,6 +7,7 @@ timeout that kills the whole process tree, and returns the agent's final message
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -98,6 +99,73 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
 
 
+def pid_file(log_path: Path) -> Path:
+    """Marker naming the live agent process of an attempt; it outlives the attempt only if the runner died."""
+    return log_path.with_name(log_path.name + ".pid")
+
+
+def _windows_process_created(pid: int) -> float | None:
+    """Creation time (unix seconds) of a live Windows process, None when it has exited or cannot be opened."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        return ticks / 1e7 - 11644473600
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _is_recorded_agent(pid: int, started: float) -> bool:
+    """True when `pid` is still the agent we started, not a later process that reused the number."""
+    if IS_WINDOWS:
+        created = _windows_process_created(pid)
+        return created is not None and abs(created - started) < 30
+    try:
+        return os.getsid(pid) == pid  # agents are started as session leaders (start_new_session)
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def stop_orphan(marker: Path) -> int | None:
+    """Kill the process tree an earlier runner left behind for this attempt. Returns the pid it stopped."""
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        pid, started = int(data["pid"]), float(data["started"])
+    except (OSError, ValueError, KeyError, TypeError):
+        marker.unlink(missing_ok=True)
+        return None
+    stopped = None
+    if _is_recorded_agent(pid, started):
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+        else:
+            for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
+                try:
+                    os.killpg(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline and _is_recorded_agent(pid, started):
+                    time.sleep(0.1)
+        stopped = pid
+    marker.unlink(missing_ok=True)
+    return stopped
+
+
 def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
@@ -128,6 +196,8 @@ def run_process(
         stdin_path.open("rb") if stdin_path else open(os.devnull, "rb") as stdin,
     ):
         proc = subprocess.Popen(argv, cwd=str(cwd), stdin=stdin, stdout=out, stderr=err, env=child_env, **kwargs)
+        marker = pid_file(log_path)
+        marker.write_text(json.dumps({"pid": proc.pid, "started": time.time()}), encoding="utf-8")
         try:
             exit_code = proc.wait(timeout=max(1, timeout_s))
         except subprocess.TimeoutExpired:
@@ -137,6 +207,8 @@ def run_process(
         except BaseException:
             kill_tree(proc)
             raise
+        finally:
+            marker.unlink(missing_ok=True)
     duration = time.monotonic() - started
     stdout = _decode(out_file.read_bytes())
     stderr = _decode(err_file.read_bytes())

@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
+from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
 DOCTOR_FAIL = 2  # doctor exits 1 for WARN-only, 2 when any check FAILs
@@ -187,9 +188,20 @@ class Orchestrator:
         return restore
 
     def recover_interrupted(self) -> None:
-        """Close attempts left open by a run that died (we hold the lock, so none of them is still running)."""
+        """Close attempts left open by a run that died.
+
+        Agents run in their own process group/session, so they can outlive a killed runner. Before an interrupted step
+        is redone, the agent recorded for it is stopped, so two agents never work in the same worktree.
+        """
         for attempt in self.main_store.attempts():
             if attempt.get("ended_at") is None:
+                logs = Path(self.main_store.artifact_dir(attempt["ticket_id"])) / "logs"
+                for marker in sorted(logs.glob(f"{attempt['role']}-c*-{attempt['id']}.log.pid")):
+                    pid = stop_orphan(marker)
+                    if pid is not None:
+                        data = {"attempt": attempt["id"], "pid": pid}
+                        self.main_store.event(attempt["ticket_id"], "attempt.orphan-stopped", data)
+                        self.say(f"[{attempt['ticket_id']}] stopped agent pid {pid} left running by an earlier run")
                 self.main_store.finish_attempt(attempt["id"], None, "interrupted", None)
                 self.say(
                     f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "
