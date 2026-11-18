@@ -235,8 +235,9 @@ not both; `policy`, `diversity` from the enums; signature patterns compile as re
 
 Inputs: group, role, ticket, `member_health` rows, `group_cursor` row, implementer member of this ticket, clock.
 
-1. Candidates = members in listed order, minus members whose health is `cooling` with `until > now`, minus members
-   failing the diversity rule for this role (signer and council seats only, 5.5).
+1. Candidates = members in listed order, minus members whose health is `blocked` (auth, until an owner reset), minus
+   members whose health is `cooling` with `until > now`, minus members failing the diversity rule for this role
+   (signer and council seats only, 5.5).
 2. `sticky` (implementer only): if the ticket's last `ok` implementer attempt used a member that is still a candidate,
    pick it. Context continuity across cycles matters more than spreading load.
 3. Policy:
@@ -853,8 +854,10 @@ units_per_usd = 100
   implementation is used for that call and event `connector.fallback {use, reason}` is written. After 3 consecutive
   failures the connector is disabled for the rest of the run (circuit open). A 401/403 opens the circuit immediately.
   A ticket never waits on, and never goes to `needs-owner` because of, the connector.
-- **Validation.** Connector answers pass through the same checks as built-in ones: a route must name a local template
-  that the rules matched or that is stricter; skills join the index and are ranked locally; a mirrored decision is only
+- **Validation.** Connector answers pass through the same checks as built-in ones: the built-in route is always
+  computed first, and a connector route is accepted only when it names a local template that equals that route or is
+  stricter than it (lower `order`), so the connector can never remove a council, reviewers or the safety override of
+  6.4; skills join the index and are ranked locally; a mirrored decision is only
   acted on when `accept_decisions = true` and the ticket is still in `needs-owner` with the same `resume_phase`.
 
 ### 9.3 JEV adapter (Router)
@@ -866,9 +869,11 @@ units_per_usd = 100
 2. `POST /api/v1/bridge/{id}/classify` (MOS bridge/routes.py:155-210) returns `tier` (`automated | assisted | human`,
    MOS bridge/classifier.py:14-16), `planned_workflow_id` (a workflow **version** id, MOS bridge/routes.py:180-191) and
    `explanation`.
-3. Mapping: `automated` with a workflow whose name (from `GET /api/v1/bridge/{id}/plan`, MOS bridge/routes.py:213-228,
-   or the explanation's `'<name>-v<n>'`) appears in `workflow_template` → that template if the local rules matched it
-   or it is stricter; `assisted` → local `on_ambiguous`; `human` → local default. The route source is `mahmoud-os`.
+3. Mapping: the classify response is the stored request itself, so its `explanation` carries the matched workflow as
+   `'<name>-v<n>'` for an `automated` keyword match (MOS bridge/classifier.py:95-100, bridge/routes.py:202-210);
+   `workflow_template` maps that name (or the `planned_workflow_id`) to a local template. The mapped template replaces
+   the built-in route only if it is the same or stricter (9.2); otherwise, and for `assisted` and `human`, the built-in
+   route stands. The route source is `mahmoud-os` only when the connector's template was used.
 
 ### 9.4 Skills adapter (SkillSource)
 
@@ -993,7 +998,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 |---|---|---|---|---|
 | G1 | Member selection: priority, round-robin (persisted cursor), cheapest, sticky implementer | `ext/groups.py`, tests | P0.3 | Table-driven tests for each policy; cursor survives a new `Store` |
 | G2 | Failure classifier with per-runtime signatures, only on failed attempts | `ext/groups.py`, tests | G1 | Recorded fake outputs: OpenCode "Insufficient balance" + timeout → `credit`; Codex 429 → `rate_limit`; exit 127 → `unavailable`; a successful run containing "429" is not classified |
-| G3 | `member_health` cooldowns, `resets in` parsing, `forge groups reset` | `ext/groups.py`, `state.py`, tests | G2 | Cooling member skipped until `until`; reset logs `member.reset` |
+| G3 | `member_health` cooldowns, `resets in` parsing, `forge groups reset` | `ext/groups.py`, `state.py`, tests | G2 | Cooling member skipped until `until`; a `blocked` member is never selected until reset; reset logs `member.reset` |
 | G4 | Fallback inside `run_role`, `infra` outcome, WAIT via `next_check_at` in any phase | `agent.py`, `orchestrator.py`, tests | G3 | Fake CLI A rate-limited → B used in the same step, ticket advances; all cooling → ticket stays in phase with `next_check_at`, exit code 3; all auth-blocked → `needs-owner` |
 | G5 | Signer diversity from the actual implementer attempt | `roles.py`, `ext/groups.py`, tests | G4 | Implementer fell back from codex to claude; configured claude signer is rejected; a provider-diverse member is chosen, or `needs-owner` when none exists |
 | G6 | CLI `forge groups`, doctor checks, board Groups panel | `ext/groups.py` (register), `doctor.py`, `board.py`, tests | G1-G5 | CLI output snapshot tests; board JSON includes members and health; doctor warns on an unsatisfiable signer group |
@@ -1037,7 +1042,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | M1 | Connector base: lazy import, urllib client, token from env, redacted logging, circuit breaker | `connectors/__init__.py`, `connectors/base.py`, tests | P0.4 | Token never appears in DB, artifacts or logs (grep test); 401 opens the circuit; disabled connector imports nothing |
-| M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route |
+| M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route; a connector template looser than the built-in route (e.g. `standard` for a medium-risk `security` ticket) is ignored |
 | M3 | Skills adapter as an index source | `connectors/mahmoud_os.py`, tests | M1, S1 | Stub skills appear with source `mahmoud-os` and reference trust |
 | M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C3 | Mirror calls follow the forward-only stages; `accept_decisions` off by default; approved → resume, denied → decline, both logged |
 | M5 | Allowance reserve/release | `connectors/mahmoud_os.py`, `ext/budget.py`, tests | M1, J5 | 422 maps to budget exhausted; release on landed/declined |
