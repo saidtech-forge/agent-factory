@@ -1,0 +1,233 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Project configuration: `.forge/config.toml` loaded with tomllib and validated into a frozen `Config`.
+
+Schema (every table and key is optional unless noted):
+
+    version = 1
+    [project]   base_branch = "main"
+    [defaults]  runtime = "claude"; model = "..."; timeout_minutes = 30; concurrency = 1; max_cycles = 3
+    [verify]    commands = ["..."]; protected = [".forge/**", ".github/workflows/**"]; shell = "bash"
+    [land]      auto = false; wait_minutes = 60; required_checks = "required" | "all" | "none"
+    [land.review_bot]  login = "..."; request = "@codex review"
+    [roles.<role>]     runtime = "..."; model = "..."; profile = "..."; timeout_minutes = 30
+    [runtimes.<name>]  adapter overrides (free-form, interpreted by the runtime layer)
+    [sources.<name>]   source settings (free-form, interpreted by the sources layer)
+
+Unknown tables or keys in the fixed sections are rejected so that typos never silently change behaviour.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+CONFIG_RELPATH = Path(".forge") / "config.toml"
+
+BUILTIN_ROLES = (
+    "triager",
+    "planner",
+    "implementer",
+    "reviewer-correctness",
+    "reviewer-tests",
+    "reviewer-security",
+    "reviewer-experience",
+    "signer",
+)
+BUILTIN_RUNTIMES = ("claude", "codex", "hermes", "opencode", "command")
+REQUIRED_CHECKS_MODES = ("required", "all", "none")
+DEFAULT_PROTECTED = (".forge/**", ".github/workflows/**")
+
+_TOP_LEVEL = {"version", "project", "defaults", "verify", "land", "roles", "runtimes", "sources"}
+_SECTION_KEYS = {
+    "project": {"base_branch"},
+    "defaults": {"runtime", "model", "profile", "timeout_minutes", "concurrency", "max_cycles"},
+    "verify": {"commands", "protected", "shell"},
+    "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
+}
+_ROLE_KEYS = {"runtime", "model", "profile", "timeout_minutes"}
+_REVIEW_BOT_KEYS = {"login", "request"}
+
+
+class ConfigError(Exception):
+    """Invalid or unreadable configuration. `path` is the offending file, `message` the reason."""
+
+    def __init__(self, path: Path, message: str) -> None:
+        super().__init__(f"{path}: {message}")
+        self.path = path
+        self.message = message
+
+
+@dataclass(frozen=True)
+class Config:
+    project_root: Path
+    base_branch: str
+    concurrency: int
+    max_cycles: int
+    verify_commands: list[str]
+    protected: list[str]
+    shell: str | None
+    land_auto: bool
+    land_wait_minutes: int
+    required_checks: str
+    review_bot: dict | None
+    roles: dict[str, dict]
+    runtimes: dict[str, dict]
+    sources: dict[str, dict]
+
+
+class _Reader:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def fail(self, message: str) -> ConfigError:
+        return ConfigError(self.path, message)
+
+    def table(self, data: dict, key: str, where: str) -> dict:
+        value = data.get(key, {})
+        if not isinstance(value, dict):
+            raise self.fail(f"{where}{key} must be a table")
+        return value
+
+    def only_keys(self, data: dict, allowed: set[str], where: str) -> None:
+        unknown = sorted(set(data) - allowed)
+        if unknown:
+            raise self.fail(f"unknown key(s) in {where}: {', '.join(unknown)}")
+
+    def string(self, data: dict, key: str, where: str, default: str | None) -> str | None:
+        value = data.get(key, default)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise self.fail(f"{where}.{key} must be a non-empty string")
+        return value
+
+    def integer(self, data: dict, key: str, where: str, default: int, minimum: int) -> int:
+        value = data.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise self.fail(f"{where}.{key} must be an integer")
+        if value < minimum:
+            raise self.fail(f"{where}.{key} must be >= {minimum}")
+        return value
+
+    def boolean(self, data: dict, key: str, where: str, default: bool) -> bool:
+        value = data.get(key, default)
+        if not isinstance(value, bool):
+            raise self.fail(f"{where}.{key} must be true or false")
+        return value
+
+    def string_list(self, data: dict, key: str, where: str, default: list[str]) -> list[str]:
+        value = data.get(key, default)
+        if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+            raise self.fail(f"{where}.{key} must be a list of non-empty strings")
+        return list(value)
+
+
+def parse_config(project_root: Path, text: str, path: Path | None = None) -> Config:
+    """Validate TOML text as a forge config. `path` is only used in error messages."""
+    path = path or project_root / CONFIG_RELPATH
+    reader = _Reader(path)
+    try:
+        data: dict[str, Any] = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise reader.fail(f"invalid TOML: {exc}") from exc
+
+    reader.only_keys(data, _TOP_LEVEL, "the top level")
+    if "version" in data:
+        reader.integer(data, "version", "config", 1, 1)
+    sections = {name: reader.table(data, name, "") for name in _SECTION_KEYS}
+    for name, section in sections.items():
+        reader.only_keys(section, _SECTION_KEYS[name], f"[{name}]")
+
+    project, defaults, verify, land = (sections[name] for name in ("project", "defaults", "verify", "land"))
+    base_branch = reader.string(project, "base_branch", "project", "main")
+
+    default_runtime = reader.string(defaults, "runtime", "defaults", "claude")
+    default_model = reader.string(defaults, "model", "defaults", None)
+    default_profile = reader.string(defaults, "profile", "defaults", None)
+    default_timeout = reader.integer(defaults, "timeout_minutes", "defaults", 30, 1)
+
+    runtimes = reader.table(data, "runtimes", "")
+    for name, overrides in runtimes.items():
+        if not isinstance(overrides, dict):
+            raise reader.fail(f"[runtimes.{name}] must be a table")
+    known_runtimes = set(BUILTIN_RUNTIMES) | set(runtimes)
+    if default_runtime not in known_runtimes:
+        raise reader.fail(f"defaults.runtime: unknown runtime {default_runtime!r}")
+
+    raw_roles = reader.table(data, "roles", "")
+    roles: dict[str, dict] = {}
+    for role in BUILTIN_ROLES:
+        roles[role] = {
+            "runtime": default_runtime,
+            "model": default_model,
+            "profile": default_profile,
+            "timeout_minutes": default_timeout,
+        }
+    for role, settings in raw_roles.items():
+        where = f"roles.{role}"
+        if role not in BUILTIN_ROLES:
+            raise reader.fail(f"unknown role {role!r} (known: {', '.join(BUILTIN_ROLES)})")
+        if not isinstance(settings, dict):
+            raise reader.fail(f"[{where}] must be a table")
+        reader.only_keys(settings, _ROLE_KEYS, f"[{where}]")
+        runtime = reader.string(settings, "runtime", where, default_runtime)
+        if runtime not in known_runtimes:
+            raise reader.fail(f"{where}.runtime: unknown runtime {runtime!r}")
+        roles[role] = {
+            "runtime": runtime,
+            "model": reader.string(settings, "model", where, default_model),
+            "profile": reader.string(settings, "profile", where, default_profile),
+            "timeout_minutes": reader.integer(settings, "timeout_minutes", where, default_timeout, 1),
+        }
+
+    required_checks = reader.string(land, "required_checks", "land", "required")
+    if required_checks not in REQUIRED_CHECKS_MODES:
+        raise reader.fail(f"land.required_checks must be one of {', '.join(REQUIRED_CHECKS_MODES)}")
+
+    review_bot = None
+    if "review_bot" in land:
+        bot = land["review_bot"]
+        if not isinstance(bot, dict):
+            raise reader.fail("land.review_bot must be a table with login and request")
+        reader.only_keys(bot, _REVIEW_BOT_KEYS, "[land.review_bot]")
+        for key in sorted(_REVIEW_BOT_KEYS):
+            if key not in bot:
+                raise reader.fail(f"land.review_bot.{key} is required")
+        review_bot = {
+            "login": reader.string(bot, "login", "land.review_bot", None),
+            "request": reader.string(bot, "request", "land.review_bot", None),
+        }
+
+    sources = reader.table(data, "sources", "")
+    for name, settings in sources.items():
+        if not isinstance(settings, dict):
+            raise reader.fail(f"[sources.{name}] must be a table")
+
+    return Config(
+        project_root=project_root,
+        base_branch=base_branch,
+        concurrency=reader.integer(defaults, "concurrency", "defaults", 1, 1),
+        max_cycles=reader.integer(defaults, "max_cycles", "defaults", 3, 1),
+        verify_commands=reader.string_list(verify, "commands", "verify", []),
+        protected=reader.string_list(verify, "protected", "verify", list(DEFAULT_PROTECTED)),
+        shell=reader.string(verify, "shell", "verify", None),
+        land_auto=reader.boolean(land, "auto", "land", False),
+        land_wait_minutes=reader.integer(land, "wait_minutes", "land", 60, 1),
+        required_checks=required_checks,
+        review_bot=review_bot,
+        roles=roles,
+        runtimes={name: dict(overrides) for name, overrides in runtimes.items()},
+        sources={name: dict(settings) for name, settings in sources.items()},
+    )
+
+
+def load_config(project_root: Path) -> Config:
+    project_root = Path(project_root).resolve()
+    path = project_root / CONFIG_RELPATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(path, "not found; run `forge init` first") from exc
+    except OSError as exc:
+        raise ConfigError(path, f"cannot read: {exc}") from exc
+    return parse_config(project_root, text, path)
