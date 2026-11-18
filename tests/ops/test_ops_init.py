@@ -155,7 +155,8 @@ def test_init_cli_flags(repo: Path, fake_gh) -> None:
 
 
 def test_generated_config_loads_with_core_loader(repo: Path, fake_gh) -> None:
-    config = pytest.importorskip("agent_factory.config", reason="[core] config module not merged yet")
+    from agent_factory import config
+
     init_project(repo, InitOptions(offline=True))
     cfg = config.load_config(repo)
     assert cfg.base_branch == "main"

@@ -56,6 +56,11 @@ def _dig(data: Any, items_path: str | None) -> Any:
     return data
 
 
+def _text(value: Any) -> str:
+    """Field value as stripped text; falsy-but-valid values such as a numeric id 0 are kept."""
+    return "" if value is None else str(value).strip()
+
+
 def load_tasks(
     path: Path,
     items_path: str | None = None,
@@ -84,8 +89,8 @@ def load_tasks(
         if not isinstance(row, dict):
             warnings.append(f"item {index}: not an object, skipped")
             continue
-        task_id = str(row.get(id_field) or "").strip()
-        title = str(row.get(title_field) or "").strip()
+        task_id = _text(row.get(id_field))
+        title = _text(row.get(title_field))
         if not task_id or not title:
             warnings.append(f"item {index}: missing {id_field!r} or {title_field!r}, skipped")
             continue
@@ -101,12 +106,36 @@ def load_tasks(
     return tasks, warnings
 
 
+ISSUES_ENDPOINT = "repos/{owner}/{repo}/issues"
+ISSUES_JQ = ".[] | select(.pull_request | not) | {number, body}"
+
+
 def _existing_markers(root: Path) -> dict[str, int]:
-    listed = gh(root, "issue", "list", "--state", "all", "--limit", "10000", "--json", "number,body", timeout=300)
+    # Paginated REST listing: `gh issue list --limit N` silently truncates large repositories, and a truncated
+    # listing would make re-imports create duplicate issues. Query fields go through -f (no `&` in argv, which
+    # a Windows .cmd wrapper would treat as a command separator).
+    listed = gh(
+        root,
+        "api",
+        "--paginate",
+        "-X",
+        "GET",
+        ISSUES_ENDPOINT,
+        "-f",
+        "state=all",
+        "-f",
+        "per_page=100",
+        "--jq",
+        ISSUES_JQ,
+        timeout=600,
+    )
     if listed.returncode != 0:
-        raise SourceError(f"gh issue list failed: {listed.stderr.strip() or listed.stdout.strip()}")
+        raise SourceError(f"listing issues failed: {listed.stderr.strip() or listed.stdout.strip()}")
     found: dict[str, int] = {}
-    for issue in json.loads(listed.stdout or "[]"):
+    for line in (listed.stdout or "").splitlines():
+        if not line.strip():
+            continue
+        issue = json.loads(line)
         for task_id in MARKER_RE.findall(issue.get("body") or ""):
             found.setdefault(task_id, issue["number"])
     return found
@@ -216,11 +245,12 @@ def _import_command(args: argparse.Namespace) -> int:
     settings = _source_settings(root)
     defaults = dict(settings.get("registry") or {})
     label = args.label or (settings.get("github") or {}).get("label") or INTAKE_LABEL
-    path = Path(args.file or defaults.get("path") or "")
     if not str(args.file or defaults.get("path") or ""):
         print("forge import: no registry file given and [sources.registry] path is not set", file=sys.stderr)
         return 2
-    if not path.is_absolute() and not path.exists():
+    # A path on the command line is relative to the current directory; a configured path to the project root.
+    path = Path(args.file) if args.file else Path(defaults["path"])
+    if not args.file and not path.is_absolute():
         path = root / path
     try:
         tasks, warnings = load_tasks(

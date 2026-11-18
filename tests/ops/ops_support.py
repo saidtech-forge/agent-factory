@@ -1,19 +1,17 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
-"""Helpers for ops tests: real git repos with a local bare origin, fake CLIs on PATH, contract-shaped doubles."""
+"""Helpers for ops tests: real git repos with a local bare origin, fake CLIs on PATH, real core config/state."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import io
 import json
 import os
-import sqlite3
 import subprocess
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
@@ -80,26 +78,33 @@ class FakeGh:
         self.update(calls=[])
 
 
-def make_cfg(root: Path, **overrides: Any) -> SimpleNamespace:
-    """An object with the Appendix A `Config` fields, for functions that take a loaded config."""
-    values: dict[str, Any] = {
-        "project_root": root,
-        "base_branch": "main",
-        "concurrency": 1,
-        "max_cycles": 3,
-        "verify_commands": ["echo verify-ok"],
-        "protected": [".forge/**"],
-        "shell": None,
-        "land_auto": False,
-        "land_wait_minutes": 120,
-        "required_checks": "required",
-        "review_bot": None,
-        "roles": {"implementer": {"runtime": "fakeagent", "model": None, "profile": None, "timeout_minutes": 30}},
-        "runtimes": {"fakeagent": {"kind": "command", "argv": ["fakeagent", "{prompt_file}"]}},
-        "sources": {"github": {"enabled": True, "label": "forge"}},
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
+BASE_CONFIG = """version = 1
+[project]
+base_branch = "main"
+[defaults]
+runtime = "fakeagent"
+[verify]
+commands = ["echo verify-ok"]
+protected = [".forge/**"]
+[land]
+wait_minutes = 120
+[runtimes.fakeagent]
+kind = "command"
+argv = ["fakeagent", "{prompt_file}"]
+[sources.github]
+enabled = true
+label = "forge"
+"""
+
+
+def make_cfg(root: Path, **overrides: Any) -> Any:
+    """A real core `Config` (parsed from BASE_CONFIG) with field overrides; `roles` entries are merged."""
+    from agent_factory.config import parse_config
+
+    cfg = parse_config(Path(root), BASE_CONFIG)
+    if "roles" in overrides:
+        overrides["roles"] = {**cfg.roles, **overrides["roles"]}
+    return dataclasses.replace(cfg, **overrides)
 
 
 def run_cli(register_fns: list[Any], argv: list[str]) -> tuple[int, str, str]:
@@ -116,52 +121,7 @@ def run_cli(register_fns: list[Any], argv: list[str]) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
-@dataclass
-class ContractTicket:
-    id: str
-    source: str
-    source_ref: str
-    title: str
-    body: str = ""
-    phase: str = "triage"
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
-class ContractStore:
-    """Stand-in for `agent_factory.state.Store` (owned by [core]) until it lands on main.
-
-    Real SQLite file, same idempotency contract: create_ticket is idempotent on (source, source_ref).
-    """
-
-    def __init__(self, project_root: Path) -> None:
-        db = Path(project_root) / ".forge" / "state" / "contract-test.db"
-        db.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(db)
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY, source TEXT, source_ref TEXT, title TEXT,"
-            " body TEXT, UNIQUE(source, source_ref))"
-        )
-
-    def create_ticket(self, source: str, source_ref: str, title: str, body: str) -> ContractTicket:
-        with self.conn:
-            self.conn.execute(
-                "INSERT OR IGNORE INTO tickets (source, source_ref, title, body) VALUES (?, ?, ?, ?)",
-                (source, source_ref, title, body),
-            )
-        row = self.conn.execute(
-            "SELECT id, source, source_ref, title, body FROM tickets WHERE source = ? AND source_ref = ?",
-            (source, source_ref),
-        ).fetchone()
-        return ContractTicket(str(row[0]), row[1], row[2], row[3], row[4])
-
-    def list(self, phases: Any = None) -> list[ContractTicket]:
-        rows = self.conn.execute("SELECT id, source, source_ref, title, body FROM tickets ORDER BY id")
-        return [ContractTicket(str(r[0]), r[1], r[2], r[3], r[4]) for r in rows]
-
-
 def open_store(root: Path) -> Any:
-    try:
-        from agent_factory.state import Store
-    except ImportError:
-        return ContractStore(root)
+    from agent_factory.state import Store
+
     return Store(root)

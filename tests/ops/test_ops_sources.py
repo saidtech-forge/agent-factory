@@ -227,10 +227,37 @@ def test_import_cli_errors(repo: Path, tmp_path: Path, fake_gh) -> None:
 
 
 def test_add_cli_with_real_store(repo: Path, tmp_path: Path) -> None:
-    pytest.importorskip("agent_factory.state", reason="[core] state module not merged yet")
     body = tmp_path / "req.md"
     body.write_text("Please add a dark mode.\n", encoding="utf-8")
     code, out, _ = run_cli(
         [forge_sources.register], ["--project", str(repo), "add", "Dark mode", "--body-file", str(body)]
     )
     assert code == 0 and "queued ticket" in out
+
+
+def test_load_keeps_numeric_zero_ids(tmp_path: Path) -> None:
+    path = tmp_path / "zero.json"
+    path.write_text(json.dumps([{"id": 0, "title": "Zeroth"}, {"id": 1, "title": "First"}]), encoding="utf-8")
+    tasks, warnings = load_tasks(path)
+    assert [t.id for t in tasks] == ["0", "1"] and warnings == []
+
+
+def test_import_lists_existing_issues_with_pagination(repo: Path, tmp_path: Path, fake_gh) -> None:
+    fake_gh.update(issues=[{"number": 12000, "title": "old", "body": marker("T1"), "state": "closed"}])
+    results = {r.task_id: r for r in import_registry(repo, registry_tasks(tmp_path))}
+    assert results["T1"].action == "exists" and results["T1"].ref == "#12000"
+    listing = [c for c in fake_gh.calls if c[:1] == ["api"]]
+    assert listing and listing[0][:2] == ["api", "--paginate"], "issue listing must not be capped by --limit"
+    assert not [c for c in fake_gh.calls if c[:2] == ["issue", "list"]]
+
+
+def test_configured_registry_path_is_relative_to_the_project(repo: Path, tmp_path: Path, fake_gh, monkeypatch) -> None:
+    (repo / ".forge").mkdir(exist_ok=True)
+    (repo / ".forge" / "config.toml").write_text('[sources.registry]\npath = "tasks.json"\n', encoding="utf-8")
+    (repo / "tasks.json").write_text(json.dumps([{"id": "P-1", "title": "Project task"}]), encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "tasks.json").write_text(json.dumps([{"id": "W-1", "title": "Wrong file"}]), encoding="utf-8")
+    monkeypatch.chdir(elsewhere)
+    code, out, _ = run_cli([forge_sources.register], ["--project", str(repo), "import", "--dry-run"])
+    assert code == 0 and "P-1" in out and "W-1" not in out

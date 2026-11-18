@@ -163,7 +163,6 @@ def test_doctor_cli_json(ready: Path) -> None:
 
 
 def test_doctor_cli_loads_real_config(ready: Path) -> None:
-    pytest.importorskip("agent_factory.config", reason="[core] config module not merged yet")
     code, out, _ = run_cli([forge_doctor.register], ["--project", str(ready), "doctor"])
     assert "PASS  config:" in out and code in (0, 1)
 
@@ -187,7 +186,6 @@ def test_run_checks_failure_includes_output_tail(ready: Path) -> None:
 
 
 def test_run_checks_read_base_branch_config(ready: Path) -> None:
-    pytest.importorskip("agent_factory.config", reason="[core] config module not merged yet")
     config = ready / ".forge" / "config.toml"
     config.write_text(config.read_text(encoding="utf-8").replace("commands = []", 'commands = ["echo from-base"]'))
     sh(ready, "git", "add", ".forge", ".gitignore")

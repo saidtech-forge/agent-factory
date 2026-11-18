@@ -231,7 +231,8 @@ def test_board_cli_port_in_use(repo: Path) -> None:
 
 
 def test_snapshot_reads_core_store(repo: Path) -> None:
-    state = pytest.importorskip("agent_factory.state", reason="[core] state module not merged yet")
+    from agent_factory import state
+
     store = state.Store(repo)
     ticket = store.create_ticket("adhoc", "b-1", "Board check", "body")
     attempt = store.start_attempt(ticket.id, "triager", "claude", "sonnet")

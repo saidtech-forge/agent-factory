@@ -50,6 +50,11 @@ def handle_call(state: dict, argv: list[str], stdin: str | None) -> int:
             return 1
         state["labels"].append({"name": name, "color": opt(argv, "--color"), "description": opt(argv, "--description")})
         return 0
+    if argv[:2] == ["api", "--paginate"] and "repos/{owner}/{repo}/issues" in argv and "state=all" in argv:
+        for issue in state.get("issues", []):
+            if not issue.get("pull_request"):
+                print(json.dumps({"number": issue["number"], "body": issue.get("body")}))
+        return 0
     if argv[:2] == ["issue", "list"]:
         issues = state.get("issues", [])
         wanted_state = opt(argv, "--state") or "open"
