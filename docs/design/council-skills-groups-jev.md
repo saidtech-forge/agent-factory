@@ -130,6 +130,7 @@ No new phases and no new transitions are required. The table maps each hook to a
 Orchestrator change: `actionable()` skips any active ticket whose `next_check_at` is in the future (today only `land`,
 AF pr5:orchestrator.py:165). `Store.move()` already clears `next_check_at` on every move (AF pr3:state.py:426).
 
+<!-- factory-diagram:ticket-lifecycle:start -->
 ```mermaid
 stateDiagram-v2
     state "needs-input" as needs_input
@@ -162,7 +163,27 @@ stateDiagram-v2
     needs_owner --> declined: forge decline
     landed --> [*]
     declined --> [*]
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class declined available
+    class land available
+    class landed available
+    class needs_input available
+    class needs_owner available
+    class plan inpr
+    class review inpr
+    class implement designed
+    class signoff designed
+    class triage designed
+    class verify designed
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:ticket-lifecycle:end -->
 
 Every active phase can also move to `needs-owner` on budget exhaustion; those arrows are omitted for readability (they
 are the existing `_ANY_ACTIVE` moves).
@@ -1099,6 +1120,7 @@ skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
 
 ## 10. Component layout
 
+<!-- factory-diagram:component-layout:start -->
 ```mermaid
 flowchart LR
     subgraph core["core and runtime (existing)"]
@@ -1138,7 +1160,19 @@ flowchart LR
     SKILLS --> STATE
     COUNCIL --> STATE
     BOARD[board] -. read only .-> STATE
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class BOARD,CLI,LAND,STATE available
+    class AGENT,ORCH,ROLES,RT inpr
+    class BUDGET,COUNCIL,GROUPS,JEV,MOS,PROTO,SKILLS designed
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:component-layout:end -->
 
 Only `ext/*` and `connectors/*` are new packages. `connectors/mahmoud_os.py` is imported lazily, only when
 `[connectors.mahmoud-os] enabled = true`; nothing in `ext/*` imports it.

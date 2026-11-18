@@ -1,0 +1,301 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+#
+# Single source of truth for the status shown in every factory diagram.
+#
+# Status is computed by scripts/render_factory_diagram.py, never typed by hand:
+#   available    every `paths` entry exists on the branch and every `plan_tasks` id is in `done_tasks`
+#   in PR #N     not available yet and `pr = N` is set (the open PR that builds it)
+#   in progress  not available, no `pr`, but some paths exist or some tasks are done
+#   designed     nothing built yet
+#
+# When a PR finishes a part or a plan task: remove `pr` (if set), add the task ids to `done_tasks`,
+# run `python scripts/render_factory_diagram.py` and commit the regenerated SVGs and markdown.
+# CI runs `python scripts/render_factory_diagram.py --check` and fails when they are out of date.
+
+plan = "plans/council-skills-groups-jev-plan.md"
+
+[[part]]
+id = "A"
+title = "Install and set up a project"
+short = "setup"
+paths = [
+  "src/agent_factory/cli.py",
+  "src/agent_factory/config.py",
+  "src/agent_factory/init.py",
+  "src/agent_factory/doctor.py",
+  "integrations/claude/forge.md",
+  "integrations/opencode/forge.md",
+]
+
+[[part]]
+id = "B"
+title = "Work comes in"
+short = "intake"
+paths = ["src/agent_factory/sources.py"]
+
+[[part]]
+id = "C"
+title = "JEV: rule-based decisions (no LLM unless no rule matches)"
+short = "JEV"
+paths = ["src/agent_factory/ext/jev.py", "src/agent_factory/ext/budget.py"]
+plan_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7"]
+done_tasks = []
+
+[[part]]
+id = "D-runtimes"
+title = "Runtimes: one adapter per agent CLI"
+short = "runtimes"
+paths = [
+  "src/agent_factory/runtimes/__init__.py",
+  "src/agent_factory/runtimes/base.py",
+  "src/agent_factory/runtimes/claude.py",
+  "src/agent_factory/runtimes/codex.py",
+  "src/agent_factory/runtimes/hermes.py",
+  "src/agent_factory/runtimes/opencode.py",
+  "src/agent_factory/runtimes/command.py",
+]
+pr = 5
+
+[[part]]
+id = "D-groups"
+title = "Agent groups: member selection, health and fallback"
+short = "groups"
+paths = ["src/agent_factory/ext/groups.py"]
+plan_tasks = ["G1", "G2", "G3", "G4", "G5", "G6"]
+done_tasks = []
+
+[[part]]
+id = "D-skills"
+title = "Skill search: index, ranker, delivery"
+short = "skills"
+paths = ["src/agent_factory/ext/skills.py"]
+plan_tasks = ["S1", "S2", "S3", "S4", "S5", "S6"]
+done_tasks = []
+
+[[part]]
+id = "E-state"
+title = "Ticket state machine"
+short = "state machine"
+paths = ["src/agent_factory/state.py"]
+
+[[part]]
+id = "E-runner"
+title = "Role runner: prompts, artifacts and agent attempts"
+short = "runner"
+paths = [
+  "src/agent_factory/agent.py",
+  "src/agent_factory/roles.py",
+  "src/agent_factory/role_prompts/triager.md",
+  "src/agent_factory/role_prompts/planner.md",
+  "src/agent_factory/role_prompts/implementer.md",
+  "src/agent_factory/role_prompts/reviewer-correctness.md",
+  "src/agent_factory/role_prompts/reviewer-tests.md",
+  "src/agent_factory/role_prompts/reviewer-security.md",
+  "src/agent_factory/role_prompts/reviewer-experience.md",
+  "src/agent_factory/role_prompts/signer.md",
+]
+pr = 5
+
+[[part]]
+id = "E-council"
+title = "Council for high-risk sign-off"
+short = "Council"
+paths = ["src/agent_factory/ext/council.py"]
+plan_tasks = ["C1", "C2", "C3", "C4", "C5", "C6"]
+done_tasks = []
+
+[[part]]
+id = "F-gates"
+title = "Checks from the base branch, protected paths, worktrees"
+short = "gates"
+paths = ["src/agent_factory/verify.py", "src/agent_factory/gitops.py"]
+
+[[part]]
+id = "F-sandbox"
+title = "Read-only enforcement, fenced input, timeouts"
+short = "sandbox"
+paths = ["src/agent_factory/agent.py", "src/agent_factory/runtimes/base.py"]
+pr = 5
+
+[[part]]
+id = "G"
+title = "Landing gate"
+short = "landing"
+paths = ["src/agent_factory/land.py", "src/agent_factory/github.py"]
+
+[[part]]
+id = "H"
+title = "State, evidence and visibility"
+short = "state"
+paths = ["src/agent_factory/state.py", "src/agent_factory/board.py"]
+
+[[part]]
+id = "I"
+title = "forge run: the orchestrator"
+short = "orchestrator"
+paths = ["src/agent_factory/orchestrator.py"]
+pr = 5
+
+[[part]]
+id = "J"
+title = "Optional Mahmoud OS connector"
+short = "MOS connector"
+paths = [
+  "src/agent_factory/connectors/__init__.py",
+  "src/agent_factory/connectors/base.py",
+  "src/agent_factory/connectors/mahmoud_os.py",
+]
+plan_tasks = ["M1", "M2", "M3", "M4", "M5", "M6"]
+done_tasks = []
+
+[[part]]
+id = "K"
+title = "Quality and ownership of the factory itself"
+short = "quality"
+paths = [
+  ".github/workflows/test.yml",
+  ".github/workflows/lint.yml",
+  ".github/workflows/security.yml",
+  ".github/workflows/quality.yml",
+  ".github/workflows/release.yml",
+  ".github/dependabot.yml",
+  "docs/PROVENANCE.md",
+  "scripts/render_factory_diagram.py",
+]
+
+[[part]]
+id = "P0"
+title = "Extension interfaces (plan phase 0)"
+short = "phase 0"
+paths = ["src/agent_factory/ext/protocols.py"]
+plan_tasks = ["P0.1", "P0.2", "P0.3", "P0.4", "P0.5", "P0.6"]
+done_tasks = []
+
+# ------------------------------------------------------------------ generated SVG diagrams
+# A slot without an entry in `bind` binds to the part with the same id. A list combines several targets.
+
+[svg.a-to-z]
+output = "docs/assets/agent-factory-a-to-z.svg"
+
+[svg.a-to-z.bind]
+E = ["E-state", "E-runner"]
+F = ["F-gates", "F-sandbox"]
+
+[svg.overview]
+output = "docs/assets/agent-factory-overview.svg"
+
+[svg.overview.bind]
+sources = "B"
+orchestrator = "I"
+lifecycle = ["E-state", "E-runner"]
+agent-steps = "E-runner"
+verify = "F-gates"
+land = "G"
+states = "E-state"
+runtimes = "D-runtimes"
+landing = "G"
+state = "H"
+ops = "A"
+
+[svg.council-personas]
+output = "docs/assets/council-personas.svg"
+
+[svg.council-personas.bind]
+council = "E-council"
+steps = "E-runner"
+jev = "C"
+roster = "C1"
+library = "E-council"
+seats = "C3"
+tally = "C1"
+outcomes = "C2"
+budget = "C4"
+verify = "F-gates"
+signoff = "E-council"
+land = "G"
+landed = "E-state"
+
+# ------------------------------------------------------------------ mermaid blocks in markdown
+# Node ids bind to a part or plan task id. Nodes named after a plan task with '_' for '.' (P4_1 = P4.1) bind
+# automatically. Each block sits between <!-- factory-diagram:<name>:start --> and :end --> markers.
+
+[mermaid.readme-lifecycle.bind]
+T = "E-runner"
+P = "E-runner"
+I = "E-runner"
+R = "E-runner"
+S = "E-runner"
+V = "F-gates"
+L = "G"
+W = "G"
+D = "E-state"
+X = "E-state"
+NI = "E-state"
+NO = "E-state"
+
+[mermaid.module-dependencies.bind]
+CLI = "A"
+CONFIG = "A"
+DOC = "A"
+INIT = "A"
+SRC = "B"
+ORCH = "I"
+AGENT = "E-runner"
+ROLES = "E-runner"
+RT = "D-runtimes"
+GITOPS = "F-gates"
+VERIFY = "F-gates"
+LAND = "G"
+GH = "G"
+STATE = "E-state"
+BOARD = "H"
+
+[mermaid.architecture-lifecycle.bind]
+triage = "E-runner"
+plan = "E-runner"
+implement = "E-runner"
+review = "E-runner"
+signoff = "E-runner"
+verify = "F-gates"
+land = "G"
+landed = "E-state"
+declined = "E-state"
+needs_input = "E-state"
+needs_owner = "E-state"
+
+[mermaid.one-step.bind]
+O = "I"
+S = "E-state"
+A = "E-runner"
+R = "D-runtimes"
+G = "F-gates"
+
+[mermaid.ticket-lifecycle.bind]
+triage = "C"
+plan = "E-runner"
+implement = ["D-groups", "D-skills"]
+verify = "C"
+review = "E-runner"
+signoff = "E-council"
+land = "G"
+landed = "E-state"
+declined = "E-state"
+needs_input = "E-state"
+needs_owner = "E-state"
+
+[mermaid.component-layout.bind]
+CLI = "A"
+ORCH = "I"
+AGENT = "E-runner"
+ROLES = "E-runner"
+RT = "D-runtimes"
+STATE = "E-state"
+LAND = "G"
+PROTO = "P0"
+GROUPS = "D-groups"
+SKILLS = "D-skills"
+JEV = "C"
+BUDGET = "C"
+COUNCIL = "E-council"
+MOS = "J"
+BOARD = "H"
