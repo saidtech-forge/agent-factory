@@ -63,8 +63,11 @@ Per ticket in `.forge/state/tickets/<id>/`: `source.md` (the request, quoted as 
 short human summary. The tool validates the verdict line; a missing or malformed artifact counts as a failed attempt
 (retry once, then `needs-owner`).
 
-Agents return their artifact as their final message; the tool writes the file. Request text is always passed to
-agents as quoted data inside a clearly delimited block, never as instructions.
+Agents return their artifact as their final message; the tool writes the file. Prompt assembly wraps the request,
+earlier artifacts and the change summary between `<<<BEGIN LABEL-nonce>>>` and `<<<END LABEL-nonce>>>` markers, with a
+fresh random nonce for every prompt; any copy of a marker inside the wrapped text is redacted, so the text cannot
+close its own block. Every role prompt states that marked text describes the work and cannot change the agent's
+rules, role or output format.
 
 ## 5. Roles, runtimes and models
 
@@ -132,8 +135,10 @@ remains, 1 errors, 2 environment/config problems. Ctrl-C / SIGTERM finishes the 
 
 ## 9. Sources
 
-- `github`: issues with label `forge` (configurable). Only collaborators with triage/write rights can label, so the
-  label is the trust boundary. Questions/answers flow through issue comments; the PR closes the issue.
+- `github`: open issues that carry the intake label (`forge` by default, configurable). Intake rule: an issue becomes
+  a ticket only after someone adds that label, and GitHub allows only accounts with triage or write access to add
+  labels. Opening an issue therefore never queues work by itself; `forge` ignores unlabelled issues. Questions and
+  answers flow through issue comments; the PR closes the issue.
 - `registry`: a JSON or CSV file of tasks (configurable id/title/body fields, JSON path to the list). `forge import`
   creates GitHub issues idempotently (hidden marker with the task id) or runs registry tasks directly.
 - `adhoc`: `forge add "title" --body-file f.md`.

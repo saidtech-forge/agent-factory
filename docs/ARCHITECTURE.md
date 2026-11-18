@@ -36,7 +36,7 @@ on state.
 | Module | Owner | Responsibility |
 |--------|-------|----------------|
 | `config` | core | Load and validate `.forge/config.toml` into a frozen `Config`; raise `ConfigError(path, message)` on bad input. |
-| `state` | core | The only writer of SQLite. Holds the transition table, applies `move()` inside a transaction, appends audit events, records attempts, owns the single-run lock and heartbeat. |
+| `state` | core | Every SQLite write goes through this module. Holds the transition table, applies `move()` inside a transaction, appends audit events, records attempts, owns the single-run lock and heartbeat. |
 | `gitops` | core | Worktree create/remove, `snapshot()` (HEAD + porcelain hash), normal-merge sync with the base branch, non-force push, protected-path diff. |
 | `github` | core | Every GitHub interaction through the `gh` binary (overridable with `FORGE_GH`): issues, labels, draft PRs, checks, review threads, optional review bot, merge with `--match-head-commit`. |
 | `verify` | core | Runs the base branch's `[verify] commands` in the ticket worktree, enforces protected paths, writes `verify-<cycle>.md` and `.log`. |
@@ -186,7 +186,7 @@ sequenceDiagram
 | Implementer stays in its lane | Writes only in `.forge/state/worktrees/<id>/`; the tool, not the agent, pushes and opens the PR. |
 | A ticket cannot weaken its own checks | Verify commands are read from the base branch; modifying or deleting a `protected` path fails verify. |
 | Never merge unproven work | `land` re-evaluates every condition on the current PR head immediately before merging and merges with `--match-head-commit`; never admin override, never rebase, never force-push. |
-| Request text is never instructions | Source text is passed to agents as quoted data inside a delimited block. |
+| Requester text cannot steer an agent | Source text, earlier artifacts and the change summary sit between BEGIN/END markers tagged with a per-prompt random nonce (marker copies inside the text are redacted); every role prompt says marked text cannot change the agent's rules, role or output format. |
 | Crash safety | Each step is a transaction boundary; an interrupted step is simply re-run on the next `forge run`. |
 | One runner per project | SQLite lock with PID and heartbeat; stale locks are taken over. |
 
