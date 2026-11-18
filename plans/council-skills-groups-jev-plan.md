@@ -59,7 +59,7 @@ Total: 37 tasks.
 | J6 | Optional router classifier, `forge route`, `forge reroute` | J2, P0.5 |
 | J7 | Board route and budget views | J5 |
 | C1 | Seat selection and pure tally | G5 |
-| C2 | Triggers, modes and the `[council] appeal` flag (signer ESCALATE appealed in every mode) via existing transitions | C1, J3 |
+| C2 | Triggers, modes and the `[council] appeal` flag (signer ESCALATE appealed in every mode); template `signer+council` always requires both approvals; via existing transitions | C1, J3 |
 | C3 | Council execution, ballots, dissent, round 2 | C2 |
 | C4 | Council cost cap | C3, J5 |
 | C5 | `forge council`, PR dissent comment, board card | C3 |

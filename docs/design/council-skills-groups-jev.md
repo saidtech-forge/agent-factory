@@ -572,10 +572,21 @@ members = [
 ]
 ```
 
-A template's `signoff = "council"` is equivalent to adding its tickets to the `risk:high` trigger set. `triggers`
-accepts `risk:<level>`, `surface:<s>` and `review:split-at-limit`; the signer appeal is not a trigger but the separate
-`appeal` key, and config validation rejects `signer:escalate` in `triggers` with a message naming `appeal`. Without a
-`[council]` table there is no council at all and a signer ESCALATE goes to `needs-owner` exactly as today.
+A template's `signoff` is a per-ticket rule that the global `mode` cannot weaken:
+
+- `signer`: adds nothing; the global `triggers`, `mode` and `appeal` still apply to the ticket.
+- `council`: the ticket is directly triggered (as if it matched `risk:high`); the global `mode` decides how.
+- `signer+council`: the ticket is directly triggered **and** always handled as `in-addition`, whatever the global
+  `mode` and whether or not another trigger also fired: the signer and the council both run at `signoff` and both
+  must APPROVE. A signer ESCALATE goes to `needs-owner` without appeal (the council cannot overrule a required
+  signer), and a high-risk ticket with no signer independent of the implementer (5.5) goes to `needs-owner` as today.
+  The council is required, so `on_unaffordable = "signer"` does not apply: an unaffordable council → `needs-owner`.
+
+`triggers` accepts `risk:<level>`, `surface:<s>` and `review:split-at-limit`; the signer appeal is not a trigger but
+the separate `appeal` key, and config validation rejects `signer:escalate` in `triggers` with a message naming
+`appeal`. Without a `[council]` table there is no council at all and a signer ESCALATE goes to `needs-owner` exactly
+as today; config validation rejects a template with `signoff = "council"` or `"signer+council"` when no `[council]`
+table exists.
 
 ### 7.3 Seat selection
 
@@ -587,14 +598,16 @@ is replaced rather than lost.
 
 ### 7.4 When the council replaces or adds to signoff
 
-`mode` governs only **directly triggered** councils (`risk:*`, `surface:*`, template `signoff = "council"`). The
-signer appeal is governed by `appeal` alone and applies in every mode.
+`mode` governs only **directly triggered** councils (`risk:*`, `surface:*`, template `signoff = "council"`); a
+template's `signoff = "signer+council"` always means `in-addition` for its tickets (7.2). The signer appeal is governed
+by `appeal` alone and applies in every mode.
 
 | Trigger | `replace-signer` (default) | `after-signer` | `in-addition` |
 |---|---|---|---|
 | `risk:high`, `surface:<s>`, template `signoff = "council"` | council instead of signer; council seats satisfy SPEC §5 independence | signer first; council only if signer ESCALATEs | signer and council must both APPROVE |
+| template `signoff = "signer+council"` (with or without another trigger) | signer and council must both APPROVE | same | same |
 | Signer ESCALATE appeal (`appeal = true`) on a ticket with no direct trigger | council is the appeal | same | same |
-| Signer ESCALATE on a directly triggered ticket | n/a (no signer ran; a council ESCALATE is never appealed) | council (the mode itself; runs even with `appeal = false`) | `needs-owner` (both approvals are required, so the council cannot overrule the signer) |
+| Signer ESCALATE on a directly triggered ticket | n/a (no signer ran; a council ESCALATE is never appealed); `signer+council` tickets: `needs-owner` | council (the mode itself; runs even with `appeal = false`); `signer+council` tickets: `needs-owner` | `needs-owner` (both approvals are required, so the council cannot overrule the signer) |
 | `review:split-at-limit` | council decides whether the remaining CHANGES findings block landing | same | same |
 | `forge council <ticket>` (from `needs-owner`) | council runs at `signoff` | same | same |
 
@@ -647,8 +660,8 @@ Let `V` = APPROVE + CHANGES + ESCALATE ballots (valid, non-abstaining).
 
 1. `V < quorum` → **no quorum** → `needs-owner`.
 2. `escalate_is_veto` and ESCALATE ≥ 1 → **ESCALATE** → `needs-owner`.
-3. APPROVE / V ≥ `approve_threshold` → **APPROVE** → `land` (or, in `in-addition` mode, APPROVE only if the signer
-   also approved).
+3. APPROVE / V ≥ `approve_threshold` → **APPROVE** → `land` (or, in `in-addition` mode and for template
+   `signoff = "signer+council"` tickets, APPROVE only if the signer also approved).
 4. CHANGES / V ≥ `approve_threshold` → **CHANGES** → `implement` (next cycle, capped by `max_cycles` in
    `Store.move()`; at the cap → `needs-owner`).
 5. Otherwise **tie** → `tie = "escalate"`: `needs-owner`; `tie = "changes"`: as rule 4 while cycles remain.
@@ -1038,7 +1051,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal` |
+| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError` |
 | P0.2 | Reconcile panel/alternate keys between `config.py` and `roles.py` | `config.py`, `roles.py`, tests | PR #3, PR #5 | A config with a panel override and a signer alternate loads and `panel_for()` / `signer_settings()` use them |
 | P0.3 | Schema v2: new columns and tables, v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
 | P0.4 | `ext/protocols.py` with built-in no-op wiring; `run_role(..., member=None, skills=None)` | `ext/protocols.py`, `agent.py`, tests | P0.1 | Existing runtime/core suites pass unchanged; a fake CLI records identical argv with and without the new parameters |
@@ -1084,7 +1097,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | C1 | Seat selection with diversity and the pure tally (quorum, threshold fraction, veto, tie) | `ext/council.py`, tests | G5 | Exhaustive table for 1-7 seats over all ballot mixes; integer comparison, no float rounding |
-| C2 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened` |
+| C2 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
 | C3 | Execution: parallel read-only seats, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | C2 | 2-1 vote lands with the dissent recorded; 1-1-1 with ESCALATE → `needs-owner`; one valid ballot → no quorum |
 | C4 | Cost cap and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | C3, J5 | Over-cap council not convened; signer fallback only when diverse |
 | C5 | `forge council`, PR dissent comment, board council card | `ext/council.py`, `board.py`, tests | C3 | From `needs-owner`, `forge council T` moves to `signoff` and convenes |
