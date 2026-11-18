@@ -111,6 +111,16 @@ def test_all_conditions_hold_merges_with_match_head_commit(landing):
     assert verify_events[-1]["data"] == {"head": landing.head, "ok": True, "report": "verify-1-sync.md"}
 
 
+def test_leftover_worktree_files_are_reported_as_a_warning(landing, monkeypatch):
+    from agent_factory import land
+
+    monkeypatch.setattr(land, "remove_worktree", lambda cfg, ticket: ["wt/.pytest_cache/x"])
+    landing.green()
+    assert landing.land() == "landed"
+    (event,) = landing.store.events(landing.ticket.id, "worktree.leftover")
+    assert event["data"]["level"] == "WARN" and event["data"]["paths"] == ["wt/.pytest_cache/x"]
+
+
 def test_manual_landing_marks_ready_and_hands_over(landing):
     landing.green()
     cfg = dataclasses.replace(landing.cfg, land_auto=False)

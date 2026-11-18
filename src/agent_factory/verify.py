@@ -88,7 +88,11 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=10)
 
 
-def run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, float]:
+def run_command(shell: str | None, command: str, cwd: Path, marker: Path | None = None) -> tuple[int, str, float]:
+    """Run one verify command. `marker` records the process while it runs so a later run can stop it if this runner
+    dies (see orchestrator recovery)."""
+    from agent_factory.runtimes.base import stop_leftover_group, write_pid_marker
+
     args = shell_command(shell, command)
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     started = time.monotonic()
@@ -98,12 +102,18 @@ def run_command(shell: str | None, command: str, cwd: Path) -> tuple[int, str, f
             proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink, **group)
         except OSError as exc:
             return 127, f"[could not start: {exc}]\n", time.monotonic() - started
+        if marker is not None:
+            write_pid_marker(marker, proc.pid)
         try:
             code = proc.wait(timeout=VERIFY_TIMEOUT_S)
+            stop_leftover_group(proc.pid)
             note = b""
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             code, note = 124, f"\n[timed out after {VERIFY_TIMEOUT_S}s; process tree killed]\n".encode()
+        finally:
+            if marker is not None:
+                marker.unlink(missing_ok=True)
         sink.seek(0)
         output = sink.read() + note
     return code, output.decode("utf-8", errors="replace"), time.monotonic() - started
@@ -139,7 +149,7 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         if not base.verify_commands:
             lines.append("No verify commands are configured on the base branch.")
         for command in base.verify_commands:
-            code, output, seconds = run_command(base.shell, command, worktree)
+            code, output, seconds = run_command(base.shell, command, worktree, marker=out_dir / f"{stem}.pid")
             status = "PASS" if code == 0 else "FAIL"
             lines.append(f"- {status} `{command}` (exit {code}, {seconds:.1f}s)")
             if output and not output.endswith("\n"):

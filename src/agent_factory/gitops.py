@@ -10,7 +10,9 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -120,14 +122,49 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     return path
 
 
-def remove_worktree(cfg: Config, ticket: Ticket) -> None:
-    """Remove the worktree directory; the branch is kept so no committed work is lost."""
+def _clear_readonly_and_retry(func, target, _exc) -> None:
+    """rmtree error hook: Windows refuses to delete read-only files (git objects, caches) until the bit is cleared."""
+    try:
+        for path in (os.path.dirname(target), target):
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        func(target)
+    except OSError:
+        pass
+
+
+def _rmtree(path: Path) -> None:
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_readonly_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_clear_readonly_and_retry)
+
+
+def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float = 0.5) -> list[str]:
+    """Remove the worktree directory; the branch is kept so no committed work is lost.
+
+    Returns the paths that could not be deleted (empty when the directory is gone) so callers can report them.
+    """
     path = Path(ticket.worktree)
     if path.exists():
         git(cfg.project_root, "worktree", "remove", "--force", str(path), check=False)
-    if path.exists():
-        shutil.rmtree(path, ignore_errors=True)
+    for attempt in range(attempts):
+        if not path.exists():
+            break
+        if attempt:
+            time.sleep(delay)
+        try:
+            _rmtree(path)
+        except OSError:
+            pass
     git(cfg.project_root, "worktree", "prune")
+    if not path.exists():
+        return []
+    return sorted(str(p) for p in path.rglob("*") if p.is_file()) or [str(path)]
+
+
+def leftover_event(worktree: Path, leftover: list[str]) -> dict:
+    """Payload for the `worktree.leftover` WARN event; the path list is capped so one event stays small."""
+    return {"level": "WARN", "worktree": str(worktree), "count": len(leftover), "paths": leftover[:20]}
 
 
 def _status_entries(path: Path) -> list[tuple[str, str]]:

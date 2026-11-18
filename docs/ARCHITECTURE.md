@@ -90,8 +90,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class BOARD,CLI,CONFIG,DOC,GH,GITOPS,INIT,LAND,SRC,STATE,VERIFY available
-    class AGENT,ORCH,ROLES,RT inpr
+    class AGENT,BOARD,CLI,CONFIG,DOC,GH,GITOPS,INIT,LAND,ORCH,ROLES,RT,SRC,STATE,VERIFY available
     %% factory-status:end
 ```
 
@@ -172,16 +171,16 @@ stateDiagram-v2
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
     class declined available
+    class implement available
     class land available
     class landed available
     class needs_input available
     class needs_owner available
+    class plan available
+    class review available
+    class signoff available
+    class triage available
     class verify available
-    class implement inpr
-    class plan inpr
-    class review inpr
-    class signoff inpr
-    class triage inpr
     %% factory-status:end
 ```
 
@@ -199,10 +198,10 @@ Owner commands map onto the waiting states: `forge answer` (needs-input), `forge
 <!-- factory-diagram:one-step:start -->
 ```mermaid
 sequenceDiagram
-    participant O as orchestrator (in PR #5)
+    participant O as orchestrator (available)
     participant S as state (available)
-    participant A as agent (in PR #5)
-    participant R as runtime adapter (in PR #5)
+    participant A as agent (available)
+    participant R as runtime adapter (available)
     participant G as gitops (available)
     O->>S: list non-waiting tickets
     O->>A: run_role(ticket, role, cycle)

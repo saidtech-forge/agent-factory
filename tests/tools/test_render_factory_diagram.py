@@ -36,7 +36,24 @@ def root(tmp_path: Path) -> Path:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / rel, tmp_path / rel)
     _strip_mermaid_tables(tmp_path)
+    _pin_open_prs(tmp_path)
     return tmp_path
+
+
+# The live status file changes as parts land; the tests pin the parts they reason about to an open PR.
+PINNED_PRS = {"D-runtimes": 5, "E-runner": 5, "F-sandbox": 5, "I": 5}
+
+
+def _pin_open_prs(root: Path) -> None:
+    text = (root / STATUS).read_text(encoding="utf-8")
+    blocks = text.split("[[part]]\n")
+    for index, block in enumerate(blocks):
+        part = re.match(r'id = "([^"]+)"', block)
+        if part and part.group(1) in PINNED_PRS:
+            block = re.sub(r"^pr = \d+\n", "", block, flags=re.M)
+            body, sep, tail = block.partition("\n\n")
+            blocks[index] = f"{body}\npr = {PINNED_PRS[part.group(1)]}{sep}{tail}"
+    (root / STATUS).write_text("[[part]]\n".join(blocks), encoding="utf-8", newline="\n")
 
 
 def _strip_mermaid_tables(root: Path) -> None:

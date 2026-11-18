@@ -1,0 +1,104 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Run one role for one ticket: build the prompt, invoke the runtime, enforce read-only, validate, write artifact.
+
+Outcomes: ok | invalid | violation | timeout. A malformed artifact (or a failed process) and a timeout are each
+retried once; a read-only violation is never retried because the checkout is no longer trustworthy.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from agent_factory import roles
+from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
+
+MAX_ATTEMPTS = 2
+
+
+def _cwd_for(cfg: Any, ticket: Any) -> Path:
+    worktree = Path(ticket.worktree) if getattr(ticket, "worktree", None) else None
+    if worktree is not None and worktree.is_dir():
+        return worktree
+    return Path(cfg.project_root)
+
+
+def _snapshots(paths: list[Path]) -> dict[str, str]:
+    from agent_factory import gitops
+
+    # Parallel reviewers snapshot the same worktree; without this, `git status` takes index.lock opportunistically
+    # and a concurrent snapshot can fail or differ spuriously.
+    os.environ.setdefault("GIT_OPTIONAL_LOCKS", "0")
+    return {str(p): gitops.snapshot(p) for p in paths}
+
+
+def write_artifact(store: Any, ticket_id: str, name: str, text: str) -> Path:
+    path = Path(store.artifact_dir(ticket_id)) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.replace("\r\n", "\n").strip() + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
+def run_role(
+    cfg: Any, store: Any, ticket: Any, role: str, cycle: int, settings: roles.RoleSettings | None = None
+) -> tuple[str, str]:
+    """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict."""
+    settings = settings or roles.role_settings(cfg, role)
+    runtime = get_runtime(cfg, settings.runtime)
+    capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
+    cwd = _cwd_for(cfg, ticket)
+    watched = list(dict.fromkeys([cwd, Path(cfg.project_root)])) if capability == READ_ONLY else []
+    tool_commits = capability == WRITE and bool(getattr(runtime, "tool_commits", False))
+    base_prompt = roles.build_prompt(cfg, store, ticket, role, cycle, tool_commits=tool_commits)
+    logs = Path(store.artifact_dir(ticket.id)) / "logs"
+    prompt = base_prompt
+    outcome, detail = "invalid", ""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        before = _snapshots(watched)
+        attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model)
+        log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
+        try:
+            result = runtime.run(
+                prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path
+            )
+        except Exception as exc:
+            store.finish_attempt(attempt_id, None, "error", None)
+            store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
+            raise
+        changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]
+        if changed:
+            outcome, detail = "violation", f"read-only role changed {', '.join(changed)}"
+        elif result.timed_out:
+            outcome, detail = "timeout", f"no result within {settings.timeout_s}s; process tree killed"
+        elif result.exit_code != 0:
+            outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
+        else:
+            ok, verdict = roles.validate_artifact(role, result.final_text)
+            outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
+        store.finish_attempt(attempt_id, result.exit_code, outcome, result.usage)
+        store.event(
+            ticket.id,
+            f"attempt.{outcome}",
+            {
+                "role": role,
+                "cycle": cycle,
+                "attempt": attempt,
+                "attempt_id": attempt_id,
+                "runtime": runtime.name,
+                "model": settings.model,
+                "detail": detail,
+                "log": str(log_path),
+            },
+        )
+        if outcome == "ok":
+            write_artifact(store, ticket.id, roles.artifact_name(role, cycle), result.final_text)
+            return "ok", detail
+        if outcome == "violation":
+            break
+        if outcome == "invalid":
+            prompt = base_prompt + roles.retry_note(detail, role)
+        else:
+            prompt = base_prompt
+    store.event(ticket.id, "role.failed", {"role": role, "cycle": cycle, "outcome": outcome, "detail": detail})
+    return outcome, detail

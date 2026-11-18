@@ -177,6 +177,38 @@ def test_timeout_kills_the_whole_process_tree(tmp_path, monkeypatch):
     assert not marker.exists(), "a grandchild of the timed-out command kept running"
 
 
+def test_command_is_recorded_by_a_pid_marker_while_it_runs(tmp_path):
+    import sys
+
+    from agent_factory import verify
+
+    marker = tmp_path / "verify-1.pid"
+    probe = tmp_path / "probe.py"
+    probe.write_text(f"import pathlib\nprint(pathlib.Path({str(marker)!r}).exists())\n", encoding="utf-8")
+    exe = sys.executable.replace("\\", "/")
+    code, output, _ = verify.run_command(None, f'"{exe}" "{probe.as_posix()}"', tmp_path, marker=marker)
+    assert code == 0 and output.strip() == "True"
+    assert not marker.exists(), "the marker is removed once the command finished"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_background_children_do_not_outlive_a_finished_command(tmp_path):
+    import sys
+    import time
+
+    from agent_factory import verify
+
+    late = tmp_path / "late-write.txt"
+    child = tmp_path / "child.py"
+    child.write_text(f"import pathlib, time\ntime.sleep(3)\npathlib.Path({str(late)!r}).write_text('x')\n")
+    parent = tmp_path / "parent.py"
+    parent.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(child)!r}])\n")
+    code, _, _ = verify.run_command(None, f'"{sys.executable}" "{parent}"', tmp_path)
+    assert code == 0
+    time.sleep(5)
+    assert not late.exists(), "a background child kept writing after the command was judged"
+
+
 def test_verify_fails_when_a_command_rewrites_tracked_files(ticket_env):
     repo, store, ticket = ticket_env
     repo.set_config(PERMISSIVE.format(commands='["echo rewritten > README.md", "test -f README.md"]'))
