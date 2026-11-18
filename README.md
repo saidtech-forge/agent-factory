@@ -5,6 +5,12 @@
 [![lint](https://github.com/saidtech-forge/agent-factory/actions/workflows/lint.yml/badge.svg)](https://github.com/saidtech-forge/agent-factory/actions/workflows/lint.yml)
 [![security](https://github.com/saidtech-forge/agent-factory/actions/workflows/security.yml/badge.svg)](https://github.com/saidtech-forge/agent-factory/actions/workflows/security.yml)
 
+[![Agent Factory A to Z: setup, intake, JEV rule-based decisions, team assembly, ticket lifecycle with Council, safety rules, landing gate, state and evidence, orchestrator, Mahmoud OS connector and quality, each with a live status badge](docs/assets/agent-factory-a-to-z.svg)](docs/assets/agent-factory-a-to-z.svg)
+
+<sub>Badges (available / in PR #N / designed, plus plan progress) are computed from
+[docs/assets/factory-status.toml](docs/assets/factory-status.toml) and the files on `main` by
+`scripts/render_factory_diagram.py`; CI fails when a diagram is out of date. All diagrams: [Diagrams](#diagrams).</sub>
+
 `forge` turns a queue of work items (GitHub issues, a task registry, or ad-hoc requests) into reviewed, tested,
 merged pull requests. AI coding agents do the judgement work: triage, planning, implementation, review and sign-off.
 Plain code does everything that can be checked mechanically: running your checks, syncing branches, reading CI and
@@ -14,10 +20,6 @@ Any agent CLI can take any step (Claude Code, Codex CLI, Hermes, OpenCode, or yo
 runtimes and models: for example Codex implements, Claude reviews and a Hermes profile signs off.
 
 > Status: under construction (v0.x). The specification is [docs/SPEC.md](docs/SPEC.md).
-
-[![Agent Factory overview: work sources, deterministic orchestrator, seven-step ticket lifecycle, any agent CLI per role, deterministic landing gate, state and evidence](docs/assets/agent-factory-overview.png)](docs/assets/agent-factory-overview.png)
-
-<sub>Source: [docs/assets/agent-factory-overview.html](docs/assets/agent-factory-overview.html). Re-export the PNG after editing it.</sub>
 
 ## Why
 
@@ -43,6 +45,7 @@ Full walkthrough, `pipx` install and per-stack verify examples: [docs/QUICKSTART
 
 ## Ticket lifecycle
 
+<!-- factory-diagram:readme-lifecycle:start -->
 ```mermaid
 flowchart LR
     T[triage] -->|ACCEPT| P[plan] --> I[implement] -->|READY| V[verify]
@@ -57,9 +60,37 @@ flowchart LR
     I -->|BLOCKED or max cycles| NO
     NO -->|feedback| I
     NO -->|decline| X
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class D,L,NI,NO,V,W,X available
+    class I,P,R,S,T inpr
+    %% factory-status:end
 ```
 
+<sub>Live status from [factory-status.toml](docs/assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
+<!-- factory-diagram:readme-lifecycle:end -->
+
 Details, data model and safety properties: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Diagrams
+
+Every diagram is generated or status-annotated from one file,
+[docs/assets/factory-status.toml](docs/assets/factory-status.toml), so they all change together when a part ships.
+
+| Diagram | What it shows |
+|---------|---------------|
+| [A to Z](docs/assets/agent-factory-a-to-z.svg) | The whole factory, sections A-K, with live status and plan progress (top of this page) |
+| [Architecture overview](docs/assets/agent-factory-overview.svg) | Work sources, orchestrator, seven-step lifecycle, runtimes, landing gate, state and evidence |
+| [Ticket lifecycle](#ticket-lifecycle) | The seven steps and every loop back, coloured by what is built |
+| [Module dependencies](docs/ARCHITECTURE.md#31-dependency-picture) | Which module calls which, coloured by status |
+| [Lifecycle state machine](docs/ARCHITECTURE.md#5-ticket-lifecycle) | The legal phase transitions enforced by `agent_factory.state` |
+| [One step, end to end](docs/ARCHITECTURE.md#6-one-step-end-to-end) | Orchestrator, agent, runtime adapter and gitops for one role attempt |
+| [Council personas](docs/assets/council-personas.svg) | How the Council roster is chosen by topic, the seats, the tally and where it sits |
+| [Extended lifecycle](docs/design/council-skills-groups-jev.md#4-lifecycle-integration-and-transitions) | The lifecycle with JEV routing, agent groups, skills and the Council |
+| [Component layout](docs/design/council-skills-groups-jev.md#10-component-layout) | Core, `ext/*` extensions and the optional Mahmoud OS connector |
 
 ## Runtime matrix
 
