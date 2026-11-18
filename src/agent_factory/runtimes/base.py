@@ -41,8 +41,16 @@ class Runtime(Protocol):
 
     def available(self) -> tuple[bool, str]: ...
 
-    def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
-            timeout_s: int, log_path: Path) -> AgentResult: ...
+    def run(
+        self,
+        prompt: str,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        timeout_s: int,
+        log_path: Path,
+    ) -> AgentResult: ...
 
 
 @dataclass
@@ -68,8 +76,12 @@ class Invocation:
 def kill_tree(proc: subprocess.Popen) -> None:
     """Kill a process and every descendant. The child was started in its own group/session for this purpose."""
     if IS_WINDOWS:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
     else:
         for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
             try:
@@ -90,8 +102,14 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
-def run_process(argv: list[str], cwd: Path, timeout_s: int, log_path: Path, stdin_path: Path | None = None,
-                env: dict[str, str] | None = None) -> ProcessOutcome:
+def run_process(
+    argv: list[str],
+    cwd: Path,
+    timeout_s: int,
+    log_path: Path,
+    stdin_path: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> ProcessOutcome:
     """Run argv headless. stdout/stderr go to files (no pipe deadlocks); the tree is killed on timeout."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     out_file = log_path.with_name(log_path.name + ".stdout")
@@ -104,8 +122,11 @@ def run_process(argv: list[str], cwd: Path, timeout_s: int, log_path: Path, stdi
         kwargs["start_new_session"] = True
     started = time.monotonic()
     timed_out = False
-    with (out_file.open("wb") as out, err_file.open("wb") as err,
-          (stdin_path.open("rb") if stdin_path else open(os.devnull, "rb")) as stdin):
+    with (
+        out_file.open("wb") as out,
+        err_file.open("wb") as err,
+        stdin_path.open("rb") if stdin_path else open(os.devnull, "rb") as stdin,
+    ):
         proc = subprocess.Popen(argv, cwd=str(cwd), stdin=stdin, stdout=out, stderr=err, env=child_env, **kwargs)
         try:
             exit_code = proc.wait(timeout=max(1, timeout_s))
@@ -128,8 +149,9 @@ def run_process(argv: list[str], cwd: Path, timeout_s: int, log_path: Path, stdi
         f"timed_out: {timed_out}",
         f"duration_s: {duration:.1f}",
     ]
-    log_path.write_text("\n".join(header) + "\n\n--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr,
-                        encoding="utf-8")
+    log_path.write_text(
+        "\n".join(header) + "\n\n--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr, encoding="utf-8"
+    )
     return ProcessOutcome(exit_code if not timed_out else (exit_code or -9), stdout, stderr, timed_out, duration)
 
 
@@ -164,7 +186,7 @@ class Adapter:
     def __init__(self, overrides: dict | None = None):
         self.overrides = dict(overrides or {})
 
-    def executable(self) -> str | None:
+    def executable(self, capability: str = READ_ONLY) -> str | None:
         return resolve_binary(self.binary, self.overrides.get("binary"))
 
     def available(self) -> tuple[bool, str]:
@@ -188,18 +210,35 @@ class Adapter:
     def default_capability_args(self, capability: str) -> list[str]:
         raise NotImplementedError
 
-    def invocation(self, exe: str, prompt: str, prompt_path: Path, cwd: Path, capability: str, model: str | None,
-                   profile: str | None, work: Path) -> Invocation:
+    def invocation(
+        self,
+        exe: str,
+        prompt: str,
+        prompt_path: Path,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        work: Path,
+    ) -> Invocation:
         raise NotImplementedError
 
     def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
         raise NotImplementedError
 
-    def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
-            timeout_s: int, log_path: Path) -> AgentResult:
+    def run(
+        self,
+        prompt: str,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        timeout_s: int,
+        log_path: Path,
+    ) -> AgentResult:
         if capability not in CAPABILITIES:
             raise ValueError(f"unknown capability {capability!r}")
-        exe = self.executable()
+        exe = self.executable(capability)
         if not exe:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_path.write_text(f"{self.name}: binary not found\n", encoding="utf-8")
@@ -227,8 +266,10 @@ def get_runtime(cfg: Any, name: str) -> Runtime:
         return CommandRuntime(name, overrides)
     kind = overrides.get("kind", name)
     if kind not in BUILTINS:
-        raise RuntimeConfigError(f"unknown runtime {name!r}: not built in ({', '.join(sorted(BUILTINS))}) "
-                                 "and no [runtimes.<name>].argv template configured")
+        raise RuntimeConfigError(
+            f"unknown runtime {name!r}: not built in ({', '.join(sorted(BUILTINS))}) "
+            "and no [runtimes.<name>].argv template configured"
+        )
     adapter = BUILTINS[kind](overrides)
     adapter.name = name
     return adapter

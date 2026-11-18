@@ -40,8 +40,9 @@ def write_artifact(store: Any, ticket_id: str, name: str, text: str) -> Path:
     return path
 
 
-def run_role(cfg: Any, store: Any, ticket: Any, role: str, cycle: int,
-             settings: roles.RoleSettings | None = None) -> tuple[str, str]:
+def run_role(
+    cfg: Any, store: Any, ticket: Any, role: str, cycle: int, settings: roles.RoleSettings | None = None
+) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict."""
     settings = settings or roles.role_settings(cfg, role)
     runtime = get_runtime(cfg, settings.runtime)
@@ -68,10 +69,20 @@ def run_role(cfg: Any, store: Any, ticket: Any, role: str, cycle: int,
             ok, verdict = roles.validate_artifact(role, result.final_text)
             outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
         store.finish_attempt(attempt_id, result.exit_code, outcome, result.usage)
-        store.event(ticket.id, f"attempt.{outcome}", {
-            "role": role, "cycle": cycle, "attempt": attempt, "attempt_id": attempt_id, "runtime": runtime.name,
-            "model": settings.model, "detail": detail, "log": str(log_path),
-        })
+        store.event(
+            ticket.id,
+            f"attempt.{outcome}",
+            {
+                "role": role,
+                "cycle": cycle,
+                "attempt": attempt,
+                "attempt_id": attempt_id,
+                "runtime": runtime.name,
+                "model": settings.model,
+                "detail": detail,
+                "log": str(log_path),
+            },
+        )
         if outcome == "ok":
             write_artifact(store, ticket.id, roles.artifact_name(role, cycle), result.final_text)
             return "ok", detail

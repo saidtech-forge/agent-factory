@@ -43,8 +43,12 @@ class HermesRuntime(Adapter):
         mode = self.overrides.get("prompt_via", "auto")
         if mode in {"argv", "file"}:
             return mode == "argv"
-        return (not is_batch_shim(exe) and len(prompt) <= ARGV_PROMPT_LIMIT and "\x00" not in prompt
-                and not prompt.startswith("-"))
+        return (
+            not is_batch_shim(exe)
+            and len(prompt) <= ARGV_PROMPT_LIMIT
+            and "\x00" not in prompt
+            and not prompt.startswith("-")
+        )
 
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         head = [exe]
@@ -59,8 +63,21 @@ class HermesRuntime(Adapter):
             argv = [*head, "--usage-file", str(usage_path), "--in", str(cwd), *tail, "-z", prompt]
             return Invocation(argv=argv, usage_path=usage_path)
         max_turns = str(self.overrides.get("max_turns", 200))
-        argv = [*head, "chat", "--oneshot", "-Q", "--source", "tool", "--query-file", str(prompt_path),
-                "--in", str(cwd), "--max-turns", max_turns, *tail]
+        argv = [
+            *head,
+            "chat",
+            "--oneshot",
+            "-Q",
+            "--source",
+            "tool",
+            "--query-file",
+            str(prompt_path),
+            "--in",
+            str(cwd),
+            "--max-turns",
+            max_turns,
+            *tail,
+        ]
         return Invocation(argv=argv)
 
     def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:

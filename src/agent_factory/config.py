@@ -10,6 +10,8 @@ Schema (every table and key is optional unless noted):
     [land]      auto = false; wait_minutes = 60; required_checks = "required" | "all" | "none"
     [land.review_bot]  login = "..."; request = "@codex review"
     [roles.<role>]     runtime = "..."; model = "..."; profile = "..."; timeout_minutes = 30
+    [roles.signer.alternate]  runtime = "..."; model = "..."; profile = "..."   (independent signer for high risk)
+    [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
     [runtimes.<name>]  adapter overrides (free-form, interpreted by the runtime layer)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
 
@@ -19,7 +21,7 @@ Unknown tables or keys in the fixed sections are rejected so that typos never si
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,8 @@ _SECTION_KEYS = {
     "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
 }
 _ROLE_KEYS = {"runtime", "model", "profile", "timeout_minutes"}
+_ALTERNATE_KEYS = {"runtime", "model", "profile"}
+PANEL_KEYS = ("low", "medium", "high", "ui", "security", "data", "infra")
 _REVIEW_BOT_KEYS = {"login", "request"}
 
 
@@ -75,6 +79,8 @@ class Config:
     roles: dict[str, dict]
     runtimes: dict[str, dict]
     sources: dict[str, dict]
+    review_panel: dict[str, list[str]] = field(default_factory=dict)
+    signer_alternate: dict | None = None
 
 
 class _Reader:
@@ -154,7 +160,35 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
     if default_runtime not in known_runtimes:
         raise reader.fail(f"defaults.runtime: unknown runtime {default_runtime!r}")
 
-    raw_roles = reader.table(data, "roles", "")
+    raw_roles = dict(reader.table(data, "roles", ""))
+    review_panel: dict[str, list[str]] = {}
+    panel = raw_roles.pop("panel", {})
+    if not isinstance(panel, dict):
+        raise reader.fail("[roles.panel] must be a table")
+    reader.only_keys(panel, set(PANEL_KEYS), "[roles.panel]")
+    reviewers = {role for role in BUILTIN_ROLES if role.startswith("reviewer-")}
+    for key in panel:
+        names = reader.string_list(panel, key, "roles.panel", [])
+        unknown = sorted(set(names) - reviewers)
+        if unknown:
+            raise reader.fail(f"roles.panel.{key}: unknown reviewer(s) {', '.join(unknown)}")
+        review_panel[key] = names
+    signer_alternate = None
+    signer_table = raw_roles.get("signer")
+    if isinstance(signer_table, dict) and "alternate" in signer_table:
+        signer_table = dict(signer_table)
+        alternate = signer_table.pop("alternate")
+        raw_roles["signer"] = signer_table
+        if not isinstance(alternate, dict):
+            raise reader.fail("[roles.signer.alternate] must be a table")
+        reader.only_keys(alternate, _ALTERNATE_KEYS, "[roles.signer.alternate]")
+        signer_alternate = {
+            key: reader.string(alternate, key, "roles.signer.alternate", None) for key in _ALTERNATE_KEYS
+        }
+        if not signer_alternate["runtime"]:
+            raise reader.fail("roles.signer.alternate.runtime is required")
+        if signer_alternate["runtime"] not in known_runtimes:
+            raise reader.fail(f"roles.signer.alternate.runtime: unknown runtime {signer_alternate['runtime']!r}")
     roles: dict[str, dict] = {}
     for role in BUILTIN_ROLES:
         roles[role] = {
@@ -218,6 +252,8 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         roles=roles,
         runtimes={name: dict(overrides) for name, overrides in runtimes.items()},
         sources={name: dict(settings) for name, settings in sources.items()},
+        review_panel=review_panel,
+        signer_alternate=signer_alternate,
     )
 
 

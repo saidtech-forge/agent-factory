@@ -23,6 +23,7 @@ import subprocess
 from typing import Any
 
 from agent_factory.runtimes.base import (
+    CAPABILITIES,
     READ_ONLY,
     Adapter,
     Invocation,
@@ -74,17 +75,24 @@ class CommandRuntime(Adapter):
         key = "argv_read_only" if capability == READ_ONLY else "argv_write"
         return list(self.overrides.get(key) or self.overrides.get("argv") or [])
 
-    def executable(self) -> str | None:
-        first = self.template("read-only")[0]
-        return resolve_binary(first)
+    def executable(self, capability: str = READ_ONLY) -> str | None:
+        """The binary of the template for `capability` (read-only and write templates may differ)."""
+        return resolve_binary(self.template(capability)[0])
 
     def available(self) -> tuple[bool, str]:
+        missing = list(dict.fromkeys(self.template(c)[0] for c in CAPABILITIES if not self.executable(c)))
+        if missing:
+            return False, f"{', '.join(missing)} not found"
         exe = self.executable()
-        if not exe:
-            return False, f"{self.template('read-only')[0]} not found"
         version_argv = self.overrides.get("version_argv")
         if not version_argv:
-            return True, exe
+            # Best effort: many tools answer --version; one that does not is still available.
+            try:
+                proc = subprocess.run([exe, "--version"], capture_output=True, timeout=30, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                return True, exe
+            lines = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip().splitlines()
+            return True, lines[0] if proc.returncode == 0 and lines else exe
         try:
             proc = subprocess.run([str(a) for a in version_argv], capture_output=True, timeout=30, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:

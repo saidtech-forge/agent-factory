@@ -48,38 +48,85 @@ if mode == "bad-then-good" and calls == 1:
     reply = "Sure! Here is my review: looks fine."
 
 if flavor == "claude":
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply,
-                      "total_cost_usd": 0.0123, "num_turns": 2,
-                      "usage": {"input_tokens": 11, "output_tokens": 22, "cache_read_input_tokens": 33,
-                                "cache_creation_input_tokens": 44},
-                      "modelUsage": {"claude-test-model": {"inputTokens": 11}}}))
+    print(
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": reply,
+                "total_cost_usd": 0.0123,
+                "num_turns": 2,
+                "usage": {
+                    "input_tokens": 11,
+                    "output_tokens": 22,
+                    "cache_read_input_tokens": 33,
+                    "cache_creation_input_tokens": 44,
+                },
+                "modelUsage": {"claude-test-model": {"inputTokens": 11}},
+            }
+        )
+    )
 elif flavor == "codex":
     out = option("-o")
     if out:
         Path(out).write_text(reply, encoding="utf-8")
     print(json.dumps({"type": "thread.started", "thread_id": "t1"}))
     print(json.dumps({"type": "item.completed", "item": {"id": "i0", "type": "agent_message", "text": "draft"}}))
-    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 40,
-                                                         "output_tokens": 7, "reasoning_output_tokens": 3}}))
+    print(
+        json.dumps(
+            {
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 100,
+                    "cached_input_tokens": 40,
+                    "output_tokens": 7,
+                    "reasoning_output_tokens": 3,
+                },
+            }
+        )
+    )
 elif flavor == "hermes":
     usage_file = option("--usage-file")
     if usage_file:
-        Path(usage_file).write_text(json.dumps({"input_tokens": 5, "output_tokens": 6, "cache_read_tokens": 1,
-                                                "cache_write_tokens": 0, "reasoning_tokens": 0,
-                                                "estimated_cost_usd": 0.5, "cost_status": "estimated",
-                                                "model": "hermes-model", "provider": "p", "failed": False}),
-                                    encoding="utf-8")
+        Path(usage_file).write_text(
+            json.dumps(
+                {
+                    "input_tokens": 5,
+                    "output_tokens": 6,
+                    "cache_read_tokens": 1,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "estimated_cost_usd": 0.5,
+                    "cost_status": "estimated",
+                    "model": "hermes-model",
+                    "provider": "p",
+                    "failed": False,
+                }
+            ),
+            encoding="utf-8",
+        )
     sys.stdout.write(reply + "\n\nsession_id: local-abc123\n")
     print("session_id: local-abc123", file=sys.stderr)
 elif flavor == "opencode":
     for event in (
         {"type": "step_start", "part": {"messageID": "m1"}},
         {"type": "text", "part": {"messageID": "m1", "text": "thinking out loud"}},
-        {"type": "step_finish", "part": {"tokens": {"input": 10, "output": 2, "reasoning": 1,
-                                                    "cache": {"read": 4, "write": 0}}, "cost": 0.25}},
+        {
+            "type": "step_finish",
+            "part": {
+                "tokens": {"input": 10, "output": 2, "reasoning": 1, "cache": {"read": 4, "write": 0}},
+                "cost": 0.25,
+            },
+        },
         {"type": "text", "part": {"messageID": "m2", "text": reply}},
-        {"type": "step_finish", "part": {"tokens": {"input": 20, "output": 3, "reasoning": 0,
-                                                    "cache": {"read": 6, "write": 1}}, "cost": 0.5}},
+        {
+            "type": "step_finish",
+            "part": {
+                "tokens": {"input": 20, "output": 3, "reasoning": 0, "cache": {"read": 6, "write": 1}},
+                "cost": 0.5,
+            },
+        },
     ):
         print(json.dumps(event))
 else:

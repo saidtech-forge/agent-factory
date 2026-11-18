@@ -1,17 +1,26 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
-"""Builds an orchestrator wired to the test doubles and the role-scripted fake agent; also a child-process entry
-point used by the crash/resume test: python rt_harness.py <project> <scenario.json>."""
+"""Wiring for runtime tests on the real core: Config, Store, gitops, verify, land and GitHub (with the stateful
+fake `gh` from fake_gh_rt.py on FORGE_GH). Only `doctor` is replaced, because the real preflight needs a GitHub
+login; the Orchestrator takes its collaborators as `deps` for exactly this reason.
+
+Also a child-process entry point used by the crash/resume test: python rt_harness.py <project> <scenario.json>.
+"""
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
-import rt_doubles
 from rt_support import FAKE_ROLE_AGENT
+
+from agent_factory import gitops, land, sources, state, verify
+from agent_factory.config import BUILTIN_ROLES, parse_config
+from agent_factory.github import GitHub
 
 CHECK_SCRIPT = """import pathlib, sys
 feature = pathlib.Path('feature.txt')
@@ -19,28 +28,67 @@ sys.exit(0 if feature.exists() and feature.read_text().strip() == 'good' else 1)
 """
 
 
-def make_config(project: Path, scenario: dict, **overrides) -> rt_doubles.Config:
-    state = project.parent / "fake-agent"
-    state.mkdir(exist_ok=True)
-    scenario_path = state / "scenario.json"
+def core_config(
+    project: Path,
+    *,
+    runtime: str = "claude",
+    model: str | None = None,
+    timeout_minutes: float = 30,
+    roles: dict | None = None,
+    **fields: Any,
+) -> Any:
+    """A real core Config: every role on `runtime`, with per-role overrides merged and other fields replaced."""
+    base = parse_config(Path(project), "")
+    entries = {
+        role: {"runtime": runtime, "model": model, "profile": None, "timeout_minutes": timeout_minutes}
+        for role in BUILTIN_ROLES
+    }
+    for role, extra in (roles or {}).items():
+        entries[role] = {**entries[role], **extra}
+    return dataclasses.replace(base, roles=entries, **fields)
+
+
+def make_config(project: Path, scenario: dict, **overrides: Any) -> Any:
+    state_dir = project.parent / "fake-agent"
+    state_dir.mkdir(exist_ok=True)
+    scenario_path = state_dir / "scenario.json"
     scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
-    check = state / "check.py"
+    check = state_dir / "check.py"
     check.write_text(CHECK_SCRIPT, encoding="utf-8")
-    roles = {"defaults": {"runtime": "fake", "timeout_minutes": 2}, **overrides.pop("roles", {})}
-    return rt_doubles.Config(
-        project_root=project,
-        verify_commands=[f'"{sys.executable}" "{check}"'],
-        runtimes={"fake": {"argv": [sys.executable, str(FAKE_ROLE_AGENT), "{prompt_file}", "{cwd}"],
-                           "env": {"FORGE_FAKE_SCENARIO": str(scenario_path)}}},
-        roles=roles,
-        **overrides,
-    )
+    runtimes = {
+        "fake": {
+            "argv": [sys.executable, str(FAKE_ROLE_AGENT), "{prompt_file}", "{cwd}"],
+            "env": {"FORGE_FAKE_SCENARIO": str(scenario_path)},
+        }
+    }
+    fields: dict[str, Any] = {
+        "verify_commands": [f'"{sys.executable}" "{check}"'],
+        "runtimes": runtimes,
+        "land_auto": True,
+        "required_checks": "all",
+    }
+    fields.update(overrides)
+    return core_config(project, runtime="fake", timeout_minutes=2, **fields)
+
+
+class Doctor:
+    result = 0
+
+    @staticmethod
+    def doctor(cfg: Any, run_checks: bool = False) -> int:
+        return Doctor.result
 
 
 def make_deps(max_cycles: int = 3) -> SimpleNamespace:
-    return SimpleNamespace(Store=functools.partial(rt_doubles.Store, max_cycles=max_cycles),
-                           GitHub=rt_doubles.GitHub, gitops=rt_doubles.gitops, verify=rt_doubles.verify,
-                           land=rt_doubles.land, doctor=rt_doubles.doctor, sources=rt_doubles.sources)
+    return SimpleNamespace(
+        Store=functools.partial(state.Store, max_cycles=max_cycles),
+        GitHub=GitHub,
+        gitops=gitops,
+        verify=verify,
+        land=land,
+        doctor=Doctor,
+        sources=sources,
+    )
 
 
 def agent_calls(project: Path) -> list[dict]:
@@ -51,8 +99,23 @@ def agent_calls(project: Path) -> list[dict]:
     return sorted(records, key=lambda r: r["start"])
 
 
+def gh_calls(state_file: Path, *prefix: str) -> list[dict]:
+    folder = state_file.parent / "gh-calls"
+    if not folder.is_dir():
+        return []
+    calls = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))]
+    return [c for c in calls if c["argv"][: len(prefix)] == list(prefix)]
+
+
+def moves(store: Any, ticket_id: str) -> list[str]:
+    return [e["data"]["to"] for e in store.events(ticket_id, "move")]
+
+
+def kinds(store: Any, ticket_id: str) -> list[str]:
+    return [e["kind"] for e in store.events(ticket_id)]
+
+
 if __name__ == "__main__":
-    rt_doubles.install_gitops_if_missing()
     from agent_factory.orchestrator import Orchestrator
 
     project_dir = Path(sys.argv[1])

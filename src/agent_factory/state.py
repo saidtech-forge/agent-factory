@@ -30,13 +30,13 @@ SURFACES = ("ui", "security", "data", "infra")
 _ANY_ACTIVE = frozenset({"needs-owner", "declined"})
 TRANSITIONS: dict[str, frozenset[str]] = {
     "triage": _ANY_ACTIVE | {"plan", "needs-input"},
-    "plan": _ANY_ACTIVE | {"implement"},
+    "plan": _ANY_ACTIVE | {"implement", "needs-input"},
     "implement": _ANY_ACTIVE | {"verify"},
     "verify": _ANY_ACTIVE | {"review", "implement"},
     "review": _ANY_ACTIVE | {"signoff", "implement"},
     "signoff": _ANY_ACTIVE | {"land", "implement"},
     "land": _ANY_ACTIVE | {"landed", "implement"},
-    "needs-input": _ANY_ACTIVE | {"triage"},
+    "needs-input": _ANY_ACTIVE | {"triage", "plan"},
     "needs-owner": frozenset(PHASES) | {"declined"},
     "landed": frozenset(),
     "declined": frozenset(),

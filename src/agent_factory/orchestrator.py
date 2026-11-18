@@ -3,8 +3,12 @@
 
 One iteration: pull new work, then advance every actionable ticket by exactly one step, up to K tickets at a time;
 reviewers of one ticket run in parallel. Waiting tickets (needs-input, needs-owner, land with a future next_check_at)
-are skipped, never polled in a busy loop. Exit codes: 0 nothing left, 3 only waiting work left, 1 errors,
-2 environment/config problems (lock held elsewhere, doctor failed).
+are skipped, never polled in a busy loop: when only landing re-checks are pending, the loop sleeps until the earliest
+`next_check_at` (unless --once). Exit codes: 0 nothing left, 3 only waiting work left, 1 errors, 2 environment/config
+problems (lock held elsewhere, doctor failed).
+
+Phase changes go through `state.Store.move`, which owns cycle counting: entering `implement` starts the next cycle
+and diverts to `needs-owner` past `max_cycles`. `land.try_land` applies its own outcome to the store.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import socket
 import subprocess
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +31,13 @@ EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
 ACTIVE_PHASES = ("triage", "plan", "implement", "verify", "review", "signoff", "land")
 TERMINAL_PHASES = ("landed", "declined")
 HEARTBEAT_SECONDS = 20.0
-LAND_RECHECK_SECONDS = 300
+WORKING_LABEL = "forge:in-progress"
+PHASE_LABELS = {
+    **{phase: WORKING_LABEL for phase in ("plan", "implement", "verify", "review", "signoff", "land")},
+    "needs-input": "forge:needs-input",
+    "needs-owner": "forge:needs-owner",
+    "declined": "forge:declined",
+}
 
 
 def _deps() -> SimpleNamespace:
@@ -35,8 +45,9 @@ def _deps() -> SimpleNamespace:
     from agent_factory import doctor, gitops, land, sources, state, verify
     from agent_factory.github import GitHub
 
-    return SimpleNamespace(Store=state.Store, GitHub=GitHub, gitops=gitops, verify=verify, land=land,
-                           doctor=doctor, sources=sources)
+    return SimpleNamespace(
+        Store=state.Store, GitHub=GitHub, gitops=gitops, verify=verify, land=land, doctor=doctor, sources=sources
+    )
 
 
 def now_utc() -> datetime:
@@ -54,6 +65,22 @@ def iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def normalize_ticket_id(value: str) -> str:
+    text = str(value).strip()
+    if text.isdigit():
+        return f"T{int(text)}"
+    if text[:1] in "tT" and text[1:].isdigit():
+        return f"T{int(text[1:])}"
+    return text
+
+
+def issue_number(ticket: Any) -> int | None:
+    if ticket.source != "github":
+        return None
+    number = re.search(r"\d+", str(ticket.source_ref))
+    return int(number.group()) if number else None
+
+
 def _git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
     if proc.returncode != 0:
@@ -62,11 +89,19 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 class Orchestrator:
-    def __init__(self, cfg: Any, deps: SimpleNamespace, concurrency: int, only_ticket: str | None):
+    def __init__(
+        self,
+        cfg: Any,
+        deps: SimpleNamespace,
+        concurrency: int,
+        only_ticket: str | None,
+        wait_land: bool = False,
+    ):
         self.cfg = cfg
         self.deps = deps
         self.concurrency = max(1, concurrency)
         self.only_ticket = only_ticket
+        self.wait_land = wait_land
         self.stop = threading.Event()
         self.errors = 0
         self.failed: set[str] = set()
@@ -105,6 +140,7 @@ class Orchestrator:
             return EXIT_ENV
         restore = self._install_signal_handlers()
         try:
+            self.recover_interrupted()
             if self.deps.doctor.doctor(self.cfg, run_checks=False) != 0:
                 self.say("forge run: doctor preflight failed; fix the environment and retry")
                 return EXIT_ENV
@@ -112,7 +148,9 @@ class Orchestrator:
                 self.pull_sources()
                 actionable = self.actionable()
                 if not actionable:
-                    break
+                    if once or not self.wait_land or not self.sleep_until_land_check():
+                        break
+                    continue
                 self.advance_all(actionable)
                 self.main_store.heartbeat()
                 if once:
@@ -143,6 +181,34 @@ class Orchestrator:
 
         return restore
 
+    def recover_interrupted(self) -> None:
+        """Close attempts left open by a run that died (we hold the lock, so none of them is still running)."""
+        for attempt in self.main_store.attempts():
+            if attempt.get("ended_at") is None:
+                self.main_store.finish_attempt(attempt["id"], None, "interrupted", None)
+                self.say(
+                    f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "
+                    "earlier run; its step is redone"
+                )
+
+    def sleep_until_land_check(self) -> bool:
+        """Sleep until the earliest landing re-check is due. False when no ticket is waiting on one."""
+        due = [
+            parse_time(t.next_check_at) for t in self.tickets(("land",)) if t.id not in self.failed and t.next_check_at
+        ]
+        due = [moment for moment in due if moment is not None]
+        if not due:
+            return False
+        wake = min(due)
+        self.say(f"forge run: waiting for landing checks until {iso(wake)}")
+        while not self.stop.is_set():
+            remaining = (wake - now_utc()).total_seconds()
+            if remaining <= 0:
+                break
+            self.stop.wait(min(remaining, HEARTBEAT_SECONDS))
+            self.main_store.heartbeat()
+        return not self.stop.is_set()
+
     def pull_sources(self) -> None:
         if "github" not in (self.cfg.sources or {}):
             return
@@ -152,9 +218,17 @@ class Orchestrator:
             self.errors += 1
             self.say(f"forge run: syncing GitHub issues failed: {exc}")
 
+    def wanted(self, ticket: Any) -> bool:
+        """`--ticket` takes a ticket id (T3 or 3) or a GitHub issue reference (#12)."""
+        if self.only_ticket is None:
+            return True
+        want = str(self.only_ticket).strip()
+        if want.startswith("#"):
+            return ticket.source == "github" and str(ticket.source_ref) == want[1:]
+        return str(ticket.id) == normalize_ticket_id(want)
+
     def tickets(self, phases) -> list[Any]:
-        found = self.main_store.list(phases)
-        return [t for t in found if self.only_ticket is None or str(t.id) == str(self.only_ticket)]
+        return [t for t in self.main_store.list(phases) if self.wanted(t)]
 
     def actionable(self) -> list[str]:
         due = []
@@ -195,6 +269,27 @@ class Orchestrator:
                 self.failed.add(ticket_id)
             store.event(ticket_id, "step.error", {"phase": ticket.phase, "error": f"{type(exc).__name__}: {exc}"})
             self.say(f"[{ticket_id}] {ticket.phase}: error: {exc}")
+        self.sync_labels(store, ticket_id)
+
+    def sync_labels(self, store: Any, ticket_id: str) -> None:
+        """Mirror the phase on the GitHub issue with one forge:* status label (created by `forge init`)."""
+        ticket = store.get(ticket_id)
+        number = issue_number(ticket)
+        if number is None:
+            return
+        wanted = PHASE_LABELS.get(ticket.phase)
+        last = store.last_event(ticket.id, "labels")
+        current = last["data"].get("label") if last else None
+        if wanted == current:
+            return
+        try:
+            if current:
+                self.gh().remove_label(number, current)
+            if wanted:
+                self.gh().add_label(number, wanted)
+            store.event(ticket.id, "labels", {"label": wanted, "removed": current})
+        except Exception as exc:  # noqa: BLE001 - a label is cosmetic; never lose the state change for it
+            store.event(ticket.id, "notify.failed", {"error": f"labels: {exc}"})
 
     # -- transitions shared by several steps ---------------------------------------------------------------------
 
@@ -204,25 +299,23 @@ class Orchestrator:
         self.say(f"[{ticket.id}] {ticket.phase} -> needs-owner: {reason}")
 
     def back_to_implement(self, store: Any, ticket: Any, reason: str) -> None:
-        next_cycle = int(ticket.cycle or 0) + 1
-        if next_cycle > int(ticket.max_cycles):
-            self.needs_owner(store, ticket, f"cycle limit {ticket.max_cycles} reached; last failure: {reason}")
+        moved = store.move(ticket.id, "implement", note=reason)  # the store diverts to needs-owner past max_cycles
+        if moved.phase == "needs-owner":
+            self.notify(ticket, f"Agent Factory needs an owner decision on {ticket.id}: {moved.note}")
+            self.say(f"[{ticket.id}] {ticket.phase} -> needs-owner: {moved.note}")
             return
-        store.move(ticket.id, "implement", note=reason, cycle=next_cycle)
-        self.say(f"[{ticket.id}] {ticket.phase} -> implement (cycle {next_cycle}): {reason}")
+        self.say(f"[{ticket.id}] {ticket.phase} -> implement (cycle {moved.cycle}): {reason}")
 
     def advance_to(self, store: Any, ticket: Any, phase: str, note: str = "", **fields: Any) -> None:
         store.move(ticket.id, phase, note=note, **fields)
         self.say(f"[{ticket.id}] {ticket.phase} -> {phase}")
 
     def notify(self, ticket: Any, body: str) -> None:
-        if ticket.source != "github":
-            return
-        number = re.search(r"\d+", str(ticket.source_ref))
-        if not number:
+        number = issue_number(ticket)
+        if number is None:
             return
         try:
-            self.gh().comment(int(number.group()), body)
+            self.gh().comment(number, body)
         except Exception as exc:  # noqa: BLE001 - a failed comment must not lose the state change
             self.store().event(ticket.id, "notify.failed", {"error": str(exc)})
 
@@ -255,7 +348,7 @@ class Orchestrator:
         if verdict == "ASK":
             self.notify(ticket, self.artifact(store, ticket, "plan.md"))
             return self.advance_to(store, ticket, "needs-input", note="planner asked questions")
-        self.advance_to(store, ticket, "implement", note="planned", cycle=max(1, int(ticket.cycle or 0)))
+        self.advance_to(store, ticket, "implement", note="planned")
 
     def step_implement(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
@@ -277,8 +370,8 @@ class Orchestrator:
         with self._repo_lock:
             self.deps.gitops.push_branch(self.cfg, ticket)
         head = _git(worktree, "rev-parse", "HEAD")
-        number = re.search(r"\d+", str(ticket.source_ref)) if ticket.source == "github" else None
-        closes = f"\n\nCloses #{number.group()}" if number else ""
+        number = issue_number(ticket)
+        closes = f"\n\nCloses #{number}" if number else ""
         body = f"Agent Factory ticket {ticket.id} (cycle {cycle}).\n\n{build}{closes}"
         pr = self.gh().ensure_draft_pr(ticket, f"{ticket.title} ({ticket.id})", body)
         store.update(ticket.id, pr=pr, head_sha=head)
@@ -314,8 +407,10 @@ class Orchestrator:
         cycle = max(1, int(ticket.cycle or 0))
         settings = roles.signer_settings(self.cfg, ticket)
         if settings is None:
-            reason = ("high-risk ticket needs a signer on a different runtime or model than the implementer; "
-                      "set [roles.signer] or [roles.signer.alternate]")
+            reason = (
+                "high-risk ticket needs a signer on a different runtime or model than the implementer; "
+                "set [roles.signer] or [roles.signer.alternate]"
+            )
             return self.needs_owner(store, ticket, reason)
         outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, settings=settings)
         if outcome != "ok":
@@ -326,56 +421,56 @@ class Orchestrator:
         self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
 
     def step_land(self, store: Any, ticket: Any) -> None:
+        """try_land checks every landing condition on the PR's current head and applies the outcome itself:
+        landed, wait (stays in land with next_check_at), back to implement, or needs-owner."""
         with self._repo_lock:
             result = self.deps.land.try_land(self.cfg, store, self.gh(), ticket)
         current = store.get(ticket.id)
-        if current.phase != "land":
-            self.say(f"[{ticket.id}] land -> {current.phase}")
-            return
-        if result == "landed":
-            return self.advance_to(store, current, "landed", note="merged")
-        if result == "back-to-implement":
-            return self.back_to_implement(store, current, "landing checks failed (see land.md)")
-        if result == "needs-owner":
-            return self.needs_owner(store, current, "landing needs a human (see land.md)")
-        if result != "wait":
-            raise ValueError(f"try_land returned unexpected result {result!r}")
-        moment = now_utc()
-        entered = parse_time(current.phase_entered_at) or moment
-        if moment - entered >= timedelta(minutes=int(self.cfg.land_wait_minutes)):
-            return self.needs_owner(store, current, f"landing conditions still pending after "
-                                                    f"{self.cfg.land_wait_minutes} minutes")
-        scheduled = parse_time(current.next_check_at)
-        if scheduled is None or scheduled <= moment:
-            store.update(ticket.id, next_check_at=iso(moment + timedelta(seconds=LAND_RECHECK_SECONDS)))
-        self.say(f"[{ticket.id}] land: waiting for checks")
+        if current.phase == "needs-owner":
+            self.notify(current, f"Agent Factory needs an owner decision on {ticket.id}: {current.note}")
+        if current.phase == "land":
+            self.say(f"[{ticket.id}] land: {result} ({current.note}); next check {current.next_check_at}")
+        else:
+            self.say(f"[{ticket.id}] land -> {current.phase}: {current.note}")
 
 
-def run(cfg: Any, once: bool = False, ticket: str | None = None, concurrency: int | None = None) -> int:
+def run(
+    cfg: Any,
+    once: bool = False,
+    ticket: str | None = None,
+    concurrency: int | None = None,
+    wait: bool = False,
+) -> int:
     """Entry point for `forge run`. Returns the process exit code."""
     try:
         deps = _deps()
     except ImportError as exc:
         print(f"forge run: installation incomplete: {exc}")
         return EXIT_ENV
-    return Orchestrator(cfg, deps, concurrency or cfg.concurrency or 1, ticket).run(once)
+    return Orchestrator(cfg, deps, concurrency or cfg.concurrency or 1, ticket, wait_land=wait).run(once)
 
 
 def register(subparsers: Any) -> None:
     """Register `forge run` with the CLI skeleton owned by cli.py."""
     parser = subparsers.add_parser("run", help="advance tickets through the pipeline")
-    parser.add_argument("--ticket", help="only advance this ticket")
+    parser.add_argument("--ticket", help="only advance this ticket: an id (T3 or 3) or a GitHub issue (#12)")
     parser.add_argument("--once", action="store_true", help="advance each ticket by at most one step, then exit")
     parser.add_argument("--concurrency", type=int, help="tickets advanced in parallel (default from config)")
-    parser.set_defaults(handler=_cli_handler, func=_cli_handler)
+    parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="keep running while landing re-checks are scheduled (sleeps until next_check_at; no busy loop)",
+    )
+    parser.set_defaults(func=_cli_handler)
 
 
 def _cli_handler(args: Any) -> int:
     from agent_factory.config import ConfigError, load_config
 
+    root = getattr(args, "project_root", None) or getattr(args, "project", None) or Path.cwd()
     try:
-        cfg = load_config(Path(getattr(args, "project", None) or Path.cwd()))
+        cfg = load_config(Path(root))
     except ConfigError as exc:
         print(f"forge run: {exc}")
         return EXIT_ENV
-    return run(cfg, once=args.once, ticket=args.ticket, concurrency=args.concurrency)
+    return run(cfg, once=args.once, ticket=args.ticket, concurrency=args.concurrency, wait=args.wait)

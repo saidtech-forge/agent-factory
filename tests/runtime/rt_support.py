@@ -16,8 +16,11 @@ FAKE_ROLE_AGENT = HERE / "fake_role_agent.py"
 
 def isolate_git(monkeypatch, tmp_path: Path) -> None:
     gitconfig = tmp_path / "gitconfig"
-    gitconfig.write_text("[user]\n\tname = Forge Test\n\temail = forge@example.invalid\n"
-                         "[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+    gitconfig.write_text(
+        "[user]\n\tname = Forge Test\n\temail = forge@example.invalid\n"
+        "[core]\n\tautocrlf = false\n[init]\n\tdefaultBranch = main\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")

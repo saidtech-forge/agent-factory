@@ -58,8 +58,17 @@ class CodexRuntime(Adapter):
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         output_path = prompt_path.with_name(prompt_path.name.replace(".prompt.md", ".last.md"))
         output_path.unlink(missing_ok=True)
-        argv = [exe, "exec", "--json", "--skip-git-repo-check", "-C", str(cwd), "-o", str(output_path),
-                *self.capability_args(capability)]
+        argv = [
+            exe,
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "-C",
+            str(cwd),
+            "-o",
+            str(output_path),
+            *self.capability_args(capability),
+        ]
         if model:
             argv += ["-m", model]
         if profile:

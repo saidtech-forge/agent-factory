@@ -36,9 +36,13 @@ def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
         elif kind == "step_finish":
             tokens = part.get("tokens") or {}
             cache = tokens.get("cache") or {}
-            for key, value in (("input_tokens", tokens.get("input")), ("output_tokens", tokens.get("output")),
-                               ("reasoning_tokens", tokens.get("reasoning")), ("cache_read_tokens", cache.get("read")),
-                               ("cache_write_tokens", cache.get("write"))):
+            for key, value in (
+                ("input_tokens", tokens.get("input")),
+                ("output_tokens", tokens.get("output")),
+                ("reasoning_tokens", tokens.get("reasoning")),
+                ("cache_read_tokens", cache.get("read")),
+                ("cache_write_tokens", cache.get("write")),
+            ):
                 if int_or_none(value) is not None:
                     totals[key] = totals.get(key, 0) + value
             if isinstance(part.get("cost"), int | float):

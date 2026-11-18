@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from rt_doubles import Config, Store, gitops
+from rt_harness import core_config, kinds
 from rt_support import FAKE_CLI, make_project
 
-from agent_factory import agent
+from agent_factory import agent, gitops
+from agent_factory.state import Store
 
 
 @pytest.fixture
@@ -23,10 +24,13 @@ def setup(tmp_path, monkeypatch):
     def build(mode="reply", reply="VERDICT: PASS\n\nLooks right.", timeout_minutes=1.0, worktree=True):
         monkeypatch.setenv("FAKE_AGENT_MODE", mode)
         monkeypatch.setenv("FAKE_AGENT_REPLY", reply)
-        cfg = Config(project_root=project,
-                     runtimes={"fake": {"argv": [sys.executable, str(FAKE_CLI), "{prompt_file}"]}},
-                     roles={"defaults": {"runtime": "fake", "model": "fake-model",
-                                         "timeout_minutes": timeout_minutes}})
+        cfg = core_config(
+            project,
+            runtime="fake",
+            model="fake-model",
+            timeout_minutes=timeout_minutes,
+            runtimes={"fake": {"argv": [sys.executable, str(FAKE_CLI), "{prompt_file}"]}},
+        )
         store = Store(project)
         ticket = store.create_ticket("adhoc", "1", "Demo", "Do the thing")
         if worktree:
@@ -49,8 +53,7 @@ def test_ok_writes_artifact_and_records_attempt(setup):
     attempts = store.attempts(ticket.id)
     assert [(a["role"], a["runtime"], a["outcome"]) for a in attempts] == [("reviewer-correctness", "fake", "ok")]
     assert Path(calls()[0]["cwd"]) == Path(ticket.worktree)
-    kinds = [k for k, _ in store.events(ticket.id)]
-    assert "attempt.ok" in kinds
+    assert "attempt.ok" in kinds(store, ticket.id)
 
 
 def test_triage_runs_in_project_root_before_worktree_exists(setup):
@@ -77,7 +80,7 @@ def test_invalid_twice_fails_without_artifact(setup):
     assert outcome == "invalid" and "first line" in reason
     assert [a["outcome"] for a in store.attempts(ticket.id)] == ["invalid", "invalid"]
     assert not (Path(store.artifact_dir(ticket.id)) / "signoff.md").exists()
-    assert "role.failed" in [k for k, _ in store.events(ticket.id)]
+    assert "role.failed" in kinds(store, ticket.id)
 
 
 def test_nonzero_exit_counts_as_failed_attempt(setup):
@@ -128,10 +131,9 @@ def test_usage_is_stored_with_the_attempt(tmp_path, monkeypatch):
     from rt_support import make_shim
 
     shim = make_shim(tmp_path / "bin", "claude")
-    cfg = Config(project_root=project, runtimes={"claude": {"binary": str(shim)}},
-                 roles={"defaults": {"runtime": "claude", "timeout_minutes": 1}})
+    cfg = core_config(project, runtime="claude", timeout_minutes=1, runtimes={"claude": {"binary": str(shim)}})
     store = Store(project)
     ticket = store.create_ticket("adhoc", "9", "Usage", "body")
     assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1) == ("ok", "PASS")
-    usage = json.loads(store.attempts(ticket.id)[0]["usage"])
+    usage = store.attempts(ticket.id)[0]["usage"]
     assert usage["cost_usd"] == 0.0123 and usage["input_tokens"] == 11

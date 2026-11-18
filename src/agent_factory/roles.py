@@ -141,16 +141,31 @@ def artifact_name(role: str, cycle: int) -> str:
 
 
 def role_settings(cfg: Any, role: str) -> RoleSettings:
-    roles = getattr(cfg, "roles", None) or {}
-    defaults = roles.get("defaults", {}) if isinstance(roles.get("defaults"), dict) else {}
-    entry = {**defaults, **(roles.get(role) or {})}
+    """Runtime settings of a role. core's config already folds `[defaults]` into every `[roles.<role>]` entry."""
+    entry = (getattr(cfg, "roles", None) or {}).get(role) or {}
     minutes = entry.get("timeout_minutes") or DEFAULT_TIMEOUT_MINUTES
-    return RoleSettings(role, str(entry.get("runtime") or "claude"), entry.get("model") or None,
-                        entry.get("profile") or None, int(float(minutes) * 60))
+    return RoleSettings(
+        role,
+        str(entry.get("runtime") or "claude"),
+        entry.get("model") or None,
+        entry.get("profile") or None,
+        int(float(minutes) * 60),
+    )
+
+
+def effective_model(cfg: Any, settings: RoleSettings) -> str | None:
+    """The model a role really runs with: its own model, else the `[runtimes.<name>] model` override, else None
+    (the runtime's built-in default)."""
+    runtime_cfg = (getattr(cfg, "runtimes", None) or {}).get(settings.runtime) or {}
+    return settings.model or runtime_cfg.get("model") or None
+
+
+def _same_agent(cfg: Any, one: RoleSettings, other: RoleSettings) -> bool:
+    return (one.runtime, effective_model(cfg, one)) == (other.runtime, effective_model(cfg, other))
 
 
 def signer_settings(cfg: Any, ticket: Any) -> RoleSettings | None:
-    """Signer settings; for high risk the signer must differ from the implementer in runtime or model.
+    """Signer settings; for high risk the signer must differ from the implementer in runtime or effective model.
 
     Falls back to `[roles.signer.alternate]` when the configured signer matches the implementer; returns None when
     no independent signer is configured.
@@ -159,20 +174,25 @@ def signer_settings(cfg: Any, ticket: Any) -> RoleSettings | None:
     if (getattr(ticket, "risk", None) or "") != "high":
         return signer
     implementer = role_settings(cfg, "implementer")
-    if (signer.runtime, signer.model) != (implementer.runtime, implementer.model):
+    if not _same_agent(cfg, signer, implementer):
         return signer
-    alternate = ((getattr(cfg, "roles", None) or {}).get("signer") or {}).get("alternate") or {}
+    alternate = getattr(cfg, "signer_alternate", None) or {}
     if alternate.get("runtime"):
-        alt = RoleSettings("signer", str(alternate["runtime"]), alternate.get("model") or None,
-                           alternate.get("profile") or None, signer.timeout_s)
-        if (alt.runtime, alt.model) != (implementer.runtime, implementer.model):
+        alt = RoleSettings(
+            "signer",
+            str(alternate["runtime"]),
+            alternate.get("model") or None,
+            alternate.get("profile") or None,
+            signer.timeout_s,
+        )
+        if not _same_agent(cfg, alt, implementer):
             return alt
     return None
 
 
 def panel_for(cfg: Any, ticket: Any) -> list[str]:
     """Reviewers for the ticket: by risk (unknown risk counts as medium), plus surface-specific reviewers."""
-    configured = ((getattr(cfg, "roles", None) or {}).get("panel")) or {}
+    configured = getattr(cfg, "review_panel", None) or {}
     panel = {**DEFAULT_PANEL, **{k: list(v) for k, v in configured.items()}}
     risk = getattr(ticket, "risk", None) or "medium"
     chosen = list(panel.get(risk, panel["medium"]))

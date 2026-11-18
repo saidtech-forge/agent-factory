@@ -10,14 +10,19 @@ from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessO
 # Read-only roles get only file-reading tools. Removing tools (--tools) is what actually holds: an allow-list alone
 # was bypassed on this host by user-level settings, see docs/RUNTIMES-facts.md.
 READ_ONLY_ARGS = [
-    "--permission-mode", "dontAsk",
-    "--tools", "Read,Grep,Glob",
-    "--disallowedTools", "Edit,Write,NotebookEdit,Bash,PowerShell",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Read,Grep,Glob",
+    "--disallowedTools",
+    "Edit,Write,NotebookEdit,Bash,PowerShell",
     "--strict-mcp-config",
 ]
 WRITE_ARGS = [
-    "--permission-mode", "acceptEdits",
-    "--allowedTools", "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
 ]
 
 
