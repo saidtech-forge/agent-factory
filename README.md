@@ -65,8 +65,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class D,L,NI,NO,V,W,X available
-    class I,P,R,S,T inpr
+    class D,I,L,NI,NO,P,R,S,T,V,W,X available
     %% factory-status:end
 ```
 

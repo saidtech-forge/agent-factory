@@ -68,7 +68,8 @@ gh run list --branch forge/<ticket> --limit 5
 **Fix.**
 
 - WAIT is normal while checks run. `forge land <ticket>` re-evaluates immediately instead of waiting for
-  `next_check_at`.
+  `next_check_at`; `forge run --wait` keeps the runner alive and re-checks at `next_check_at` without busy-looping.
+- A merge that GitHub queues (merge queue) is not counted as landed until the PR reports `MERGED`.
 - Checks never start: confirm the workflows trigger for `pull_request` on the base branch, and that draft PRs are not
   filtered out (`if: github.event.pull_request.draft == false` keeps checks from ever reporting on a draft).
 - A required check that no longer exists keeps the PR pending forever: fix branch protection or set
@@ -80,7 +81,7 @@ gh run list --branch forge/<ticket> --limit 5
 ## 3. Verify keeps failing (implement ↔ verify loop)
 
 **Symptom.** `cycle` increases each round; `verify-<n>.md` is red each time; eventually the ticket lands in
-`needs-owner` with "max cycles reached".
+`needs-owner` with "cycle limit reached".
 
 **Diagnose.**
 
@@ -177,8 +178,11 @@ git worktree list
 
 - Run `forge run` again. Each step is a transaction boundary, so an interrupted step is repeated rather than lost or
   duplicated; ticket creation is idempotent on `(source, source_ref)`.
-- An attempt left without an end time belongs to the dead run; `forge show <ticket>` lets you confirm the role is
-  attempted again on the next run.
+- An attempt left without an end time belongs to the dead run; the next `forge run` closes it with outcome
+  `interrupted` (visible in `forge show <ticket>`) and attempts the role again.
+- If the run was killed but its agent process survived (only the parent was killed), stop that agent before
+  restarting, or it keeps editing the worktree: kill `forge run` as a tree (`taskkill /T /F /PID <pid>` on Windows,
+  `kill -- -<pgid>` elsewhere).
 - If a worktree directory was deleted by hand, run `git worktree prune`; the worktree for `forge/<ticket>` is
   created again when the ticket next needs it. If the branch only existed locally and was lost,
   `forge retry <ticket>` restarts the step.

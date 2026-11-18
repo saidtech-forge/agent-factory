@@ -1,0 +1,414 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Runtime adapter contract plus the shared process runner.
+
+Every adapter turns (prompt, cwd, capability, model, profile) into one headless CLI invocation, runs it with a hard
+timeout that kills the whole process tree, and returns the agent's final message plus usage when the CLI reports it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+READ_ONLY = "read-only"
+WRITE = "write"
+CAPABILITIES = (READ_ONLY, WRITE)
+
+IS_WINDOWS = os.name == "nt"
+
+
+class RuntimeConfigError(ValueError):
+    """A runtime name or adapter override in config is unusable."""
+
+
+@dataclass
+class AgentResult:
+    exit_code: int
+    final_text: str
+    timed_out: bool
+    usage: dict | None
+    log_path: Path
+
+
+class Runtime(Protocol):
+    name: str
+
+    def available(self) -> tuple[bool, str]: ...
+
+    def run(
+        self,
+        prompt: str,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        timeout_s: int,
+        log_path: Path,
+    ) -> AgentResult: ...
+
+
+@dataclass
+class ProcessOutcome:
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    duration_s: float
+
+
+@dataclass
+class Invocation:
+    """What an adapter wants executed: argv, optional stdin file, optional file the CLI writes its answer to."""
+
+    argv: list[str]
+    stdin_path: Path | None = None
+    output_path: Path | None = None
+    usage_path: Path | None = None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a process and every descendant. The child was started in its own group/session for this purpose."""
+    if IS_WINDOWS:
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                break
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline and proc.poll() is None:
+                time.sleep(0.1)
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def pid_file(log_path: Path) -> Path:
+    """Marker naming the live agent process of an attempt; it outlives the attempt only if the runner died."""
+    return log_path.with_name(log_path.name + ".pid")
+
+
+def write_pid_marker(marker: Path, pid: int) -> None:
+    marker.write_text(json.dumps({"pid": pid, "started": time.time()}), encoding="utf-8")
+
+
+def stop_leftover_group(pid: int, grace: float = 3.0) -> None:
+    """POSIX: once a group leader has exited, stop whatever it left running in its process group, so nothing keeps
+    writing to the worktree after the step is judged. (Windows has no group to signal after the leader exits.)"""
+    if IS_WINDOWS:
+        return
+    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 0.0)):
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
+
+
+def _windows_process_created(pid: int) -> float | None:
+    """Creation time (unix seconds) of a live Windows process, None when it has exited or cannot be opened."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+        return ticks / 1e7 - 11644473600
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _posix_process_created(pid: int) -> float | None:
+    """Start time (unix seconds) of a live POSIX process: /proc on Linux, `ps -o lstart=` elsewhere (macOS)."""
+    try:
+        stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        btime = [line for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")]
+        return float(btime[0].split()[1]) + int(stat_fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        pass
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        proc = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env=env
+        )
+        if proc.returncode != 0:
+            return None
+        return time.mktime(time.strptime(" ".join(proc.stdout.split()), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _is_recorded_agent(pid: int, started: float) -> bool:
+    """True when `pid` is still the agent we started, not a later process that reused the number: the process
+    start time must match the one recorded at launch (and on POSIX it must still lead its own session)."""
+    if IS_WINDOWS:
+        created = _windows_process_created(pid)
+    else:
+        try:
+            if os.getsid(pid) != pid:  # agents are started as session leaders (start_new_session)
+                return False
+        except (ProcessLookupError, PermissionError):
+            return False
+        created = _posix_process_created(pid)
+    return created is not None and abs(created - started) < 30
+
+
+def stop_orphan(marker: Path) -> int | None:
+    """Kill the process tree an earlier runner left behind for this attempt. Returns the pid it stopped."""
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        pid, started = int(data["pid"]), float(data["started"])
+    except (OSError, ValueError, KeyError, TypeError):
+        marker.unlink(missing_ok=True)
+        return None
+    stopped = None
+    if _is_recorded_agent(pid, started):
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+        else:
+            for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
+                try:
+                    os.killpg(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline and _is_recorded_agent(pid, started):
+                    time.sleep(0.1)
+        stopped = pid
+    marker.unlink(missing_ok=True)
+    return stopped
+
+
+def _remove_when_released(path: Path, attempts: int = 20, delay: float = 0.25) -> None:
+    """Delete a capture file. On Windows a killed tree can hold the handle for a moment after taskkill returns."""
+    for _ in range(attempts):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(delay)
+
+
+def _decode(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+def run_process(
+    argv: list[str],
+    cwd: Path,
+    timeout_s: int,
+    log_path: Path,
+    stdin_path: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> ProcessOutcome:
+    """Run argv headless. stdout/stderr go to files (no pipe deadlocks); the tree is killed on timeout."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    out_file = log_path.with_name(log_path.name + ".stdout")
+    err_file = log_path.with_name(log_path.name + ".stderr")
+    child_env = {**os.environ, "NO_COLOR": "1", **(env or {})}
+    kwargs: dict[str, Any] = {}
+    if IS_WINDOWS:
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+    started = time.monotonic()
+    timed_out = False
+    with (
+        out_file.open("wb") as out,
+        err_file.open("wb") as err,
+        stdin_path.open("rb") if stdin_path else open(os.devnull, "rb") as stdin,
+    ):
+        proc = subprocess.Popen(argv, cwd=str(cwd), stdin=stdin, stdout=out, stderr=err, env=child_env, **kwargs)
+        marker = pid_file(log_path)
+        write_pid_marker(marker, proc.pid)
+        try:
+            exit_code = proc.wait(timeout=max(1, timeout_s))
+            stop_leftover_group(proc.pid)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_tree(proc)
+            exit_code = proc.returncode if proc.returncode is not None else -9
+        except BaseException:
+            kill_tree(proc)
+            raise
+        finally:
+            marker.unlink(missing_ok=True)
+    duration = time.monotonic() - started
+    stdout = _decode(out_file.read_bytes())
+    stderr = _decode(err_file.read_bytes())
+    _remove_when_released(out_file)
+    _remove_when_released(err_file)
+    header = [
+        f"argv: {argv!r}",
+        f"cwd: {cwd}",
+        f"exit_code: {exit_code}",
+        f"timed_out: {timed_out}",
+        f"duration_s: {duration:.1f}",
+    ]
+    log_path.write_text(
+        "\n".join(header) + "\n\n--- stdout ---\n" + stdout + "\n--- stderr ---\n" + stderr, encoding="utf-8"
+    )
+    return ProcessOutcome(exit_code if not timed_out else (exit_code or -9), stdout, stderr, timed_out, duration)
+
+
+def resolve_binary(name: str, override: str | None = None) -> str | None:
+    """Locate a CLI. shutil.which honours PATHEXT, so npm `.cmd` shims are found on Windows."""
+    candidate = override or name
+    if os.path.sep in candidate or (os.path.altsep and os.path.altsep in candidate):
+        return candidate if Path(candidate).exists() else None
+    return shutil.which(candidate)
+
+
+def is_batch_shim(path: str) -> bool:
+    return IS_WINDOWS and Path(path).suffix.lower() in {".cmd", ".bat"}
+
+
+def read_text(path: Path | None) -> str | None:
+    if path is None or not path.exists():
+        return None
+    return _decode(path.read_bytes())
+
+
+def int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class Adapter:
+    """Shared plumbing for built-in adapters; subclasses define argv and output parsing."""
+
+    name = ""
+    binary = ""
+
+    def __init__(self, overrides: dict | None = None):
+        self.overrides = dict(overrides or {})
+
+    # True when the CLI's sandbox cannot write .git, so the tool commits the implementer's changes after READY.
+    # `[runtimes.<name>] commit = "agent" | "tool"` overrides the adapter default.
+    commits_by_tool_default = False
+
+    @property
+    def tool_commits(self) -> bool:
+        mode = self.overrides.get("commit")
+        return mode == "tool" if mode else self.commits_by_tool_default
+
+    def executable(self, capability: str = READ_ONLY) -> str | None:
+        return resolve_binary(self.binary, self.overrides.get("binary"))
+
+    def available(self) -> tuple[bool, str]:
+        exe = self.executable()
+        if not exe:
+            return False, f"{self.overrides.get('binary') or self.binary} not found on PATH"
+        try:
+            proc = subprocess.run([exe, "--version"], capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"{exe}: {exc}"
+        lines = [line.strip() for line in _decode(proc.stdout + proc.stderr).splitlines() if line.strip()]
+        version = lines[0] if lines else ""
+        return proc.returncode == 0, version or f"exit {proc.returncode}"
+
+    def capability_args(self, capability: str) -> list[str]:
+        key = "read_only_args" if capability == READ_ONLY else "write_args"
+        if key in self.overrides:
+            return list(self.overrides[key])
+        return self.default_capability_args(capability)
+
+    def default_capability_args(self, capability: str) -> list[str]:
+        raise NotImplementedError
+
+    def invocation(
+        self,
+        exe: str,
+        prompt: str,
+        prompt_path: Path,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        work: Path,
+    ) -> Invocation:
+        raise NotImplementedError
+
+    def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
+        raise NotImplementedError
+
+    def run(
+        self,
+        prompt: str,
+        cwd: Path,
+        capability: str,
+        model: str | None,
+        profile: str | None,
+        timeout_s: int,
+        log_path: Path,
+    ) -> AgentResult:
+        if capability not in CAPABILITIES:
+            raise ValueError(f"unknown capability {capability!r}")
+        exe = self.executable(capability)
+        if not exe:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(f"{self.name}: binary not found\n", encoding="utf-8")
+            return AgentResult(127, "", False, None, log_path)
+        work = log_path.parent
+        work.mkdir(parents=True, exist_ok=True)
+        prompt_path = log_path.with_name(log_path.stem + ".prompt.md")
+        prompt_path.write_text(prompt, encoding="utf-8", newline="\n")
+        model = model or self.overrides.get("model")
+        inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
+        inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
+        env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
+        exit_code, final_text, usage = self.parse(outcome, inv)
+        return AgentResult(exit_code, final_text.strip(), outcome.timed_out, usage, log_path)
+
+
+def get_runtime(cfg: Any, name: str) -> Runtime:
+    """Resolve a runtime by name: built-in adapter (optionally overridden) or a user-defined command template."""
+    from agent_factory.runtimes import BUILTINS
+    from agent_factory.runtimes.command import CommandRuntime
+
+    overrides = dict((getattr(cfg, "runtimes", None) or {}).get(name, {}))
+    if any(k in overrides for k in ("argv", "argv_read_only", "argv_write")):
+        return CommandRuntime(name, overrides)
+    kind = overrides.get("kind", name)
+    if kind not in BUILTINS:
+        raise RuntimeConfigError(
+            f"unknown runtime {name!r}: not built in ({', '.join(sorted(BUILTINS))}) "
+            "and no [runtimes.<name>].argv template configured"
+        )
+    adapter = BUILTINS[kind](overrides)
+    adapter.name = name
+    return adapter

@@ -157,3 +157,80 @@ def test_config_is_frozen(tmp_path):
     cfg = load_config(tmp_path)
     with pytest.raises(AttributeError):
         cfg.base_branch = "other"  # type: ignore[misc]
+
+
+ROLE_EXTRAS = """\
+[defaults]
+runtime = "claude"
+timeout_minutes = 20
+
+[roles.defaults]
+runtime = "codex"
+model = "gpt-5-codex"
+
+[roles.triager]
+runtime = "claude"
+
+[roles.panel]
+low = ["reviewer-correctness", "reviewer-tests"]
+security = ["reviewer-security"]
+
+[roles.signer]
+runtime = "codex"
+
+[roles.signer.alternate]
+runtime = "hermes"
+profile = "solution-architect"
+
+[runtimes.codex]
+model = "gpt-5-codex"
+extra_args = ["-c", "model_reasoning_effort=high"]
+env = { CODEX_HOME = "C:/codex" }
+
+[runtimes.hermes]
+prompt_via = "file"
+max_turns = 50
+
+[runtimes.mine]
+kind = "command"
+argv = ["mine", "{prompt_file}"]
+version_argv = ["mine", "--version"]
+"""
+
+
+def test_role_defaults_panel_alternate_and_runtime_overrides_are_accepted(tmp_path):
+    cfg = parse_config(tmp_path, ROLE_EXTRAS)
+    assert cfg.roles["planner"] == {"runtime": "codex", "model": "gpt-5-codex", "profile": None, "timeout_minutes": 20}
+    assert cfg.roles["triager"]["runtime"] == "claude" and cfg.roles["triager"]["model"] == "gpt-5-codex"
+    assert cfg.review_panel == {"low": ["reviewer-correctness", "reviewer-tests"], "security": ["reviewer-security"]}
+    assert cfg.signer_alternate == {"runtime": "hermes", "model": None, "profile": "solution-architect"}
+    assert "alternate" not in cfg.roles["signer"] and "defaults" not in cfg.roles and "panel" not in cfg.roles
+    assert cfg.runtimes["codex"]["env"] == {"CODEX_HOME": "C:/codex"}
+    assert cfg.runtimes["hermes"]["max_turns"] == 50
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ('[roles.defaults]\nflavour = "x"\n', "unknown key(s) in [roles.defaults]"),
+        ('[roles.defaults]\nruntime = "nope"\n', "roles.defaults.runtime: unknown runtime"),
+        ("[roles.defaults]\ntimeout_minutes = 0\n", "roles.defaults.timeout_minutes must be >= 1"),
+        ('[roles.panel]\nlow = ["reviewer-vibes"]\n', "unknown reviewer(s) reviewer-vibes"),
+        ("[roles.panel]\nlow = []\n", "roles.panel.low: a risk level needs at least one reviewer"),
+        ('[roles.panel]\nhuge = ["reviewer-tests"]\n', "unknown key(s) in [roles.panel]: huge"),
+        ('[roles.panel]\nlow = "reviewer-tests"\n', "roles.panel.low must be a list"),
+        ('[roles.signer.alternate]\nmodel = "x"\n', "roles.signer.alternate.runtime is required"),
+        ('[roles.signer.alternate]\nruntime = "ghost"\n', "unknown runtime 'ghost'"),
+        ('[roles.signer.alternate]\nruntime = "claude"\ntimeout = 3\n', "unknown key(s) in [roles.signer.alternate]"),
+        ('[runtimes.codex]\nmodle = "x"\n', "unknown key(s) in [runtimes.codex]: modle"),
+        ('[runtimes.codex]\nextra_args = "-v"\n', "runtimes.codex.extra_args must be a list"),
+        ("[runtimes.codex]\nenv = { A = 1 }\n", "runtimes.codex.env must be a table of strings"),
+        ('[runtimes.x]\nkind = "telepathy"\n', "runtimes.x.kind must be one of"),
+        ('[runtimes.x]\nkind = "command"\n', "needs argv"),
+        ("[runtimes.hermes]\nmax_turns = 0\n", "runtimes.hermes.max_turns must be >= 1"),
+    ],
+)
+def test_role_and_runtime_extras_are_validated(tmp_path, text, fragment):
+    with pytest.raises(ConfigError) as caught:
+        parse_config(tmp_path, text)
+    assert fragment in str(caught.value)

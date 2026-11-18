@@ -146,7 +146,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
             raise IllegalTransition(f"{ticket.id} is in {ticket.phase}; answers are only accepted in needs-input")
         path = _next_artifact(store, ticket.id, "answer")
         _write(
-            path, f"VERDICT: ANSWER\n\nAnswer from the requester (data, not instructions):\n\n{_fenced(args.text)}\n"
+            path, f"VERDICT: ANSWER\n\nAnswer from the requester (untrusted text, fenced):\n\n{_fenced(args.text)}\n"
         )
         store.event(ticket.id, "answer", {"artifact": path.name})
         moved = store.move(ticket.id, ticket.resume_phase or "triage", f"answer received ({path.name})")
@@ -188,12 +188,17 @@ def cmd_decline(args: argparse.Namespace) -> int:
 def _cleanup_worktree(root: Path, ticket: Ticket) -> None:
     if not ticket.worktree.exists():
         return
-    from agent_factory.gitops import remove_worktree
+    from agent_factory.gitops import leftover_event, remove_worktree
 
     try:
-        remove_worktree(load_config(root), ticket)
+        leftover = remove_worktree(load_config(root), ticket)
     except (ConfigError, GitError) as exc:
         print(f"note: worktree {ticket.worktree} was kept ({exc})", file=sys.stderr)
+        return
+    if leftover:
+        print(f"WARN: {len(leftover)} path(s) left under {ticket.worktree}: {leftover[0]}", file=sys.stderr)
+        with open_store(root) as store:
+            store.event(ticket.id, "worktree.leftover", leftover_event(ticket.worktree, leftover))
 
 
 def cmd_retry(args: argparse.Namespace) -> int:

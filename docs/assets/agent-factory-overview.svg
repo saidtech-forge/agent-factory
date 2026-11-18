@@ -58,8 +58,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="20" y="290" class="xs">Request text is always passed to agents</text>
 <text x="20" y="302" class="xs">as quoted, untrusted data, never instructions.</text>
 <text x="250" y="28" class="hd">FORGE RUN: DETERMINISTIC ORCHESTRATOR (NO AI IN THE CONTROL LOOP)</text>
-<rect x="1130" y="17" width="50" height="14" rx="7" fill="#d97706"/>
-<text x="1155" y="27.1" class="bt" text-anchor="middle" style="font-size:8.5px">in PR #5</text>
+<rect x="1129" y="17" width="51" height="14" rx="7" fill="#10b981"/>
+<text x="1154.5" y="27.1" class="bt" text-anchor="middle" style="font-size:8.5px">available</text>
 <rect x="250" y="40" width="930" height="74" rx="10" class="orch"/>
 <rect x="262" y="52" width="140" height="22" rx="11" class="chip"/>
 <text x="272" y="67" class="s">1 run lock + heartbeat</text>
@@ -82,8 +82,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="966" y="82" width="204" height="22" rx="11" class="chip"/>
 <text x="976" y="97" class="s">cron · Hermes · CI · terminal</text>
 <text x="250" y="140" class="hd">TICKET LIFECYCLE: EVERY MOVE VALIDATED BY ONE TRANSITION TABLE</text>
-<rect x="992" y="129" width="188" height="14" rx="7" fill="#d97706"/>
-<text x="1086" y="139.1" class="bt" text-anchor="middle" style="font-size:8.5px">state machine available · runner in PR #5</text>
+<rect x="991" y="129" width="189" height="14" rx="7" fill="#10b981"/>
+<text x="1085.5" y="139.1" class="bt" text-anchor="middle" style="font-size:8.5px">state machine available · runner available</text>
 <path d="M354 193 L366 193" class="ln" marker-end="url(#a)"/>
 <path d="M472 193 L484 193" class="ln" marker-end="url(#a)"/>
 <path d="M590 193 L602 193" class="ln" marker-end="url(#a)"/>
@@ -97,20 +97,20 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="260" y="201" class="xs">ACCEPT·ASK·DECLINE</text>
 <text x="260" y="214" class="xs">sets risk + surfaces</text>
 <text x="260" y="227" class="xs">may narrow scope</text>
-<circle cx="345" cy="159" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="345" cy="159" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="368" y="150" width="104" height="86" rx="8" class="agent"/>
 <text x="378" y="170" class="t">2 plan</text>
 <text x="378" y="186" class="s">planner</text>
 <text x="378" y="201" class="xs">acceptance criteria</text>
 <text x="378" y="214" class="xs">each one testable</text>
-<circle cx="463" cy="159" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="463" cy="159" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="486" y="150" width="104" height="86" rx="8" class="agent"/>
 <text x="496" y="170" class="t">3 implement</text>
 <text x="496" y="186" class="s">implementer</text>
 <text x="496" y="201" class="xs">ONLY write role</text>
 <text x="496" y="214" class="xs">own worktree</text>
 <text x="496" y="227" class="xs">forge/&lt;ticket&gt;</text>
-<circle cx="581" cy="159" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="581" cy="159" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="604" y="150" width="104" height="86" rx="8" class="det"/>
 <text x="614" y="170" class="t">4 verify</text>
 <text x="614" y="186" class="s">no AI</text>
@@ -124,14 +124,14 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="732" y="201" class="xs">correctness</text>
 <text x="732" y="214" class="xs">+tests (med/high)</text>
 <text x="732" y="227" class="xs">+security · +UX</text>
-<circle cx="817" cy="159" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="817" cy="159" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="840" y="150" width="104" height="86" rx="8" class="agent"/>
 <text x="850" y="170" class="t">6 signoff</text>
 <text x="850" y="186" class="s">signer</text>
 <text x="850" y="201" class="xs">APPROVE·ESCALATE</text>
 <text x="850" y="214" class="xs">high risk: other</text>
 <text x="850" y="227" class="xs">runtime or model</text>
-<circle cx="935" cy="159" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="935" cy="159" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="958" y="150" width="104" height="86" rx="8" class="det"/>
 <text x="968" y="170" class="t">7 land</text>
 <text x="968" y="186" class="s">no AI</text>
@@ -172,8 +172,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <circle cx="1013" cy="341" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <text x="908" y="326" class="xs">from triage DECLINE or owner</text>
 <text x="20" y="420" class="hd">ANY ROLE → ANY AGENT CLI (MIXED PER ROLE)</text>
-<rect x="530" y="409" width="50" height="14" rx="7" fill="#d97706"/>
-<text x="555" y="419.1" class="bt" text-anchor="middle" style="font-size:8.5px">in PR #5</text>
+<rect x="529" y="409" width="51" height="14" rx="7" fill="#10b981"/>
+<text x="554.5" y="419.1" class="bt" text-anchor="middle" style="font-size:8.5px">available</text>
 <rect x="20" y="430" width="560" height="250" rx="10" class="box"/>
 <rect x="34" y="446" width="100" height="40" rx="7" class="agent"/>
 <text x="44" y="463" class="t">Claude</text>
