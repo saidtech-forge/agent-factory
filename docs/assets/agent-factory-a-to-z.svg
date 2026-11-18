@@ -99,8 +99,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="1079" y="68" class="t">Runtimes</text>
 <text x="1146" y="68" class="xs">cost and tokens captured</text>
 <text x="1079" y="82" class="xs">Claude · Codex · Hermes · OpenCode · your own CLI</text>
-<rect x="1311" y="56" width="50" height="14" rx="7" fill="#d97706"/>
-<text x="1336" y="66.1" class="bt" text-anchor="middle" style="font-size:8.5px">in PR #5</text>
+<rect x="1310" y="56" width="51" height="14" rx="7" fill="#10b981"/>
+<text x="1335.5" y="66.1" class="bt" text-anchor="middle" style="font-size:8.5px">available</text>
 <rect x="1069" y="94" width="297" height="38" rx="7" class="des"/>
 <text x="1079" y="110" class="t">Agent groups</text>
 <text x="1170" y="110" class="xs">runtime + model + profile</text>
@@ -120,8 +120,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="20" y="210" width="1360" height="270" rx="12" class="box"/>
 <text x="34" y="232" class="L">E</text>
 <text x="54" y="232" class="t">Ticket lifecycle, one isolated worktree and branch per ticket</text>
-<rect x="1170" y="219" width="200" height="16" rx="8" fill="#d97706"/>
-<text x="1270" y="230.2" class="bt" text-anchor="middle" style="font-size:9px">state machine available · runner in PR #5</text>
+<rect x="1168" y="219" width="202" height="16" rx="8" fill="#10b981"/>
+<text x="1269" y="230.2" class="bt" text-anchor="middle" style="font-size:9px">state machine available · runner available</text>
 <path d="M180 295 L200 295" class="ln" marker-end="url(#a)"/>
 <path d="M342 295 L362 295" class="ln" marker-end="url(#a)"/>
 <path d="M504 295 L524 295" class="ln" marker-end="url(#a)"/>
@@ -202,8 +202,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="20" y="500" width="440" height="250" rx="10" class="box"/>
 <text x="34" y="522" class="L">F</text>
 <text x="54" y="522" class="t">Safety rules that hold in every step</text>
-<rect x="344" y="509" width="106" height="16" rx="8" fill="#d97706"/>
-<text x="397" y="520.2" class="bt" text-anchor="middle" style="font-size:9px">available + in PR #5</text>
+<rect x="394" y="509" width="56" height="16" rx="8" fill="#10b981"/>
+<text x="422" y="520.2" class="bt" text-anchor="middle" style="font-size:9px">available</text>
 <text x="34" y="546" class="t">Read-only steps are enforced twice</text>
 <text x="34" y="561" class="s">tool limits (Codex read-only sandbox, Claude without write</text>
 <text x="34" y="575" class="s">tools, no user MCP servers) + a git snapshot before and after</text>
@@ -260,8 +260,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="20" y="770" width="1360" height="96" rx="12" class="orch"/>
 <text x="34" y="792" class="L">I</text>
 <text x="54" y="792" class="t">forge run: the orchestrator. Plain code, no AI in the control loop. Runs from a terminal, cron, Hermes or CI</text>
-<rect x="1316" y="779" width="54" height="16" rx="8" fill="#d97706"/>
-<text x="1343" y="790.2" class="bt" text-anchor="middle" style="font-size:9px">in PR #5</text>
+<rect x="1314" y="779" width="56" height="16" rx="8" fill="#10b981"/>
+<text x="1342" y="790.2" class="bt" text-anchor="middle" style="font-size:9px">available</text>
 <rect x="34" y="806" width="150" height="22" rx="11" class="chip"/>
 <text x="46" y="821" class="s">lock + heartbeat</text>
 <rect x="192" y="806" width="150" height="22" rx="11" class="chip"/>
@@ -305,7 +305,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
 <text x="714" y="1004" class="s">Plan: 0/37 tasks done · phase 0 0/6 · groups 0/6 · skills 0/6 · JEV 0/7 · Council 0/6 · MOS connector 0/6</text>
-<text x="714" y="1020" class="xs">Next: merge PR #5 (runtimes, runner, sandbox, orchestrator); build JEV, groups, skills, Council, MOS connector, phase 0</text>
+<text x="714" y="1020" class="xs">Next: build JEV, groups, skills, Council, MOS connector, phase 0</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>
 <text x="20" y="9" class="xs">AI agent step</text>
