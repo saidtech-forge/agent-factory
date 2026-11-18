@@ -142,7 +142,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="212" y="312" class="xs">criteria, files, risks</text>
 <rect x="364" y="248" width="140" height="94" rx="8" class="agent"/>
 <text x="374" y="267" class="t">3 Implement</text>
-<text x="374" y="283" class="s">the only writer</text>
+<text x="374" y="283" class="s">writes the worktree</text>
 <text x="374" y="299" class="xs">code + tests together</text>
 <text x="374" y="312" class="xs">BLOCKED after 2 tries</text>
 <text x="374" y="325" class="xs">at the same error</text>
