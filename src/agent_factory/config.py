@@ -215,6 +215,8 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         unknown = sorted(set(names) - reviewers)
         if unknown:
             raise reader.fail(f"roles.panel.{key}: unknown reviewer(s) {', '.join(unknown)}")
+        if key in ("low", "medium", "high") and not names:
+            raise reader.fail(f"roles.panel.{key}: a risk level needs at least one reviewer")
         review_panel[key] = names
     signer_alternate = None
     signer_table = raw_roles.get("signer")

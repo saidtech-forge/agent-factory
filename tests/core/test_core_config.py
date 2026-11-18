@@ -216,6 +216,7 @@ def test_role_defaults_panel_alternate_and_runtime_overrides_are_accepted(tmp_pa
         ('[roles.defaults]\nruntime = "nope"\n', "roles.defaults.runtime: unknown runtime"),
         ("[roles.defaults]\ntimeout_minutes = 0\n", "roles.defaults.timeout_minutes must be >= 1"),
         ('[roles.panel]\nlow = ["reviewer-vibes"]\n', "unknown reviewer(s) reviewer-vibes"),
+        ("[roles.panel]\nlow = []\n", "roles.panel.low: a risk level needs at least one reviewer"),
         ('[roles.panel]\nhuge = ["reviewer-tests"]\n', "unknown key(s) in [roles.panel]: huge"),
         ('[roles.panel]\nlow = "reviewer-tests"\n', "roles.panel.low must be a list"),
         ('[roles.signer.alternate]\nmodel = "x"\n', "roles.signer.alternate.runtime is required"),

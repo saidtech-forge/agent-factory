@@ -281,6 +281,14 @@ def test_stop_orphan_ignores_dead_and_reused_pids(tmp_path):
     finally:
         stranger.kill()
         stranger.wait()
+    leader = _sleeper(own_group=True)  # leads its own group/session, but started long after the recorded time
+    try:
+        marker.write_text(json.dumps({"pid": leader.pid, "started": 0}), encoding="utf-8")
+        assert stop_orphan(marker) is None
+        assert leader.poll() is None, "a reused pid that leads a session is still checked by start time"
+    finally:
+        leader.kill()
+        leader.wait()
     marker.write_text("not json", encoding="utf-8")
     assert stop_orphan(marker) is None and not marker.exists()
 

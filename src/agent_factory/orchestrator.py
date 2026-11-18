@@ -419,6 +419,8 @@ class Orchestrator:
     def step_review(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
         panel = roles.panel_for(self.cfg, ticket)
+        if not panel:
+            return self.needs_owner(store, ticket, f"no reviewers configured for risk {ticket.risk or 'medium'}")
         with ThreadPoolExecutor(max_workers=len(panel), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
         store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})

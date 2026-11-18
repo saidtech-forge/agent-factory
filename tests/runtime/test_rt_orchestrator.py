@@ -349,6 +349,14 @@ def test_recovery_stops_an_agent_that_outlived_its_runner(project):
     assert event["data"] == {"attempt": attempt, "pid": agent_proc.pid}
 
 
+def test_empty_review_panel_needs_the_owner(project, monkeypatch):
+    from agent_factory import roles
+
+    monkeypatch.setattr(roles, "panel_for", lambda cfg, ticket: [])
+    code, store, ticket, _, _ = start(project, {"implementer": [GOOD]})
+    assert ticket.phase == "needs-owner" and "no reviewers configured" in ticket.note
+
+
 def test_doctor_failure_exits_2(project):
     Doctor.result = 2
     code, _, ticket, _, _ = start(project, {})

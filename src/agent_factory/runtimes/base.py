@@ -129,15 +129,39 @@ def _windows_process_created(pid: int) -> float | None:
         kernel32.CloseHandle(handle)
 
 
+def _posix_process_created(pid: int) -> float | None:
+    """Start time (unix seconds) of a live POSIX process: /proc on Linux, `ps -o lstart=` elsewhere (macOS)."""
+    try:
+        stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        btime = [line for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")]
+        return float(btime[0].split()[1]) + int(stat_fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        pass
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        proc = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env=env
+        )
+        if proc.returncode != 0:
+            return None
+        return time.mktime(time.strptime(" ".join(proc.stdout.split()), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def _is_recorded_agent(pid: int, started: float) -> bool:
-    """True when `pid` is still the agent we started, not a later process that reused the number."""
+    """True when `pid` is still the agent we started, not a later process that reused the number: the process
+    start time must match the one recorded at launch (and on POSIX it must still lead its own session)."""
     if IS_WINDOWS:
         created = _windows_process_created(pid)
-        return created is not None and abs(created - started) < 30
-    try:
-        return os.getsid(pid) == pid  # agents are started as session leaders (start_new_session)
-    except (ProcessLookupError, PermissionError):
-        return False
+    else:
+        try:
+            if os.getsid(pid) != pid:  # agents are started as session leaders (start_new_session)
+                return False
+        except (ProcessLookupError, PermissionError):
+            return False
+        created = _posix_process_created(pid)
+    return created is not None and abs(created - started) < 30
 
 
 def stop_orphan(marker: Path) -> int | None:
