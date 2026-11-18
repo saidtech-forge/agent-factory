@@ -183,7 +183,6 @@ stateDiagram-v2
     class verify designed
     %% factory-status:end
 ```
-<!-- factory-diagram:ticket-lifecycle:end -->
 
 <sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
 <!-- factory-diagram:ticket-lifecycle:end -->
@@ -660,7 +659,16 @@ flowchart LR
     DEF --> REC
     REC["decision record: value, rule_id, decided_by, rules hash"] --> J11["J11 deterministic replay and zero-LLM check"]
     REC --> J12["J12 forge jev report and board metrics"]
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class J10,J11,J12,J8,J9 designed
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
 <!-- factory-diagram:jev-decision:end -->
 
 Node ids are the Phase 3 task ids (section 11).
@@ -914,10 +922,12 @@ itself; the report is read-only.
 
 ## 7. Council
 
-[![Council seats are personas chosen by the ticket's topic](../assets/council-personas.png)](../assets/council-personas.html)
+[![Council seats are personas chosen by the ticket's topic](../assets/council-personas.svg)](../assets/council-personas.html)
 
-Owner-approved overview of this section (source: [docs/assets/council-personas.html](../assets/council-personas.html)).
-It shows the 7.2 example config on a high-risk API + schema ticket.
+Owner-approved overview of this section, generated with live status by `python scripts/render_factory_diagram.py`
+from [scripts/diagram_templates/council_personas.py](../../scripts/diagram_templates/council_personas.py) (layout
+source: [docs/assets/council-personas.html](../assets/council-personas.html)). It shows the 7.2 example config on a
+high-risk API + schema ticket.
 
 ### 7.1 Concept
 
@@ -1109,7 +1119,16 @@ flowchart TD
     P4_6 --> P4_4["P4.4 pure tally: required seats, scoped veto, 2/3, tie"]
     P4_4 --> OUT["APPROVE, CHANGES, ESCALATE, tie or no quorum"]
     P4_4 --> P4_8["P4.8 board card, PR dissent, forge council"]
+    %% factory-status:start (generated from docs/assets/factory-status.toml; do not edit)
+    classDef available fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+    classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
+    class P4_1,P4_2,P4_3,P4_4,P4_5,P4_6,P4_7,P4_8 designed
+    %% factory-status:end
 ```
+
+<sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
 <!-- factory-diagram:council-flow:end -->
 
 The flow above is the textual counterpart of the overview image; node ids follow the Phase 4 task ids (section 11).
@@ -1864,10 +1883,9 @@ flowchart LR
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
     class BOARD,CLI,LAND,STATE available
     class AGENT,ORCH,ROLES,RT inpr
-    class BUDGET,COUNCIL,GROUPS,JEV,MOS,PROTO,SKILLS designed
+    class BUDGET,GROUPS,JEV,MOS,P4_1,P4_2,P4_3,P4_4,PROTO,SKILLS designed
     %% factory-status:end
 ```
-<!-- factory-diagram:component-layout:end -->
 
 <sub>Live status from [factory-status.toml](../assets/factory-status.toml): green = available on main · amber = built, in an open PR · blue = partly built · grey dashed = designed, not built yet. Regenerate with <code>python scripts/render_factory_diagram.py</code>.</sub>
 <!-- factory-diagram:component-layout:end -->

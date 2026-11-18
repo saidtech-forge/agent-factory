@@ -129,7 +129,12 @@ def _roster(c: Canvas, ctx) -> None:
             "det",
             "jev",
             "JEV route",
-            ("template: critical", "model tier: heavy thinker", "council: replaces signer", "budget: $3 / ticket"),
+            (
+                "template: critical",
+                "model tier: heavy thinker",
+                "council-needed: yes (rule, no LLM)",
+                "budget: $3 / ticket",
+            ),
             "",
         ),
         (
@@ -319,7 +324,7 @@ def _tally(c: Canvas, ctx) -> None:
     for y, line in (
         (480, "Budget: roster cost estimated before seats run; over"),
         (492, "$1.50 or the ticket/run/day budget → drop advisory,"),
-        (504, "then optional seats; required over → needs-owner."),
+        (504, "label, optional seats; never below quorum."),
     ):
         t(932, y, "xs", line)
     t(932, 522, "xs", "Seats are read-only: native tool limits + a")
@@ -346,7 +351,7 @@ def _strip(c: Canvas, ctx) -> None:
     sign = ctx.status("signoff")
     c.box(598, 616, 280, 40, "agent", sign, rx=7, extra=' style="stroke-width:2.4"')
     t(610, 633, "t", "sign-off")
-    t(610, 648, "xs", "low/medium risk: one signer · high risk or security: the Council")
+    t(610, 648, "xs", "one signer, or the Council when a JEV rule says so (no LLM)")
     c.dot(869, 625, sign)
     for x in (116, 226, 350, 460, 584, 878, 988):
         c.path(f"M{x} 636 L{x + 12} 636", arrow="a")
@@ -356,15 +361,15 @@ def _strip(c: Canvas, ctx) -> None:
         20,
         720,
         "s",
-        "Appeal: on a low/medium-risk ticket, if the single signer says ESCALATE, the Council is convened "
-        "as an appeal before it goes to you.",
+        "Council-needed rules: high risk, security surface, protected, migration or money paths, signer "
+        "ESCALATE (appeal), split review at the cycle limit.",
     )
     t(
         20,
         738,
         "s",
         "Roster rules and personas are snapshotted with the route and the roster is saved: later config "
-        "edits never change a ticket in flight; a later council can only add seats.",
+        "edits never change a ticket in flight; saved required seats stay required.",
     )
     c.raw('<g transform="translate(20,750)">')
     for x, cls, label in (
