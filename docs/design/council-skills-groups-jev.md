@@ -12,6 +12,8 @@ Owner decisions this design implements:
    OS is reachable only through an **optional connector** (section 9). Agent Factory must work fully without Mahmoud OS;
    the connector is never a hard dependency, never imported unless enabled, and every connector call falls back to the
    built-in implementation.
+3. The owner's answers of 2026-11-18 to this design's open questions are recorded as decisions D1-D5 (section 11.2)
+   and proposed defaults P1-P6 (section 11.3); every section below already implements them.
 
 Clean-room note: this design is written from SPEC.md, the Agent Factory PR heads listed above, and the owner's own
 Mahmoud OS repository read only for concepts and API surfaces (cited as `MOS path:line` at commit `08c89ca`). No Mahmoud
@@ -55,7 +57,7 @@ means `services/api/src/dynamic_factory/bridge/routes.py` line 155 in Mahmoud OS
 |---|---|---|---|
 | Agent groups | Signer and council independence is checked against the member that actually implemented, not the configured one | Cheapest-capable member per role; no wasted retries on a provider that is rate-limited or out of credit | A run stops with every ticket in `needs-owner` because one subscription hit its cap (OpenCode keeps retrying "Insufficient balance" until killed by timeout: AF pr5:docs/RUNTIMES-facts.md:88-91); a high-risk ticket is "independently" signed by the same model that wrote it after a silent fallback |
 | Skill search | Each role gets the owner's relevant procedures (TDD, security review, framework rules) instead of none or all | Only the top few skills are included, under a character budget, instead of whole libraries | Agents ignore project conventions that already exist as skills; prompts bloated with 40+ skill bodies; the owner cannot tell which guidance an attempt received |
-| JEV routing | High-risk or unexpectedly large changes get the stricter template; templates can add reviewers or a council | Low-risk docs/chore tickets run on cheap groups with a small budget and fewer cycles | One pipeline for everything: expensive models on typo fixes, or cheap models on security changes; runaway spend on a ticket that loops |
+| JEV routing | High-risk or unexpectedly large changes get the stricter template; templates can add reviewers or a council; decisions that need a heavy thinker get the strongest model | Low-risk docs/chore tickets run on cheap groups with a small budget and fewer cycles; small actions and monitoring get the cheapest capable model | One pipeline for everything: expensive models on typo fixes, or cheap models on security changes; runaway spend on a ticket that loops |
 | Council | Several diverse models vote on high-risk or contested tickets; dissent is recorded | Used only on configured triggers and under a cost cap; replaces, rather than adds to, an escalation the owner would otherwise have to read in full | A single signer's mistake lands a risky change, or a single signer's caution escalates a sound change; split review panels at the cycle limit all land on the owner's desk |
 
 ---
@@ -91,7 +93,7 @@ role named `panel` and the key `alternate` (AF pr3:config.py:49, 168-172). Phase
    classifier, council seat) receives an enumerated candidate list and must answer with a verdict line naming members
    of that list. Anything else is an invalid artifact and the deterministic answer is used.
 2. **Pure deciders.** Each extension has one pure function at its core: `route(facts, cfg) -> RouteDecision`,
-   `select_member(group, role, ticket, health, cursor) -> Member`, `rank_skills(index, query, cfg) -> list[Hit]`,
+   `select_member(group, role, weight, ticket, health, cursor) -> Member`, `rank_skills(index, query, cfg) -> list[Hit]`,
    `tally(ballots, rule) -> CouncilOutcome`. They take the clock as an argument. Tests drive them table-first.
 3. **Record before acting.** The decision is written as an artifact and an event before the step that uses it runs, so
    a crash between deciding and acting replays the same decision (ARCHITECTURE §7 "crash safety").
@@ -114,7 +116,7 @@ No new phases and no new transitions are required. The table maps each hook to a
 
 | Hook | Phase | Existing transition used | What changes |
 |---|---|---|---|
-| JEV route decided | `triage` (ACCEPT branch) | `triage → plan` | Before moving, compute facts and route; store `tickets.route`, write `route.md`, event `route.decided` |
+| JEV route decided | `triage` (ACCEPT branch) | `triage → plan` | Before moving, compute facts, the route (template and per-role task weight); store `tickets.route`, write `route.md`, event `route.decided` |
 | JEV route upgrade | `verify` (green) | `verify → review` | Diffstat checked against template thresholds; upgrades repeat until the resulting template has no exceeded threshold, before the panel is chosen (6.4) |
 | Budget exhausted | any active phase | `<phase> → needs-owner` | Preflight in `run_role` refuses to start an attempt over the ticket or run budget |
 | Group fallback | any agent phase | none (stays in phase) | Next healthy member tried inside the same step; if none is healthy the ticket WAITs with `next_check_at` |
@@ -190,24 +192,24 @@ policy = "priority"            # priority | round-robin | cheapest
 sticky = true                  # implementer keeps the same member across cycles while it is healthy
 max_fallbacks = 2              # extra members tried within one attempt slot
 members = [
-  { name = "codex-sol",   runtime = "codex",    model = "gpt-6.1-sol",                       provider = "openai",    cost_rank = 3 },
-  { name = "claude-opus", runtime = "claude",   model = "opus",                              provider = "anthropic", cost_rank = 4 },
-  { name = "oc-free",     runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode",  cost_rank = 0 },
+  { name = "codex-sol",   runtime = "codex",    model = "gpt-6.1-sol",                       provider = "openai",    cost_rank = 3, tier = "heavy" },
+  { name = "claude-opus", runtime = "claude",   model = "opus",                              provider = "anthropic", cost_rank = 4, tier = "heavy" },
+  { name = "oc-free",     runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode",  cost_rank = 0, tier = "light" },
 ]
 
 [groups.reviewers]
 policy = "cheapest"
 members = [
-  { name = "hermes-sonnet", runtime = "hermes", profile = "claude-sonnet", provider = "anthropic", cost_rank = 2 },
-  { name = "codex-mini",    runtime = "codex",  model = "gpt-6.1-mini",   provider = "openai",    cost_rank = 1 },
+  { name = "hermes-sonnet", runtime = "hermes", profile = "claude-sonnet", provider = "anthropic", cost_rank = 2, tier = "standard" },
+  { name = "codex-mini",    runtime = "codex",  model = "gpt-6.1-mini",   provider = "openai",    cost_rank = 1, tier = "light" },
 ]
 
 [groups.signers]
 policy = "priority"
 diversity = "provider"         # model | runtime | provider: how "different from the implementer" is judged
 members = [
-  { name = "hermes-architect", runtime = "hermes", profile = "solution-architect", provider = "openai" },
-  { name = "claude-sonnet",    runtime = "claude", model = "sonnet",               provider = "anthropic" },
+  { name = "hermes-architect", runtime = "hermes", profile = "solution-architect", provider = "openai",    tier = "heavy" },
+  { name = "claude-sonnet",    runtime = "claude", model = "sonnet",               provider = "anthropic", tier = "heavy" },
 ]
 
 [roles.implementer]
@@ -228,7 +230,8 @@ rate_limit = ["usage limit reached"]
 Validation (config load, fail with `ConfigError`): member names unique across all groups; `runtime` known
 (`BUILTIN_RUNTIMES` or `[runtimes.<name>]`, AF pr3:config.py:153); a role may set `group` or `runtime/model/profile`,
 not both; `policy`, `diversity` from the enums; signature patterns compile as regular expressions; `max_fallbacks` 0-5.
-`provider` defaults to the runtime name. `cost_rank` is an integer, lower is cheaper; an optional
+`provider` defaults to the runtime name. `tier` is the member's capability, `light | standard | heavy` (default
+`standard`), used with the route's task weight (5.3, 6.4). `cost_rank` is an integer, lower is cheaper; an optional
 `price = { input_per_mtok = 3.0, output_per_mtok = 15.0 }` feeds the budget meter (section 6.7).
 
 ### 5.3 Selection policy (deterministic)
@@ -238,6 +241,11 @@ Inputs: group, role, ticket, `member_health` rows, `group_cursor` row, implement
 1. Candidates = members in listed order, minus members whose health is `blocked` (auth, until an owner reset), minus
    members whose health is `cooling` with `until > now`, minus members failing the diversity rule for this role
    (signer and council seats only, 5.5).
+   Task weight from the route (6.4) then narrows the choice: `heavy` keeps only candidates of the highest `tier` among
+   the group's members that pass the diversity rule (healthy or not), so the strongest model is used; if all of those
+   are cooling the step WAITs (5.4) rather than silently using a weaker tier. `light` replaces the group's policy with
+   `cheapest` (lowest `cost_rank`), so small actions and monitoring run on the lowest-cost member. `standard` changes
+   nothing.
 2. `sticky` (implementer only): if the ticket's last `ok` implementer attempt used a member that is still a candidate,
    pick it. Context continuity across cycles matters more than spreading load.
 3. Policy:
@@ -247,7 +255,7 @@ Inputs: group, role, ticket, `member_health` rows, `group_cursor` row, implement
    - `cheapest`: lowest `cost_rank`, ties broken by list order.
 4. No candidate → section 5.4 (WAIT or `needs-owner`).
 
-The chosen member is written to `attempts.member` and event `group.selected {role, group, member, policy, skipped:[...]}`.
+The chosen member is written to `attempts.member` and event `group.selected {role, group, weight, member, policy, skipped:[...]}`.
 
 ### 5.4 Failure classification and fallback
 
@@ -332,16 +340,26 @@ with `role = implementer` and `outcome = ok` for this ticket. Rules:
 
 ---
 
-## 6. JEV routing (ticket → pipeline template) and budgets
+## 6. JEV: cost-aware routing (ticket → pipeline template + model tier) and budgets
 
 ### 6.1 Concept
 
-"JEV" is the owner's name for the request router in Mahmoud OS: deterministic rules first, a bounded model fallback
-only for real ambiguity, an explanation, and escalation instead of guessing (MOS plans/mahmoud-os-master-blueprint-v2.1.2.md:248-262;
-implementation MOS bridge/classifier.py:65-117). Agent Factory's lighter version classifies each **ticket** after triage
-into **facts** (type, size, risk, surfaces, labels) and maps the facts to a **pipeline template**: which group runs
-each role, which extra reviewers join the baseline panel, how signoff is done (signer, council, both), how many skills
-each role gets, `max_cycles`, and the ticket's budget.
+JEV is the owner's cost-aware router (decision D5). In the owner's words: "JEV is for small rules and pre-defined
+rules; for decisions that need a heavy thinker it selects the best (strongest) model; for a small action or monitoring
+something it selects the lowest-cost one to save money." The owner defines JEV by this function rather than as an
+acronym. The Mahmoud OS request router has the same shape: deterministic rules first, a bounded model fallback only for
+real ambiguity, an explanation, and escalation instead of guessing (MOS plans/mahmoud-os-master-blueprint-v2.1.2.md:248-262;
+implementation MOS bridge/classifier.py:65-117).
+
+Agent Factory's lighter version classifies each **ticket** after triage into **facts** (type, size, risk, surfaces,
+labels) and, from pre-defined rules only, produces two outputs:
+
+1. A **pipeline template**: which group runs each role, which extra reviewers join the baseline panel, how signoff is
+   done (signer, council, both), how many skills each role gets, `max_cycles`, and the ticket's budget.
+2. A **model tier per role by task weight**: `heavy` for decisions that need a heavy thinker (planning, signoff,
+   council seats), which selects the strongest member of the role's group; `light` for small actions and monitoring
+   (triage, the router, the skill ranker; implementation on tiny tickets in the `lean` template), which selects the
+   cheapest member; `standard` for the rest, which keeps the group's own policy (5.3).
 
 Differences from the Mahmoud OS router, on purpose:
 
@@ -380,6 +398,16 @@ classifier = false               # optional router agent, only used when on_ambi
 "size/XS" = { size = "xs" }
 "size/L" = { size = "l" }
 
+[jev.weight]                     # task weight per role → model tier (6.4); templates may override with `weight`
+triage = "light"
+router = "light"
+skill-ranker = "light"
+planner = "heavy"
+implementer = "standard"
+"reviewer-*" = "standard"
+signer = "heavy"
+council = "heavy"
+
 [jev.templates.lean]
 order = 20                       # lower = stricter; duplicate orders are a config error
 trust_labels = true
@@ -387,9 +415,10 @@ match = { risk = ["low"], size = ["xs", "s"], type = ["docs", "chore", "test", "
 groups = { implementer = "cheap-coders", planner = "reviewers", "reviewer-*" = "reviewers" }
 panel_extra = []
 signoff = "signer"               # signer | council | signer+council
+weight = { implementer = "light", "reviewer-*" = "light" }
 skills_max = 2
 max_cycles = 2
-budget = { usd = 1.50, attempts = 12 }
+budget = { usd = 1.00, attempts = 12 }
 upgrade_if = { lines_changed = 300, files_changed = 15, paths = ["src/**/auth/**", ".github/**"] }
 upgrade_to = "standard"
 
@@ -399,7 +428,7 @@ match = { risk = ["low", "medium"] }
 groups = { implementer = "coders", "reviewer-*" = "reviewers", signer = "signers" }
 signoff = "signer"
 skills_max = 4
-budget = { usd = 6.00, attempts = 30 }
+budget = { usd = 3.00, attempts = 30 }
 upgrade_if = { lines_changed = 800 }
 upgrade_to = "critical"
 
@@ -410,12 +439,14 @@ any_surface = ["security", "data"]   # also matches medium risk touching these s
 groups = { implementer = "coders", "reviewer-*" = "reviewers" }
 panel_extra = ["reviewer-security", "reviewer-tests"]
 signoff = "council"
+weight = { implementer = "heavy", "reviewer-*" = "heavy" }
 skills_max = 5
-budget = { usd = 20.00, attempts = 60 }
+budget = { usd = 3.00, attempts = 60 }
 ```
 
 Validation: template names unique, `order` unique, groups exist, `panel_extra` names known reviewers, `upgrade_to` names a
-template with a lower `order` (stricter), budgets positive, `skills_max` 0-10, `max_cycles` ≤ `[defaults] max_cycles`.
+template with a lower `order` (stricter), budgets positive and `usd` ≤ `[budget] ticket_usd` (6.7), `weight` values in
+`light | standard | heavy` for known roles, `skills_max` 0-10, `max_cycles` ≤ `[defaults] max_cycles`.
 
 ### 6.4 Deterministic routing rule
 
@@ -430,13 +461,19 @@ template with a lower `order` (stricter), budgets positive, `skills_max` 0-10, `
 5. Safety override: a `high` risk ticket, or one whose surfaces include `security`, always gets the strictest matching
    template regardless of specificity.
 6. No match → `default_template`, `source=default`.
-7. The result is written to `route.md`, event `route.decided {template, source, facts, candidates}`, and
-   `tickets.route`; the template's budget and `max_cycles` are copied onto the ticket (`tickets.budget` JSON,
-   `max_cycles`) so later config edits do not change a ticket mid-flight.
+7. Task weight per role = `[jev.weight]` overlaid by the template's `weight`. Safety floor: on a `high` risk ticket,
+   or one whose surfaces include `security`, no role is below `standard`, and `planner`, `signer` and `council` are
+   `heavy`. A requester label can never lower a weight. Triage, the router and the skill ranker run before or outside
+   the route, so they always use their `[jev.weight]` value.
+8. The result is written to `route.md`, event `route.decided {template, weights, source, facts, candidates}`, and
+   `tickets.route` (JSON `{template, weights}`); the template's budget and `max_cycles` are copied onto the ticket
+   (`tickets.budget` JSON, `max_cycles`) so later config edits do not change a ticket mid-flight.
 
 With the example in 6.3: a low-risk `xs` docs ticket matches `lean` (specificity 4) and `standard` (1) → `lean`; a
 medium-risk ticket touching `security` matches `standard` and `critical` → `critical` (override); a high-risk ticket
-matches only `critical`.
+matches only `critical`. The `lean` ticket runs triage, the implementer and its reviewers at `light` (cheapest
+member) and the planner and signer at `heavy` (strongest member); the `critical` ticket runs the planner, implementer,
+reviewers and council at `heavy`, while triage, the router and the skill ranker stay `light`.
 
 **Upgrade at verify → review.** After a green verify, the tool computes `git diff --stat origin/<base>...HEAD` (the
 same data reviewers get, AF pr5:roles.py:216-226). A threshold of template `T` is exceeded when the diff's changed
@@ -448,7 +485,7 @@ diffstat until it reaches a fixed point, and only then does `panel_for()` run:
 T = ticket's current template
 while T has upgrade_if and any threshold of T is exceeded by the diffstat:
     T = T.upgrade_to                     # event route.upgraded {from, to, threshold, value}
-use T for panel, signoff, groups, skills_max, budget and max_cycles
+use T for panel, signoff, groups, weights, skills_max, budget and max_cycles
 ```
 
 Termination: config validation (6.3) requires every `upgrade_to` to have a strictly lower `order` than its source, and
@@ -476,7 +513,7 @@ nothing extra.
 
 | May | May not |
 |---|---|
-| Choose the group for any role | Skip triage, plan, verify, review, signoff or land |
+| Choose the group and task weight for any role (above the high-risk floor, 6.4) | Skip triage, plan, verify, review, signoff or land |
 | Add reviewers (`panel_extra`) on top of `panel_for()` | Remove a reviewer that `panel_for()` returns for the ticket's risk and surfaces |
 | Choose `signer`, `council` or `signer+council` | Remove signer independence for high risk |
 | Lower `max_cycles` and budgets | Raise `max_cycles` above `[defaults]`, change verify commands or landing settings |
@@ -491,26 +528,36 @@ Two meters per ticket, both computed from `attempts` (no separate ledger, nothin
 
 - `attempts`: count of attempts for the ticket (always known).
 - `usd`: sum of `attempts.cost_usd`, where `cost_usd` is the CLI-reported cost when present (Claude, OpenCode, Hermes
-  `-z`), else tokens × `price` of the member (Codex reports tokens only), else `[budget] unknown_attempt_usd`
-  (Hermes `--query-file` reports nothing, AF pr5:docs/RUNTIMES-facts.md:66). `cost_source` records which.
+  `-z`), else tokens × the member's configured `price` (Codex reports tokens only). Forge ships no built-in price table
+  and never guesses a price (P6). An attempt with neither (Hermes `--query-file` reports nothing,
+  AF pr5:docs/RUNTIMES-facts.md:66) is `unpriced`: it counts at `[budget] unknown_attempt_usd` only when the owner
+  sets that key (it has no default); otherwise it adds no USD, the board shades it as unpriced, the attempt meter is
+  its bound, and `forge doctor` warns for every member that can produce unpriced attempts. `cost_source` records
+  `reported | priced | estimated | unpriced`.
 
 ```toml
-[budget]
-unknown_attempt_usd = 0.50        # conservative estimate when a CLI reports no usage
-run_usd = 40.0                    # per `forge run` invocation
-daily_usd = 120.0                 # rolling 24 h across runs, from attempts.ended_at
-reserve_per_attempt_usd = 0.75    # preflight estimate used before an attempt starts
+[budget]                          # these values are the defaults (D4); each project overrides them in its own config
+ticket_usd = 3.0                  # per ticket; a template's budget.usd may only be lower
+run_usd = 25.0                    # per `forge run` invocation
+daily_usd = 50.0                  # rolling 24 h across runs, from attempts.ended_at
+reserve_per_attempt_usd = 0.25    # preflight estimate used before an attempt starts
+# unknown_attempt_usd = 0.25      # optional; unset means unpriced attempts add no USD (no built-in guess)
 ```
 
+The defaults apply when a key is absent: $3 per ticket, $25 per run, $50 per day (owner decision D4). A project
+changes them in its own `.forge/config.toml`. A ticket's USD limit is its template's `budget.usd` when set (validation
+keeps it ≤ `ticket_usd`), else `ticket_usd`.
+
 Preflight (in `run_role`, before `start_attempt`): if `spent + reserve > limit` for the ticket, or the run/day meter
-would be exceeded, the attempt is not started. Ticket limit → `needs-owner` with `budget exhausted: $5.90 of $6.00`.
+would be exceeded, the attempt is not started. Ticket limit → `needs-owner` with `budget exhausted: $2.90 of $3.00`.
 Run or daily limit → no new attempts this run; tickets stay where they are and `forge run` exits 3 (only waiting work),
 SPEC §8. The owner raises a ticket budget with `forge budget <ticket> --add 2.00` (event `budget.raised`) and resumes
 with `forge retry`. Subscription-billed CLIs report notional USD; the attempt meter is the hard bound there.
 
 ### 6.8 Interactions, security, observability, CLI
 
-- Roles: the template supplies the group per role; roles without an entry keep their `[roles.<role>]` setting.
+- Roles: the template supplies the group and task weight per role; roles without an entry keep their
+  `[roles.<role>]` setting and the `[jev.weight]` default.
 - Review panel and signer rule: 6.6; council via `signoff`.
 - Landing gate: unchanged. `max_cycles`: may be lowered per template; the cap still lives in `Store.move()`.
 - WAIT / `needs-owner`: budget exhaustion → `needs-owner`; run/day caps → exit 3 with tickets untouched.
@@ -521,8 +568,9 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 - CLI: `forge route <ticket> [--explain]` (facts, candidates, rule that fired), `forge reroute <ticket> --template T`
   (owner override, only to a stricter template unless `--force`, event `route.override`), `forge budget [<ticket>]
   [--add USD]`.
-- Data model: `tickets.route TEXT`, `tickets.budget TEXT` (JSON limits), both added to `UPDATE_FIELDS`. Artifact
-  `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts and the matching rule. Events `route.decided`,
+- Data model: `tickets.route TEXT` (JSON `{template, weights}`), `tickets.budget TEXT` (JSON limits), both added to
+  `UPDATE_FIELDS`. Artifact `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts, per-role weights and the
+  matching rule. Events `route.decided`,
   `route.upgraded`, `route.override`, `budget.blocked`, `budget.raised`.
 
 ---
@@ -555,7 +603,8 @@ quorum = 2                          # valid non-abstaining ballots required
 approve_threshold = "2/3"           # fraction of valid ballots that must APPROVE (integer comparison)
 escalate_is_veto = true             # any ESCALATE ballot blocks APPROVE
 tie = "escalate"                    # escalate | changes   (changes only while cycles remain)
-max_usd = 4.00                      # estimated council cost cap (seats x rounds x reserve)
+advisory_seats = 1                  # 0-3 non-deciding seats for free/low-tier members (D3); default 0
+max_usd = 1.00                      # estimated council cost cap ((seats + advisory_seats) x rounds x reserve)
 on_unaffordable = "escalate"        # escalate | signer
 triggers = ["risk:high", "surface:security", "review:split-at-limit"]
 mode = "replace-signer"             # replace-signer | after-signer | in-addition (directly triggered councils only)
@@ -565,12 +614,24 @@ post_dissent = true                 # comment the dissent summary on the PR (doe
 [groups.council]
 policy = "priority"
 members = [
-  { name = "c-claude", runtime = "claude",   model = "opus",        provider = "anthropic" },
-  { name = "c-codex",  runtime = "codex",    model = "gpt-6.1-sol", provider = "openai" },
-  { name = "c-hermes", runtime = "hermes",   profile = "solution-architect", provider = "openai" },
-  { name = "c-oc",     runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode" },
+  { name = "c-claude", runtime = "claude",   model = "opus",        provider = "anthropic", tier = "heavy" },
+  { name = "c-codex",  runtime = "codex",    model = "gpt-6.1-sol", provider = "openai",    tier = "heavy" },
+  { name = "c-hermes", runtime = "hermes",   profile = "solution-architect", provider = "openai", tier = "heavy" },
+  { name = "c-gemini", runtime = "hermes",   profile = "gemini-pro", provider = "google", tier = "heavy" },  # example profile name
+  { name = "c-oc",     runtime = "opencode", model = "opencode/deepseek-v4.1-flash-free", provider = "opencode", tier = "light", cost_rank = 0 },
 ]
 ```
+
+**Advisory seats (owner decision D3).** A free or low-tier member (`tier = "light"` or `cost_rank = 0`, e.g. OpenCode
+free) may sit on the council only as an advisory seat. Up to `advisory_seats` such seats are filled after the deciding
+seats, from those members only, in policy order; deciding seats never use them. An advisory ballot is validated and
+recorded (`council_votes.advisory = 1`, event `council.ballot {advisory: true}`) and shown in `council-<cycle>.md`, on
+the board card and in the PR dissent comment, but it never counts toward `V`, `quorum` or `approve_threshold` and is
+never a veto. Advisory seats need no diversity and are exempt from the `heavy` weight filter (5.3), which applies to
+deciding seats only; an empty or failed advisory seat never blocks a council. With the example above and an
+implementer from another provider (e.g. `oc-free`), the deciding seats are `c-claude`, `c-codex` and `c-gemini`
+(`c-hermes` shares `c-codex`'s provider) and `c-oc` is the advisory seat; with `codex-sol` as implementer the OpenAI
+members are excluded too, and the two remaining deciding seats still meet `quorum = 2`.
 
 A template's `signoff` is a per-ticket rule that the global `mode` cannot weaken:
 
@@ -590,7 +651,8 @@ table exists.
 
 ### 7.3 Seat selection
 
-Seats are filled from `[council] group` in policy order, skipping unhealthy members (5.4) and enforcing diversity:
+Deciding seats are filled from `[council] group` in policy order, excluding advisory-only members (7.2), skipping
+unhealthy members (5.4) and enforcing diversity:
 each seat differs from the actual implementer and from every other seat under `diversity`. If fewer than `quorum`
 seats can be filled, the council is not convened: `needs-owner` with reason `council cannot seat a quorum`. Infra
 failures during voting fall back to the next eligible member exactly like any other role (5.4), so a rate-limited seat
@@ -653,10 +715,11 @@ Allowed words: `APPROVE`, `CHANGES` (needs at least one `- ` finding line), `ESC
 Tally (pure function, `council-<cycle>.md`, tool-written):
 
 ```
-VERDICT: APPROVE approve=2 changes=1 escalate=0 abstain=0 absent=0 quorum=2 seats=3
+VERDICT: APPROVE approve=2 changes=1 escalate=0 abstain=0 absent=0 quorum=2 seats=3 advisory=1
 ```
 
-Let `V` = APPROVE + CHANGES + ESCALATE ballots (valid, non-abstaining).
+Let `V` = APPROVE + CHANGES + ESCALATE ballots (valid, non-abstaining) from deciding seats. `advisory` counts the
+advisory ballots, which are listed with their verdicts but never tallied (7.2).
 
 1. `V < quorum` → **no quorum** → `needs-owner`.
 2. `escalate_is_veto` and ESCALATE ≥ 1 → **ESCALATE** → `needs-owner`.
@@ -691,7 +754,7 @@ critiques stages in Mahmoud OS, at twice the cost, so it is off by default.
 
 ### 7.6 Cost cap
 
-Estimate = `seats × rounds × reserve_per_attempt_usd` (or the members' median observed cost when at least five
+Estimate = `(seats + advisory_seats) × rounds × reserve_per_attempt_usd` (or the members' median observed cost when at least five
 attempts exist). If the estimate exceeds `[council] max_usd` or the ticket's remaining budget, the council is not
 convened: `on_unaffordable = "escalate"` → `needs-owner`; `"signer"` → the plain signer runs instead (only allowed when
 the signer satisfies 5.5). Mahmoud OS bounds council calls the same way, "at most one opinion and one critique per
@@ -717,7 +780,8 @@ seat, plus one synthesis" (MOS workspace/schemas.py:132-134).
 
 ### 7.9 Data model, observability, CLI
 
-- Table `council_votes(id, ticket_id, cycle, round, seat, member, attempt_id, verdict, outcome, head_sha, created_at)`.
+- Table `council_votes(id, ticket_id, cycle, round, seat, advisory, member, attempt_id, verdict, outcome, head_sha,
+  created_at)`.
 - Artifacts: `council-<cycle>-<seat>.md` (and `council-<cycle>-r2-<seat>.md`), `council-<cycle>.md`.
 - Events: `council.convened {trigger, mode, seats, estimate}`, `council.ballot`, `council.result`, `council.skipped
   {reason}`.
@@ -745,7 +809,7 @@ adds Mahmoud OS skills as one more source.
 
 | Source id | Default path | Default trust | Observed on the owner's host (2026-11-18) |
 |---|---|---|---|
-| `project` | `<repo>/.forge/skills/` | instructions | n/a |
+| `project` | `<repo>/.forge/skills/` | reference | n/a |
 | `project-claude` | `<repo>/.claude/skills/` | instructions | n/a |
 | `claude` | `~/.claude/skills/` | instructions | 39 entries |
 | `agents` | `~/.agents/skills/` | reference | 67 entries |
@@ -755,7 +819,8 @@ adds Mahmoud OS skills as one more source.
 | `mahmoud-os` | connector (9.4) | reference | n/a |
 
 `instructions` skills go into the instruction part of the prompt; `reference` skills go inside a data block labelled
-as reference material (they may come from third-party installs). The owner can change trust per source.
+as reference material (they may come from third-party installs). Defaults follow P3: only `project-claude`, `claude`
+and `hermes` are instructions; every other source is reference. The owner can change trust per source.
 
 ```toml
 [skills]
@@ -772,7 +837,7 @@ trust = "reference"
 
 [skills.source.custom-team]
 path = "D:/team-skills"
-trust = "instructions"
+trust = "instructions"             # owner override of the reference default
 
 [skills.pin]
 implementer = ["test-driven-development"]
@@ -831,7 +896,7 @@ is yet exercised through an adapter; each must be verified with a real headless 
 
 | Runtime | Native mechanism seen in `--help` | Read-only role | Write role (implementer) |
 |---|---|---|---|
-| Claude Code 2.1.302 | Skills resolve via `/skill-name`; `--disable-slash-commands` "Disable all skills" | prompt include (the read-only adapter allows only `--tools Read,Grep,Glob`, so the Skill tool is unavailable, AF pr5:docs/RUNTIMES-facts.md:31-35) | prompt include; optional `[runtimes.claude] exclusive_skills = true` adds `--disable-slash-commands` so only forge-selected skills apply |
+| Claude Code 2.1.302 | Skills resolve via `/skill-name`; `--disable-slash-commands` "Disable all skills" | prompt include (the read-only adapter allows only `--tools Read,Grep,Glob`, so the Skill tool is unavailable, AF pr5:docs/RUNTIMES-facts.md:31-35) | prompt include; optional `[runtimes.claude] exclusive_skills = true` adds `--disable-slash-commands` so only forge-selected skills apply (default off until verified, P2) |
 | Codex CLI 0.163.0 | no skill flag in `codex exec --help` | prompt include | prompt include |
 | Hermes v0.23.0 | `-s/--skills SKILLS` "Preload one or more skills" (top level and `chat`) | `--skills` for skills whose source is `hermes`, prompt include for the rest | same |
 | OpenCode 1.19.6 | no skill flag in `opencode run --help`; `-f/--file` attaches files | prompt include | prompt include |
@@ -895,12 +960,12 @@ The council itself, the tally and every phase decision stay built-in; no connect
 [connectors.mahmoud-os]
 enabled = false
 base_url = "https://mos.example.internal:8100"
-token_env = "FORGE_MOS_TOKEN"       # the token is read from this variable per call; never stored
+token_env = "FORGE_MOS_TOKEN"       # scoped, expiring service token (D2); read per call, never stored
 project_id = "00000000-0000-0000-0000-000000000000"
 timeout_seconds = 10
 use = ["jev", "skills", "council-mirror", "escalations", "allowance"]
 send_body = false                    # never send ticket bodies unless set
-accept_decisions = false             # act on approve/deny decided in Mahmoud OS
+accept_decisions = true              # P5: approve/deny in Mahmoud OS acts only while this connector is enabled
 
 [connectors.mahmoud-os.jev]
 workflow_template = { "release-notes" = "lean", "security-change" = "critical" }
@@ -913,8 +978,11 @@ units_per_usd = 100
 - **Auth.** Mahmoud OS accepts `Authorization: Bearer <token>` verified as a Clerk JWT; the `x-user-id` header is a
   development-only escape hatch (MOS auth.py:108-123; dependency `current_user_id`, MOS authz.py:181). The connector
   sends the bearer token from `token_env`; it never writes it to config, the database, artifacts or logs (the HTTP log
-  line records method, path and status only). No long-lived service-token mechanism was found in Mahmoud OS (section
-  12), so unattended use depends on how the owner mints tokens (open question Q5). `x-user-id` is not supported.
+  line records method, path and status only). No service-token mechanism exists in Mahmoud OS today (section 12).
+  Owner decision D2: Mahmoud OS will add a scoped, expiring service token in a separate Mahmoud OS task, and Phase 5
+  depends on that task. The connector reads the token from `token_env` on every call, so a rotated token needs no
+  restart; an expired or revoked token returns 401, which opens the circuit (below) and the run continues on the
+  built-ins. `x-user-id` is not supported.
 - **Transport.** `urllib.request` with a timeout, JSON in and out, HTTPS recommended; no new dependency.
 - **Failure.** Any exception, non-2xx status, timeout or response that fails schema checks → the built-in
   implementation is used for that call and event `connector.fallback {use, reason}` is written. After 3 consecutive
@@ -924,7 +992,8 @@ units_per_usd = 100
   computed first, and a connector route is accepted only when it names a local template that equals that route or is
   stricter than it (lower `order`), so the connector can never remove a council, reviewers or the safety override of
   6.4; skills join the index and are ranked locally; a mirrored decision is only
-  acted on when `accept_decisions = true` and the ticket is still in `needs-owner` with the same `resume_phase`.
+  acted on when the connector is enabled with `escalations` in `use`, `accept_decisions = true` (P5), and the ticket is
+  still in `needs-owner` with the same `resume_phase`. A disabled connector never resumes or declines a ticket.
 
 ### 9.3 JEV adapter (Router)
 
@@ -974,7 +1043,7 @@ skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
   local meters (6.7) remain authoritative.
 - Groups: Mahmoud OS has no groups or teams API (section 12). `MemberDirectory` has no Mahmoud OS adapter in this plan.
   A later adapter could read project agents (`GET /api/v1/agents?project_id=`, MOS catalog/routes.py:102-109) by a
-  `config.forge_group` convention if the owner wants it (Q6).
+  `config.forge_group` convention if the owner later wants it; P4 keeps groups local to forge.
 
 ### 9.7 Data flows
 
@@ -1007,7 +1076,7 @@ flowchart LR
         PROTO[protocols]
         GROUPS["groups: select, health, diversity"]
         SKILLS["skills: index, rank, deliver"]
-        JEV["jev: facts, route, upgrade"]
+        JEV["jev: facts, route + tier, upgrade"]
         BUDGET["budget: meters, preflight"]
         COUNCIL["council: seats, tally"]
     end
@@ -1051,7 +1120,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError` |
+| P0.1 | Config schema for `groups`, `group_policy`, `skills`, `jev`, `council`, `budget`, `connectors`; `roles.<role>.group` | `config.py`, `tests/core/test_config_ext.py` | PR #3 | Every TOML block in this document parses; each unknown key raises `ConfigError` naming the key; a config without the new tables yields the same `Config` as today; fraction thresholds (`"2/3"`) parse exactly; `[council] appeal` defaults to `true`; `signer:escalate` in `triggers` raises `ConfigError` naming `appeal`; a template with `signoff = "council"` or `"signer+council"` and no `[council]` table raises `ConfigError`; without `[budget]` the limits are $3 ticket / $25 run / $50 day and a template `budget.usd` above `ticket_usd` raises; member `tier` defaults to `standard`; `[jev.weight]` and `advisory_seats` are validated |
 | P0.2 | Reconcile panel/alternate keys between `config.py` and `roles.py` | `config.py`, `roles.py`, tests | PR #3, PR #5 | A config with a panel override and a signer alternate loads and `panel_for()` / `signer_settings()` use them |
 | P0.3 | Schema v2: new columns and tables, v1 → v2 migration, `UPDATE_FIELDS += route, budget` | `state.py`, `tests/core/test_state_v2.py` | P0.1 | A v1 database migrates in place with all events kept; append-only triggers still reject UPDATE/DELETE; opening a v3 database fails with the existing message |
 | P0.4 | `ext/protocols.py` with built-in no-op wiring; `run_role(..., member=None, skills=None)` | `ext/protocols.py`, `agent.py`, tests | P0.1 | Existing runtime/core suites pass unchanged; a fake CLI records identical argv with and without the new parameters |
@@ -1062,7 +1131,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| G1 | Member selection: priority, round-robin (persisted cursor), cheapest, sticky implementer | `ext/groups.py`, tests | P0.3 | Table-driven tests for each policy; cursor survives a new `Store` |
+| G1 | Member selection: priority, round-robin (persisted cursor), cheapest, sticky implementer, task-weight tier filter | `ext/groups.py`, tests | P0.3 | Table-driven tests for each policy; cursor survives a new `Store`; `heavy` picks only the strongest tier and WAITs instead of downgrading when those members cool; `light` picks the lowest `cost_rank` |
 | G2 | Failure classifier with per-runtime signatures, only on failed attempts | `ext/groups.py`, tests | G1 | Recorded fake outputs: OpenCode "Insufficient balance" + timeout → `credit`; Codex 429 → `rate_limit`; exit 127 → `unavailable`; a successful run containing "429" is not classified |
 | G3 | `member_health` cooldowns, `resets in` parsing, `forge groups reset` | `ext/groups.py`, `state.py`, tests | G2 | Cooling member skipped until `until`; a `blocked` member is never selected until reset; reset logs `member.reset` |
 | G4 | Fallback inside `run_role`, `infra` outcome, WAIT via `next_check_at` in any phase | `agent.py`, `orchestrator.py`, tests | G3 | Fake CLI A rate-limited → B used in the same step, ticket advances; all cooling → ticket stays in phase with `next_check_at`, exit code 3; all auth-blocked → `needs-owner` |
@@ -1073,9 +1142,9 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| S1 | Index: sources, restricted frontmatter reader, hashes, dedupe precedence | `ext/skills.py`, tests | P0.3 | Temp skill trees incl. nested Hermes categories, malformed frontmatter, a 1 MiB file, a symlink outside the root: rows and warnings as specified |
+| S1 | Index: sources, restricted frontmatter reader, hashes, dedupe precedence | `ext/skills.py`, tests | P0.3 | Temp skill trees incl. nested Hermes categories, malformed frontmatter, a 1 MiB file, a symlink outside the root: rows and warnings as specified; default trust is instructions only for `project-claude`, `claude`, `hermes` |
 | S2 | Deterministic ranker with pins, deny/allow, map boosts, request-text cap | `ext/skills.py`, tests | S1 | Golden rankings; a request saying "use skill X" moves X by at most 10 points |
-| S3 | Delivery: prompt include; Hermes `--skills` and Claude `--disable-slash-commands` behind flags, after real-call verification recorded in `docs/RUNTIMES-facts.md` | `roles.py`, `runtimes/hermes.py`, `runtimes/claude.py`, docs, tests | S2 | Fake CLI receives the skills section; worktree snapshot unchanged; native flags appear only when enabled |
+| S3 | Delivery: prompt include; Hermes `--skills` and Claude `--disable-slash-commands` behind flags, after real-call verification recorded in `docs/RUNTIMES-facts.md` | `roles.py`, `runtimes/hermes.py`, `runtimes/claude.py`, docs, tests | S2 | Fake CLI receives the skills section; worktree snapshot unchanged; native flags appear only when enabled (Claude `--disable-slash-commands` off by default) |
 | S4 | Recording: `attempt_skills`, `skills-<role>-<cycle>.md`, events; CLI `forge skills index/search/show` | `ext/skills.py`, `agent.py`, tests | S3 | Every attempt has its skill rows; `forge skills search` explains scores |
 | S5 | Optional `skill-ranker` agent, constrained to candidates | `ext/skills.py`, tests | S4, P0.5 | Out-of-list pick → invalid → deterministic order kept |
 | S6 | `.forge/skills.lock` and doctor warnings; board skill chips | `ext/skills.py`, `doctor.py`, `board.py`, tests | S4 | A changed locked skill is excluded and reported |
@@ -1085,10 +1154,10 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
 | J1 | Facts: labels, title prefix, optional triager `type=`/`size=` | `ext/jev.py`, `roles.py`, tests | P0.5 | Precedence table tests; labels never lower risk |
-| J2 | Template matcher (specificity, strictest tie-break, safety override), `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
-| J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs |
+| J2 | Template matcher (specificity, strictest tie-break, safety override) and per-role task weight, `route.md`, `tickets.route` | `ext/jev.py`, `orchestrator.py`, tests | J1, G1 | The worked examples in 6.4, including their weights; the high-risk floor (no role below `standard`; planner, signer, council `heavy`) holds for every template; one/none/many matches; the example config in 6.3 passes validation (every `upgrade_to` is stricter); property test: panel ⊇ baseline for every template and ticket |
+| J3 | Apply route: groups per role, panel extra, signoff mode, `skills_max`, `max_cycles`, budget snapshot | `ext/jev.py`, `roles.py`, `orchestrator.py`, tests | J2, S2 | Lean ticket runs on cheap groups end to end with fake CLIs, its `light` roles on the cheapest member and planner/signer on the strongest |
 | J4 | Upgrade at verify → review by diffstat, repeated to a fixed point | `ext/jev.py`, `orchestrator.py`, tests | J3 | A lean ticket with a 400-line diff gets the standard panel; a lean ticket with a 900-line diff ends on `critical` (two `route.upgraded` events, council signoff, `critical` budget and `max_cycles` on the ticket); the loop stops within (templates − 1) hops on every validated config; no downgrade path exists |
-| J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Ticket cap → `needs-owner` with spend in the note; run cap → exit 3 with tickets untouched; Codex tokens priced; unknown usage estimated |
+| J5 | Budget meters, cost normalisation, preflight, `forge budget` | `ext/budget.py`, `agent.py`, tests | J3 | Defaults $3 ticket / $25 run / $50 day when `[budget]` is absent, project overrides honoured; ticket cap → `needs-owner` with spend in the note; run and daily caps → exit 3 with tickets untouched; Codex tokens priced from the configured table; an attempt with no reported cost and no price is `unpriced` (no built-in guess) and doctor warns |
 | J6 | Optional router classifier; `forge route --explain`, `forge reroute` | `ext/jev.py`, tests | J2, P0.5 | Classifier pick outside matches ignored; reroute to a looser template refused without `--force` |
 | J7 | Board: route column, upgrade marker, budget bars | `board.py`, tests | J5 | Board JSON snapshot |
 
@@ -1096,7 +1165,7 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| C1 | Seat selection with diversity and the pure tally (quorum, threshold fraction, veto, tie) | `ext/council.py`, tests | G5 | Exhaustive table for 1-7 seats over all ballot mixes; integer comparison, no float rounding |
+| C1 | Seat selection with diversity and the pure tally (quorum, threshold fraction, veto, tie) | `ext/council.py`, tests | G5 | Exhaustive table for 1-7 seats over all ballot mixes plus 0-3 advisory ballots of every verdict: advisory ballots never change the outcome, quorum or veto; a `light` or `cost_rank = 0` member never takes a deciding seat; integer comparison, no float rounding |
 | C2 | Triggers and modes: replace-signer, after-signer, in-addition; the `appeal` flag; split-at-limit path review → signoff | `ext/council.py`, `orchestrator.py`, tests | C1, J3 | Each trigger reaches the council through existing transitions only (state tests assert no new keys in `TRANSITIONS`); default config (`replace-signer`, `appeal = true`): a low-risk ticket whose signer ESCALATEs convenes the council, APPROVE lands, ESCALATE → `needs-owner` with both reasons; `appeal = false` → `needs-owner` directly; a council ESCALATE is never appealed; in `in-addition` a triggered ticket's signer ESCALATE → `needs-owner`; an appeal CHANGES at `max_cycles` → `needs-owner`; an unconvenable appeal → `needs-owner` with `appeal not convened`; a template `signoff = "signer+council"` ticket under the default `replace-signer` mode, both with and without a `risk:high` trigger, runs the signer and the council and lands only when both APPROVE (signer ESCALATE → `needs-owner`, not appealed) |
 | C3 | Execution: parallel read-only seats, ballots, tally artifact, dissent, events, optional round 2 | `ext/council.py`, `roles.py`, tests | C2 | 2-1 vote lands with the dissent recorded; 1-1-1 with ESCALATE → `needs-owner`; one valid ballot → no quorum |
 | C4 | Cost cap and `on_unaffordable` | `ext/council.py`, `ext/budget.py`, tests | C3, J5 | Over-cap council not convened; signer fallback only when diverse |
@@ -1105,12 +1174,15 @@ origin, fake `gh`, fake agent CLIs; no mocking of SQLite or git, SPEC §12). The
 
 ### Phase 5: Mahmoud OS connector (6 tasks)
 
+Phase 5 also depends on the separate Mahmoud OS task that adds the scoped, expiring service token (owner decision D2);
+M1 starts only after that task ships.
+
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
-| M1 | Connector base: lazy import, urllib client, token from env, redacted logging, circuit breaker | `connectors/__init__.py`, `connectors/base.py`, tests | P0.4 | Token never appears in DB, artifacts or logs (grep test); 401 opens the circuit; disabled connector imports nothing |
+| M1 | Connector base: lazy import, urllib client, token from env, redacted logging, circuit breaker | `connectors/__init__.py`, `connectors/base.py`, tests | P0.4, MOS service-token task | Token never appears in DB, artifacts or logs (grep test); token re-read per call (rotation without restart); an expired token's 401 opens the circuit and the run continues on built-ins; disabled connector imports nothing |
 | M2 | JEV adapter with mapping and sanitised payload | `connectors/mahmoud_os.py`, tests | M1, J2 | Stub server built from the cited schemas; body sent only with `send_body`; unmapped workflow → local route; a connector template looser than the built-in route (e.g. `standard` for a medium-risk `security` ticket) is ignored |
 | M3 | Skills adapter as an index source | `connectors/mahmoud_os.py`, tests | M1, S1 | Stub skills appear with source `mahmoud-os` and reference trust |
-| M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C3 | Mirror calls follow the forward-only stages; `accept_decisions` off by default; approved → resume, denied → decline, both logged |
+| M4 | Council and escalation mirror; optional decision polling | `connectors/mahmoud_os.py`, `orchestrator.py`, tests | M1, C3 | Mirror calls follow the forward-only stages; decisions act only while the connector is enabled with `escalations` in `use` and `accept_decisions = true`, never with the connector disabled; approved → resume, denied → decline, both logged |
 | M5 | Allowance reserve/release | `connectors/mahmoud_os.py`, `ext/budget.py`, tests | M1, J5 | 422 maps to budget exhausted; release on landed/declined |
 | M6 | `forge connector test`, doctor, board connector panel; equivalence test | CLI, `doctor.py`, `board.py`, tests | M1-M5 | With the server down, routes, skills and tallies equal a disabled connector except `connector.fallback` events |
 
@@ -1127,23 +1199,29 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 7, Phase 4: 6, Phase 5
 | Third-party skill content used as instructions | Prompt injection with owner trust | `reference` trust by default for shared dirs, lock file, deny lists |
 | Time-dependent decisions (cooldowns, round-robin) look nondeterministic | Hard-to-reproduce runs | Clock passed explicitly; every decision recorded as an event with its inputs |
 | USD is notional for subscription CLIs | Budgets misread | Attempt meter as the hard bound; `cost_source` shown |
-| Mahmoud OS auth tokens may be short-lived; no service tokens found | Connector unusable unattended | Connector optional, circuit breaker, fall back; open question Q5 |
+| The Mahmoud OS service token (D2) does not exist yet and expires | Phase 5 blocked until it ships; connector unusable while a token has lapsed | Phase 5 waits for the MOS task; token re-read per call; 401 opens the circuit and forge falls back to built-ins |
 | Mahmoud OS API has no versioned contract for these routes | Adapter breaks silently | Contract stub tests pinned to cited schemas; schema checks on every response; fall back |
 
-### 11.2 Open questions for the owner
+### 11.2 Decisions (owner, 2026-11-18)
 
-| # | Question | Recommendation |
+| # | Decision | Where implemented |
 |---|---|---|
-| Q1 | Council default: replace the signer for high risk, or add to it? And should a signer ESCALATE be appealed to the council before the owner? | `mode = "replace-signer"` for directly triggered tickets plus `appeal = true`, so an escalating signer on any other ticket goes to the council before the owner |
-| Q2 | Confirm "no step skipping" (templates may only add scrutiny, lower cycles/budgets and choose groups) | Confirm |
-| Q3 | Should forge pass `--disable-slash-commands` to Claude so only forge-selected skills apply? | Off by default, on in `critical` |
-| Q4 | Trust per skill source: which directories are instructions vs reference? | project, `.claude/skills`, `~/.claude/skills`, Hermes = instructions; `~/.agents/skills`, Codex, OpenCode = reference |
-| Q5 | How should forge authenticate to Mahmoud OS unattended (no service-token mechanism found)? | Add a scoped service token to Mahmoud OS, or keep the connector for interactive runs only |
-| Q6 | Is a Mahmoud OS groups/teams API planned, or should groups stay local? | Keep local; revisit if Mahmoud OS adds teams |
-| Q7 | May owner approvals in the Mahmoud OS decisions UI resume or decline forge tickets? | Off by default; enable per project |
-| Q8 | Default budgets and the price table per member | Start with the template values in 6.3 and tune from board data |
-| Q9 | May free or low-tier models (e.g. OpenCode free) hold council seats? | Yes, but never as the only seat from their provider |
-| Q10 | What does "JEV" stand for? It is not expanded anywhere in Mahmoud OS | Keep the name; expand in SPEC once known |
+| D1 | The council **replaces** the signer for high-risk tickets, with an appeal path when a signer escalates: `mode = "replace-signer"` and `appeal = true` are the defaults | 7.2, 7.4; tasks P0.1, C2 |
+| D2 | Mahmoud OS will add a scoped, expiring service token (separate Mahmoud OS task). The connector reads it from the environment on every call and never stores it. Phase 5 depends on that task | 9.2, 12; Phase 5 note, task M1 |
+| D3 | Free or low-tier models (e.g. OpenCode free) may sit on the council only as non-deciding **advisory** seats: their verdicts are recorded and shown, never counted toward quorum or the 2/3 threshold, and never a veto | 7.2, 7.3, 7.5, 7.6, 7.9; task C1 |
+| D4 | Default budget caps: $3 per ticket, $25 per run, $50 per day, each overridable per project | 6.3, 6.7; tasks P0.1, J5 |
+| D5 | JEV is the cost-aware router, in the owner's words: "JEV is for small rules and pre-defined rules; for decisions that need a heavy thinker it selects the best (strongest) model; for a small action or monitoring something it selects the lowest-cost one to save money." Routing outputs the pipeline template **and** a model tier per role by task weight | 6.1, 6.3, 6.4, 5.2, 5.3; tasks G1, J2, J3 |
+
+### 11.3 Proposed defaults (proposed, owner may override)
+
+| # | Topic | Proposed default | Where implemented |
+|---|---|---|---|
+| P1 | Step skipping | Templates never skip a step (confirmed rule): they may only add scrutiny, lower cycles and budgets, and choose groups and task weights | 1.2, 6.6 |
+| P2 | Claude `--disable-slash-commands` | Behind `[runtimes.claude] exclusive_skills`, default off until verified with a real call (task S3) | 8.5; task S3 |
+| P3 | Skill trust | Instructions: project `.claude/skills`, `~/.claude/skills` and Hermes skills; every other source (including `.forge/skills`) is reference only | 8.2; task S1 |
+| P4 | Groups | Stay local to forge; no Mahmoud OS groups API yet | 9.6 |
+| P5 | Mahmoud OS approve/deny | May resume or decline forge tickets only through the connector, and only while it is enabled with `escalations` in `use` (`accept_decisions` can turn it off) | 9.2, 9.5; task M4 |
+| P6 | Per-model prices | The runtime's reported cost when available, else the config price table; no built-in price guesses | 6.7; task J5 |
 
 ---
 
@@ -1157,8 +1235,9 @@ Searched in `services/api/src` (commit `08c89ca`), the web client and `plans/` o
   kind only (MOS library/schemas.py:71).
 - A skill search endpoint, skill ranking, or a skill body field: none (list by project only).
 - An HTTP endpoint to consume an allowance reservation: none (reserve, release, balance only).
-- Long-lived API or service tokens: none found; only Clerk bearer JWTs and the development `x-user-id`.
-- The expansion of "JEV": not found.
+- Long-lived API or service tokens: none found; only Clerk bearer JWTs and the development `x-user-id`. Mahmoud OS
+  will add a scoped, expiring service token (decision D2).
+- The expansion of "JEV": not found; the owner defines JEV by function instead (decision D5, section 6.1).
 
 ---
 
