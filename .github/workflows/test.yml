@@ -1,0 +1,74 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      # Tests build real repositories in temp dirs; give git an identity and a stable default branch.
+      - name: Configure git for test repositories
+        run: |
+          git config --global user.name "forge-ci"
+          git config --global user.email "forge-ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+
+      - name: Run pytest with coverage
+        run: |
+          set +e
+          uv run pytest -q --cov=agent_factory --cov-report=xml --cov-report=term
+          status=$?
+          set -e
+          if [ "$status" -eq 5 ]; then
+            # Exit 5 = nothing collected. Accept it only while no test modules exist yet.
+            if uv run python -c 'import pathlib, sys; sys.exit(any(p.name.startswith("test_") or p.name.endswith("_test.py") for p in pathlib.Path("tests").rglob("*.py")))'; then
+              echo "::notice::No test modules under tests/ yet; treating pytest exit 5 as success."
+              exit 0
+            fi
+            echo "::error::Test modules exist but pytest collected nothing (exit 5)."
+          fi
+          exit "$status"
+
+      - name: Upload coverage to Codecov
+        if: always() && hashFiles('coverage.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage.xml
+          flags: ${{ runner.os }}-py${{ matrix.python }}
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
