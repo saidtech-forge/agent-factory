@@ -241,7 +241,7 @@ def run_verify_checks(cfg: Any) -> list[Check]:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    return {row[0] for row in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
 
 
 def parse_time(value: Any) -> datetime | None:

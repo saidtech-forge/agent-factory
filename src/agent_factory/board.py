@@ -82,9 +82,15 @@ def _verdicts(artifact_dir: Path) -> list[dict[str, str]]:
     ]
 
 
+_READS = {
+    "tickets": "SELECT * FROM tickets ORDER BY rowid",
+    "attempts": "SELECT * FROM attempts ORDER BY rowid",
+}
+
+
 def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
     exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-    return [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")] if exists else []  # noqa: S608 - fixed names
+    return [dict(r) for r in conn.execute(_READS[table])] if exists else []
 
 
 def snapshot(root: Path) -> dict[str, Any]:
