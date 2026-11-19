@@ -267,6 +267,22 @@ def test_a_reviewer_violation_outranks_a_budget_hold(project):
     assert code == EXIT_WAITING and store.events(ticket.id, "budget.blocked")
 
 
+def test_reviews_passed_before_a_budget_hold_are_not_run_again(project):
+    extra = GROUPS.replace("[council]\n", "") + (
+        "[jev]\ndefault_template = 'wide'\n[jev.templates.wide]\norder = 1\n"
+        "panel_extra = ['reviewer-tests', 'reviewer-security']\n"
+        "[budget]\nrun_usd = 1.25\nunknown_attempt_usd = 0.25\nreserve_per_attempt_usd = 0.25\n"
+    )
+    code, store, ticket, cfg = run(project, {"implementer": [GOOD]}, extra, title="Add feature")
+    assert code == EXIT_WAITING and ticket.phase == "review"  # two reviewers passed, the third was held
+    first = [a["role"] for a in store.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+    assert len(first) == 2
+    assert Orchestrator(cfg, make_deps(3), 1, None).run(once=False) == EXIT_DONE
+    reviews = [a["role"] for a in store.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+    assert sorted(reviews) == ["reviewer-correctness", "reviewer-security", "reviewer-tests"]  # each exactly once
+    assert store.get(ticket.id).phase == "landed"
+
+
 def test_a_router_violation_is_not_swallowed(project):
     text = config_text(project, {"router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}, TIED)
     cfg = parse_config(project, text)

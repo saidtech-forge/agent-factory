@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
-from agent_factory.ext import groups, jev
+from agent_factory.ext import budget, groups, jev
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -142,6 +142,7 @@ class Orchestrator:
         if not self.main_store.acquire_run_lock(owner):
             self.say("forge run: another run holds the project lock; exiting")
             return EXIT_ENV
+        budget.reset_latch(self.main_store)  # a new run starts unheld, even within the second of the last one
         restore = self._install_signal_handlers()
         try:
             self.recover_interrupted()
@@ -474,13 +475,31 @@ class Orchestrator:
         outcome, verdict = agent.run_role(self.cfg, store, store.get(ticket_id), role, cycle)
         return role, outcome, verdict
 
+    @staticmethod
+    def passed_reviews(store: Any, ticket: Any, cycle: int) -> set[str]:
+        """Reviewers that already passed since the ticket last entered review in this cycle: a budget hold or a group
+        wait leaves the ticket in review, and the next build runs only the unfinished reviewers."""
+        entries = [e["id"] for e in store.events(ticket.id, "move") if e["data"].get("to") == "review"]
+        since = entries[-1] if entries else 0
+        return {
+            role
+            for event in store.events(ticket.id, "review.panel")
+            if event["id"] > since and event["data"].get("cycle") == cycle
+            for role, outcome, verdict in event["data"]["results"]
+            if outcome == "ok" and verdict == "PASS"
+        }
+
     def step_review(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
         panel = jev.panel_for(self.cfg, ticket)
         if not panel:
             return self.needs_owner(store, ticket, f"no reviewers configured for risk {ticket.risk or 'medium'}")
-        with ThreadPoolExecutor(max_workers=len(panel), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
-            results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
+        passed = self.passed_reviews(store, ticket, cycle)
+        todo = [role for role in panel if role not in passed]
+        if not todo:
+            return self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
+        with ThreadPoolExecutor(max_workers=len(todo), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
+            results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), todo))
         store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
         held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
         failures = [

@@ -154,6 +154,12 @@ def preflight(cfg: Any, store: Any, ticket: Any, now: datetime | None = None) ->
     return block
 
 
+def reset_latch(store: Any) -> None:
+    """Forget the holds latched for this database: called when a run takes the lock."""
+    for key in [key for key in LATCHED if key[0] == str(store.db_path)]:
+        del LATCHED[key]
+
+
 def _run_block(store: Any, caps: Any, started: datetime | None, now: datetime, reserve: float) -> Block | None:
     run_spent = spent_since(store, started, reserve)
     if run_spent + reserve > caps.run_usd:
