@@ -264,13 +264,38 @@ def test_the_built_in_floor_is_walked_and_the_stricter_end_wins(project):
     ticket = store.create_ticket("adhoc", "1", "docs: a", "body")
     builtin = jev.build_snapshot(cfg, jev.Choice("lean", "default"), facts())
     snap = jev.connector_route(cfg, store, ticket, facts(), builtin, "mid")
-    assert snap["template"] == "mid" and snap["floor"] == {"template": "lean"}
+    assert snap["template"] == "mid" and snap["floor"] == {"template": "lean", "mapped": "mid"}
     assert jev.upgrade_hops(snap, jev.Diffstat(5, 1, ("a",)))[2] == []  # neither chain fires
     current, effective, hops = jev.upgrade_hops(snap, jev.Diffstat(50, 9, ("a",)))
     assert current == "top"  # both fire: the built-in end (order 5) is stricter than the mapped one (order 10)
-    assert [(h["from"], h["to"], h.get("chain")) for h in hops] == [("mid", "high", None), ("lean", "top", "built-in")]
+    assert [(h["from"], h["to"], h.get("chain")) for h in hops] == [
+        ("mid", "high", "mapped"),
+        ("lean", "top", "built-in"),
+    ]
     assert effective["panel_extra"] == ["reviewer-security", "reviewer-tests"] and effective["template"] == "top"
     assert jev.upgrade_hops(snap, jev.Diffstat(1, 9, ("a",)))[0] == "high"  # only the mapped chain fires
+
+
+def test_each_chain_keeps_its_own_upgrade_cursor_across_cycles(project):
+    text = (
+        "[jev]\ndefault_template = 'lean'\n"
+        "[jev.templates.lean]\norder = 30\nupgrade_if = { lines_changed = 10 }\nupgrade_to = 'top'\n"
+        "[jev.templates.mid]\norder = 20\nupgrade_if = { files_changed = 5 }\nupgrade_to = 'highest'\n"
+        "[jev.templates.top]\norder = 5\npanel_extra = ['reviewer-tests']\n"
+        "[jev.templates.highest]\norder = 1\npanel_extra = ['reviewer-security']\n"
+    )
+    cfg = parse_config(project, text)
+    store = Store(project, max_cycles=3)
+    ticket = store.create_ticket("adhoc", "1", "docs: a", "body")
+    builtin = jev.build_snapshot(cfg, jev.Choice("lean", "default"), facts())
+    ticket = jev.save_route(cfg, store, ticket, jev.connector_route(cfg, store, ticket, facts(), builtin, "mid"))
+    jev.upgrade(cfg, store, ticket, jev.Diffstat(50, 1, ("a",)))  # cycle 1: only the built-in chain fires
+    route = store.get(ticket.id).route
+    assert route["template"] == "top" and route["floor"] == {"template": "top", "mapped": "mid"}
+    jev.upgrade(cfg, store, store.get(ticket.id), jev.Diffstat(50, 9, ("a",)))  # cycle 2: the mapped chain fires
+    route = store.get(ticket.id).route
+    assert route["template"] == "highest" and route["floor"] == {"template": "top", "mapped": "highest"}
+    assert route["effective"]["panel_extra"] == ["reviewer-tests", "reviewer-security"]
 
 
 def test_the_bridge_request_carries_title_and_facts_and_the_body_only_with_send_body(project, stub):
@@ -565,6 +590,23 @@ def test_a_reservation_is_held_once_and_released_when_the_ticket_finishes(projec
     assert stub.reservations[rid]["status"] == "released"
     connector.sync(store)
     assert len(stub.calls("allowance.release")) == 1
+
+
+def test_a_validation_422_on_reserve_is_a_connector_failure_not_budget_exhausted(project, stub):
+    connector, store = make(project, stub)
+    ticket = store.create_ticket("adhoc", "1", "fix: a", "body")
+    stub.overrides["allowance.reserve"] = (422, {"detail": [{"loc": ["path", "ledger_id"], "msg": "bad uuid"}]})
+    assert connector.reserve(store, ticket, 1.0) == ("fallback", None)
+    assert connector.circuit.failures == 1 and store.events(ticket.id, "connector.allowance-refused") == []
+
+
+def test_an_enabled_allowance_needs_the_ledger_uuid(project):
+    text = (
+        f'[connectors.mahmoud-os]\nenabled = true\nproject_id = "{PID}"\nbase_url = "https://mos.example"\n'
+        '[connectors.mahmoud-os.allowance]\nledger_id = "not-a-uuid"\n'
+    )
+    with pytest.raises(ConfigError, match="ledger_id must be the Mahmoud OS allowance ledger's UUID"):
+        parse_config(project, text)
 
 
 def test_an_insufficient_allowance_is_budget_exhausted_and_not_a_connector_failure(project, stub):

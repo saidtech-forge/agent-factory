@@ -153,7 +153,7 @@ weight = { "reviewer-*" = "heavy" }
     assert store.last_event(ticket.id, "route.decided")["data"]["template"] == "mid"
     [hop] = [e["data"] for e in store.events(ticket.id, "route.upgraded")]
     assert (hop["from"], hop["to"], hop["chain"]) == ("lean", "standard", "built-in")
-    assert ticket.route["template"] == "standard" and ticket.route.get("floor") is None
+    assert ticket.route["template"] == "standard" and ticket.route["floor"] == {"template": "standard", "mapped": "mid"}
     panel = [row[0] for row in store.last_event(ticket.id, "review.panel")["data"]["results"]]
     assert panel == ["reviewer-correctness", "reviewer-tests"]
     assert ticket.route["effective"]["weights"]["reviewer-tests"] == "heavy"

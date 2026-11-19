@@ -150,10 +150,12 @@ class MahmoudOS:
         query: dict[str, str] | None = None,
         body: Any = None,
         answers: Iterable[int] = (),
+        answer_if: Callable[[ConnectorError], bool] | None = None,
         check: Callable[[Any], Any] | None = None,
     ) -> Any:
-        """One call through the circuit. A status listed in `answers` is a valid answer, not a failure. `check`
-        validates the response inside the call, so an answer of the wrong shape counts as a failure too."""
+        """One call through the circuit. A status listed in `answers` (for which `answer_if` holds, when given) is a
+        valid answer, not a failure. `check` validates the response inside the call, so an answer of the wrong
+        shape counts as a failure too."""
         if self.circuit.open:
             raise ConnectorError("circuit", f"the connector is off for this run ({self.circuit.reason})")
         method, template = OPERATIONS[op]
@@ -163,7 +165,7 @@ class MahmoudOS:
             if check is not None:
                 result = check(result)
         except ConnectorError as exc:
-            if exc.status is not None and exc.status in set(answers):
+            if exc.status is not None and exc.status in set(answers) and (answer_if is None or answer_if(exc)):
                 self.circuit.success()
                 raise
             if self.circuit.failure(exc) and store is not None:
@@ -448,10 +450,11 @@ class MahmoudOS:
                 params={"ledger_id": ledger},
                 body={"ledger_id": str(ledger), "units": units, "invocation_id": invocation},
                 answers=(422,),
+                answer_if=lambda exc: insufficient(exc.answer),
                 check=lambda d: expect(d, {"id": str, "units": int, "status": str}, "reservation"),
             )
         except ConnectorError as exc:
-            if exc.status == 422:
+            if exc.status == 422 and insufficient(exc.answer):
                 store.event(ticket.id, "connector.allowance-refused", {"ledger_id": ledger, "units": units})
                 return "exhausted", (
                     f"budget exhausted: the Mahmoud OS allowance ledger refused {units} units for ${usd:.2f}"
@@ -639,6 +642,14 @@ class MahmoudOS:
                 params={"ledger_id": self.settings.ledger_id},
             )
         return results
+
+
+def insufficient(answer: Any) -> bool:
+    """Mahmoud OS answers an exhausted ledger with 422 and a plain `detail` string ("Insufficient allowance");
+    a request it could not validate is also 422, with FastAPI's list of errors: that one is a connector failure."""
+    return (
+        isinstance(answer, dict) and isinstance(answer.get("detail"), str) and "allowance" in answer["detail"].lower()
+    )
 
 
 def _uuid(text: str) -> bool:

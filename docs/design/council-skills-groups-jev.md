@@ -1925,9 +1925,10 @@ made while building, all within 9.2-9.7:
   text is redacted before it reaches an event; `base_url` must be http(s) without credentials or a query.
 - **Fail closed.** A connector route is accepted only by the order check of 9.2, recorded as `route.connector
   {template, builtin, accepted}`, and joined (`ext/jev.py` `connector_route`); a mapped template is used only for
-  `tier = "automated"`. An accepted route keeps the built-in template as its `floor`: J4 walks the built-in upgrade
-  chain too (hops recorded with `chain = "built-in"`) and the ticket ends on the stricter template with both joined,
-  so a mapping can never skip an upgrade the built-in route would have made. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
+  `tier = "automated"`. An accepted route keeps the built-in template as its `floor`, with one upgrade cursor per
+  chain (`floor = {template, mapped}`): J4 walks both chains from their cursors (hops recorded with `chain =
+  "mapped"` or `"built-in"`) and the ticket ends on the strictest template with everything joined, so a mapping can
+  never skip an upgrade either route would have made, in any cycle. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
   ticket is still in the same needs-owner entry (the move event that entered it, not a timestamp) with the same
   `resume_phase`; anything malformed is no decision. No decision status is read without `accept_decisions`. A queued
   escalation whose ticket left that needs-owner entry before delivery is dropped, and an enabled connector needs the
@@ -1945,8 +1946,9 @@ made while building, all within 9.2-9.7:
   synced into `.forge/state/connectors/mahmoud-os/skills/` before the index rescan; the `mahmoud-os` source reads
   that copy only while the connector is enabled with `skills` in `use` (list `mahmoud-os` in `[skills] sources`), and
   a failed sync empties it. The reservation is taken when triage accepts the ticket, for the route's `budget.usd`
-  (or `[budget] ticket_usd`) times `units_per_usd` (default 100); a 422 sends the ticket to `needs-owner` as budget
-  exhausted. Each reservation carries a fresh `invocation_id`. Mahmoud OS has no route to list or look up
+  (or `[budget] ticket_usd`) times `units_per_usd` (default 100); a 422 with Mahmoud OS's "Insufficient allowance" detail sends the
+  ticket to `needs-owner` as budget exhausted (a 422 validation error is a connector failure; `ledger_id`, like
+  `project_id`, must be a UUID). Each reservation carries a fresh `invocation_id`. Mahmoud OS has no route to list or look up
   reservations, so one whose answer was lost (timeout, other 5xx) cannot be released automatically: it is recorded
   as `connector.allowance-unknown {ledger_id, units, invocation_id}`, listed by `forge connector status` and counted
   on the board, for the owner to release in Mahmoud OS; the ticket continues on the local meters.

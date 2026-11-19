@@ -521,7 +521,7 @@ def connector_route(
     if name != builtin:
         # the built-in route's own upgrade chain stays an obligation: J4 walks it next to the mapped one
         remote["templates"] = {**snapshot["templates"], **remote["templates"]}
-        remote["floor"] = {"template": builtin}
+        remote["floor"] = {"template": builtin, "mapped": name}  # one upgrade cursor per chain
     remote["sha256"] = route_hash(remote)
     return remote
 
@@ -649,15 +649,15 @@ def upgrade_hops(snapshot: Mapping[str, Any], stat: Diffstat) -> tuple[str, dict
     keeps the built-in route as its `floor` (9.2): that chain is walked too (hops marked `chain = "built-in"`), and
     the ticket ends on the stricter of the two templates with both joined."""
     templates = snapshot["templates"]
-    current, effective, hops = _walk(templates, snapshot["template"], stat, dict(snapshot["effective"]), None)
-    floor = (snapshot.get("floor") or {}).get("template")
-    if floor in templates:
-        reached, effective, more = _walk(templates, floor, stat, effective, "built-in")
-        hops += more
-        if templates[reached]["order"] < templates[current]["order"]:
-            current = reached
-        effective = {**effective, "template": current}
-    return current, effective, hops
+    floor = snapshot.get("floor") or {}
+    if floor.get("template") not in templates:
+        return _walk(templates, snapshot["template"], stat, dict(snapshot["effective"]), None)
+    # each chain continues from its own cursor, so a chain that fell behind keeps its later upgrades
+    start = floor.get("mapped") if floor.get("mapped") in templates else snapshot["template"]
+    mapped, effective, hops = _walk(templates, start, stat, dict(snapshot["effective"]), "mapped")
+    reached, effective, more = _walk(templates, floor["template"], stat, effective, "built-in")
+    current = min((snapshot["template"], mapped, reached), key=lambda name: templates[name]["order"])
+    return current, {**effective, "template": current}, hops + more
 
 
 def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> list[dict[str, Any]]:
@@ -679,10 +679,11 @@ def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> 
     for hop in hops:
         store.event(ticket.id, "route.upgraded", hop)
     updated = {**snapshot, "template": current, "effective": effective, "upgrades": [*snapshot["upgrades"], *hops]}
-    floor_hops = [hop for hop in hops if hop.get("chain") == "built-in"]
-    if floor_hops:  # the built-in chain moved on: the next check starts where it stopped
-        reached = floor_hops[-1]["to"]
-        updated["floor"] = None if reached == current else {"template": reached}
+    if snapshot.get("floor"):  # both cursors move on: the next check starts each chain where it stopped
+        floor = dict(snapshot["floor"])
+        for hop in hops:
+            floor["template" if hop.get("chain") == "built-in" else "mapped"] = hop["to"]
+        updated["floor"] = floor
     save_route(cfg, store, ticket, updated)
     return hops
 
@@ -774,7 +775,7 @@ def reroute(cfg: Any, store: Any, ticket: Any, name: str, force: bool = False) -
         snapshot["upgrades"] = list(old.get("upgrades") or [])
         if (old.get("floor") or {}).get("template") in old["templates"]:  # a connector route's built-in floor
             snapshot["templates"] = {**old["templates"], **snapshot["templates"]}
-            snapshot["floor"] = dict(old["floor"])
+            snapshot["floor"] = {**old["floor"], "mapped": name}
     new_hash = route_hash(snapshot)
     store.event(
         ticket.id,

@@ -40,11 +40,12 @@ AMBIGUOUS = frozenset({"timeout", "network", "server"})
 class ConnectorError(RuntimeError):
     """`kind`: auth, unreachable, timeout, network, throttled, unavailable, server, rejected, schema, circuit."""
 
-    def __init__(self, kind: str, detail: str, status: int | None = None):
+    def __init__(self, kind: str, detail: str, status: int | None = None, answer: Any = None):
         super().__init__(f"{kind}: {detail}")
         self.kind = kind
         self.detail = detail
         self.status = status
+        self.answer = answer  # the parsed JSON body of an HTTP error, when it had one (never logged)
 
 
 def read_token(token_env: str, token_keyring: str | None = None) -> str | None:
@@ -97,6 +98,14 @@ def _network_kind(reason: Any) -> str:
     return "network"
 
 
+def _error_body(exc: urllib.error.HTTPError) -> Any:
+    try:
+        raw = exc.read(64 * 1024)
+        return json.loads(raw.decode("utf-8")) if raw else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
 class Http:
     """One JSON call per `call`; the token is resolved per call by `token()`."""
 
@@ -124,7 +133,10 @@ class Http:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             status = exc.code
-            raise ConnectorError(_kind_of(exc.code), f"HTTP {exc.code} from {method} {path}", exc.code) from None
+            answer = _error_body(exc)
+            raise ConnectorError(
+                _kind_of(exc.code), f"HTTP {exc.code} from {method} {path}", exc.code, answer
+            ) from None
         except urllib.error.URLError as exc:
             kind = _network_kind(exc.reason)
             raise ConnectorError(kind, f"{method} {path}: {redact(str(exc.reason), token)}") from None

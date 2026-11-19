@@ -1102,6 +1102,9 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
         project_id = reader.string(raw, "project_id", where, None)
         if enabled and not UUID.match(str(project_id)):
             raise reader.fail(f"{where}.project_id must be the Mahmoud OS project's UUID")
+        ledger_id = reader.string(allowance, "ledger_id", f"{where}.allowance", None)
+        if enabled and ledger_id is not None and not UUID.match(ledger_id):
+            raise reader.fail(f"{where}.allowance.ledger_id must be the Mahmoud OS allowance ledger's UUID")
         base_url = reader.string(raw, "base_url", where, None)
         if base_url is not None:
             parts = urllib.parse.urlsplit(base_url)
@@ -1121,7 +1124,7 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
             send_body=reader.boolean(raw, "send_body", where, False),
             accept_decisions=reader.boolean(raw, "accept_decisions", where, True),
             workflow_template=dict(mapping),
-            ledger_id=reader.string(allowance, "ledger_id", f"{where}.allowance", None),
+            ledger_id=ledger_id,
             units_per_usd=(
                 reader.integer(allowance, "units_per_usd", f"{where}.allowance", 1, 1)
                 if "units_per_usd" in allowance
