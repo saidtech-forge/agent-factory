@@ -341,6 +341,7 @@ def test_invalid_extension_config_names_the_problem(tmp_path, text, fragment):
     assert fragment in fails(tmp_path, text)
 
 
+RULE = '[[jev.decisions.ask-or-proceed.rules]]\nid = "r"\nwhen = {when}\nthen = "ask"\n'
 DECISION = """\
 [jev.decisions.ask-or-proceed]
 semantics = "first-match"
@@ -376,6 +377,9 @@ default = "ask"
             "text_any",
         ),
         ('[[jev.decisions.ask-or-proceed.rules]]\nwhen = {}\nthen = "ask"\n', "id is required"),
+        (RULE.format(when='{ risk = ["huge"] }'), "when.risk must list"),
+        (RULE.format(when='{ phase = ["deploy"] }'), "when.phase"),
+        (RULE.format(when='{ template = ["lean"] }'), "when.template"),
     ],
 )
 def test_decision_rules_are_validated(tmp_path, extra, fragment):
@@ -545,6 +549,20 @@ product-analyst = ["oc-free"]
     assert roster.required == ("product-owner", "qa-lead") and roster.lead == "product-owner"
     assert roster.optional == ("product-owner", "cost-finops")
     assert council.assign == {"product-owner": ("oc-free",)}
+
+
+def test_project_persona_files_can_be_named_in_rosters(tmp_path):
+    folder = tmp_path / ".forge" / "council" / "personas"
+    folder.mkdir(parents=True)
+    (folder / "legal-counsel.md").write_text("+++\n+++\n", encoding="utf-8")
+    text = (
+        "[council]\ndefault_roster = 'r'\n"
+        "[council.rosters.r]\norder = 1\nrequired = ['legal-counsel', 'pa']\nlead = 'pa'\n"
+    )
+    roster = parse_config(tmp_path, text).council.rosters["r"]
+    assert roster.required == ("legal-counsel", "product-owner")
+    elsewhere = text.replace("[council]\n", "[council]\npersonas_dir = 'x'\n")
+    assert "unknown persona 'legal-counsel'" in fails(tmp_path, elsewhere)
 
 
 def test_template_council_signoff_is_accepted_with_a_council_table(tmp_path):

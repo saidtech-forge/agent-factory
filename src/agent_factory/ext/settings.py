@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from agent_factory.ext import vocab
@@ -560,6 +561,7 @@ class _Context:
     groups: dict[str, GroupSettings]
     budget: BudgetSettings
     has_council: bool
+    project_root: Path
 
 
 def _template(reader: Reader, name: str, raw: Any, ctx: _Context) -> Template:
@@ -673,7 +675,7 @@ def _engine(reader: Reader, raw: dict) -> EngineSettings:
     )
 
 
-def _when(reader: Reader, when: Any, where: str) -> dict[str, Any]:
+def _when(reader: Reader, when: Any, where: str, vocabularies: dict[str, tuple[str, ...]]) -> dict[str, Any]:
     if not isinstance(when, dict):
         raise reader.fail(f"{where}.when must be a table ({{}} is the catch-all)")
     reader.only_keys(when, set(vocab.WHEN_NUMBER_KEYS) | set(vocab.WHEN_LIST_KEYS), f"{where}.when")
@@ -690,10 +692,31 @@ def _when(reader: Reader, when: Any, where: str) -> dict[str, Any]:
             out[key] = dict(value)
         else:
             out[key] = tuple(reader.string_list(when, key, f"{where}.when", []))
+            options = vocabularies.get(key)
+            if options is not None and any(item not in options for item in out[key]):
+                raise reader.fail(f"{where}.when.{key} must list values from {', '.join(options)}")
     return out
 
 
-def _decision(reader: Reader, decision: str, raw: Any) -> DecisionTable:
+def _when_vocabularies(ctx: _Context, templates: dict[str, Template]) -> dict[str, tuple[str, ...]]:
+    """Fixed vocabularies of the `when` keys that have one; globs, labels, headings and keywords are free text."""
+    return {
+        "surfaces": vocab.SURFACES,
+        "risk": vocab.RISKS,
+        "type": vocab.TICKET_TYPES,
+        "size": vocab.TICKET_SIZES,
+        "failure_class": vocab.FAILURE_CLASSES,
+        "outcome": vocab.ATTEMPT_OUTCOMES,
+        "phase": vocab.PHASES,
+        "role": ctx.roles,
+        "signer_verdict": vocab.SIGNER_VERDICTS,
+        "review": vocab.REVIEW_TRIGGERS,
+        "signoff": vocab.SIGNOFF_MODES,
+        "template": tuple(templates),
+    }
+
+
+def _decision(reader: Reader, decision: str, raw: Any, vocabularies: dict[str, tuple[str, ...]]) -> DecisionTable:
     where = f"jev.decisions.{decision}"
     if decision not in vocab.DECISION_IMPACT:
         raise reader.fail(f"jev.decisions: unknown decision {decision!r} (known: {', '.join(vocab.DECISION_IMPACT)})")
@@ -750,7 +773,7 @@ def _decision(reader: Reader, decision: str, raw: Any) -> DecisionTable:
         if rule_id in seen:
             raise reader.fail(f"{where}: duplicate rule id {rule_id!r}")
         seen.add(rule_id)
-        when = _when(reader, rule.get("when", {}), at)
+        when = _when(reader, rule.get("when", {}), at, vocabularies)
         if "then" not in rule:
             raise reader.fail(f"{at}.then is required")
         then = allowed(rule["then"], "then")
@@ -818,7 +841,7 @@ def _jev(reader: Reader, data: dict, ctx: _Context) -> JevSettings:
     if templates and default_template not in templates:
         raise reader.fail(f"jev.default_template: unknown template {default_template!r}")
     decisions = {
-        decision: _decision(reader, decision, table)
+        decision: _decision(reader, decision, table, _when_vocabularies(ctx, templates))
         for decision, table in _table(reader, raw, "decisions", "[jev.decisions]").items()
     }
     return JevSettings(
@@ -865,12 +888,13 @@ _ROSTER_KEYS = {"order", "when", "required", "optional", "lead", "trust_labels"}
 _FRACTION = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]*)$")
 
 
-def _personas(reader: Reader, names: list[str], where: str) -> tuple[str, ...]:
+def _personas(reader: Reader, names: list[str], where: str, project: frozenset[str]) -> tuple[str, ...]:
     out = []
     for name in names:
-        canonical = canonical_persona(name)
+        canonical = name if name in project else canonical_persona(name)
         if canonical is None:
-            raise reader.fail(f"{where}: unknown persona {name!r} (known: {', '.join(vocab.BUILTIN_PERSONAS)})")
+            known = ", ".join([*vocab.BUILTIN_PERSONAS, *sorted(project)])
+            raise reader.fail(f"{where}: unknown persona {name!r} (known: {known})")
         out.append(canonical)
     return tuple(dict.fromkeys(out))
 
@@ -901,7 +925,13 @@ def _triggers(reader: Reader, raw: dict) -> tuple[str, ...]:
     return triggers
 
 
-def _roster(reader: Reader, name: str, raw: Any, templates: dict[str, Template]) -> Roster:
+def project_persona_names(project_root: Path, personas_dir: str) -> frozenset[str]:
+    """Names of the project's persona files (`<personas_dir>/<name>.md`). Their contents are loaded with task P4.1."""
+    folder = Path(project_root) / personas_dir
+    return frozenset(path.stem for path in folder.glob("*.md")) if folder.is_dir() else frozenset()
+
+
+def _roster(reader: Reader, name: str, raw: Any, templates: dict[str, Template], project: frozenset[str]) -> Roster:
     where = f"council.rosters.{name}"
     if not isinstance(raw, dict):
         raise reader.fail(f"[{where}] must be a table")
@@ -924,12 +954,12 @@ def _roster(reader: Reader, name: str, raw: Any, templates: dict[str, Template])
             unknown = [route for route in when[key] if route not in templates]
             if unknown:
                 raise reader.fail(f"{where}.when.routes: unknown template {unknown[0]!r}")
-    required = _personas(reader, reader.string_list(raw, "required", where, []), f"{where}.required")
+    required = _personas(reader, reader.string_list(raw, "required", where, []), f"{where}.required", project)
     if not required:
         raise reader.fail(f"{where}.required must name at least one persona")
     if "lead" not in raw:
         raise reader.fail(f"{where}.lead is required")
-    (lead,) = _personas(reader, [str(reader.string(raw, "lead", where, None))], f"{where}.lead")
+    (lead,) = _personas(reader, [str(reader.string(raw, "lead", where, None))], f"{where}.lead", project)
     if lead not in required:
         raise reader.fail(f"{where}.lead must be one of its required personas ({', '.join(required)})")
     return Roster(
@@ -937,7 +967,7 @@ def _roster(reader: Reader, name: str, raw: Any, templates: dict[str, Template])
         order=reader.integer(raw, "order", where, 0, 0),
         required=required,
         lead=lead,
-        optional=_personas(reader, reader.string_list(raw, "optional", where, []), f"{where}.optional"),
+        optional=_personas(reader, reader.string_list(raw, "optional", where, []), f"{where}.optional", project),
         when=when,
         trust_labels=trust_labels,
     )
@@ -958,11 +988,13 @@ def _council(reader: Reader, data: dict, ctx: _Context, templates: dict[str, Tem
     quorum = reader.integer(raw, "quorum", "council", 2, 1)
     if not 2 <= quorum <= min_seats:
         raise reader.fail(f"council needs 2 <= quorum <= min_seats (got quorum = {quorum}, min_seats = {min_seats})")
+    personas_dir = str(reader.string(raw, "personas_dir", "council", ".forge/council/personas"))
+    project = project_persona_names(ctx.project_root, personas_dir)
 
     rosters: dict[str, Roster] = {}
     orders: dict[int, str] = {}
     for name, table in _table(reader, raw, "rosters", "[council.rosters]").items():
-        roster = _roster(reader, name, table, templates)
+        roster = _roster(reader, name, table, templates, project)
         _unique_order(reader, f"council.rosters.{name}", roster.order, orders, name)
         rosters[name] = roster
     default_roster = str(reader.string(raw, "default_roster", "council", "general"))
@@ -972,7 +1004,7 @@ def _council(reader: Reader, data: dict, ctx: _Context, templates: dict[str, Tem
     members = {member.name for g in ctx.groups.values() for member in g.members}
     assign: dict[str, tuple[str, ...]] = {}
     for persona in _table(reader, raw, "assign", "[council.assign]"):
-        (canonical,) = _personas(reader, [persona], "council.assign")
+        (canonical,) = _personas(reader, [persona], "council.assign", project)
         if canonical in assign:
             raise reader.fail(f"council.assign names {canonical} twice (directly or through an alias)")
         listed = reader.string_list(raw["assign"], persona, "council.assign", [])
@@ -983,9 +1015,9 @@ def _council(reader: Reader, data: dict, ctx: _Context, templates: dict[str, Tem
 
     return CouncilSettings(
         group=group,
-        personas_dir=str(reader.string(raw, "personas_dir", "council", ".forge/council/personas")),
+        personas_dir=personas_dir,
         default_roster=default_roster,
-        baseline=_personas(reader, reader.string_list(raw, "baseline", "council", []), "council.baseline"),
+        baseline=_personas(reader, reader.string_list(raw, "baseline", "council", []), "council.baseline", project),
         min_seats=min_seats,
         max_seats=max_seats,
         pick=_choice(reader, raw, "pick", "council", vocab.COUNCIL_PICKS, "rules"),
@@ -1073,12 +1105,18 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
 
 
 def parse_extensions(
-    reader: Reader, data: dict, *, roles: tuple[str, ...], known_runtimes: set[str], max_cycles: int
+    reader: Reader,
+    data: dict,
+    *,
+    roles: tuple[str, ...],
+    known_runtimes: set[str],
+    max_cycles: int,
+    project_root: Path,
 ) -> Extensions:
     """Validate every extension table of a parsed config document."""
     groups = _groups(reader, data, known_runtimes)
     budget = _budget(reader, data)
-    ctx = _Context(roles, known_runtimes, max_cycles, groups, budget, has_council="council" in data)
+    ctx = _Context(roles, known_runtimes, max_cycles, groups, budget, "council" in data, Path(project_root))
     jev = _jev(reader, data, ctx)
     return Extensions(
         groups=groups,

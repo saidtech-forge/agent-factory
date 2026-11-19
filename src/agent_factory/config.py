@@ -276,7 +276,14 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         if signer_alternate["runtime"] not in known_runtimes:
             raise reader.fail(f"roles.signer.alternate.runtime: unknown runtime {signer_alternate['runtime']!r}")
     max_cycles = reader.integer(defaults, "max_cycles", "defaults", 3, 1)
-    ext = parse_extensions(reader, data, roles=BUILTIN_ROLES, known_runtimes=known_runtimes, max_cycles=max_cycles)
+    ext = parse_extensions(
+        reader,
+        data,
+        roles=BUILTIN_ROLES,
+        known_runtimes=known_runtimes,
+        max_cycles=max_cycles,
+        project_root=project_root,
+    )
     roles: dict[str, dict] = {}
     for role in BUILTIN_ROLES:
         roles[role] = {

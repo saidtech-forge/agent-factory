@@ -6,6 +6,8 @@ Every list here is ordered where order means something: tiers and decision value
 
 from __future__ import annotations
 
+from agent_factory.state import PHASES as PHASES  # `when = { phase = [...] }` names lifecycle phases
+
 RISKS = ("low", "medium", "high")
 SURFACES = ("ui", "security", "data", "infra")
 TICKET_TYPES = ("feature", "fix", "docs", "refactor", "test", "chore", "ci", "perf")
@@ -15,6 +17,8 @@ TIERS = ("light", "standard", "heavy")
 GROUP_POLICIES = ("priority", "round-robin", "cheapest")
 DIVERSITY = ("model", "runtime", "provider")
 FAILURE_CLASSES = ("unavailable", "rate_limit", "credit", "auth")
+ATTEMPT_OUTCOMES = ("ok", "invalid", "timeout", "violation", "infra")
+SIGNER_VERDICTS = ("APPROVE", "ESCALATE")
 
 SIGNOFF_MODES = ("signer", "council", "signer+council")
 COUNCIL_MODES = ("replace-signer", "after-signer", "in-addition")
