@@ -1886,8 +1886,8 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class AGENT,BOARD,CLI,LAND,ORCH,ROLES,RT,STATE available
-    class BUDGET,GROUPS,JEV,MOS,P4_1,P4_2,P4_3,P4_4,PROTO,SKILLS designed
+    class AGENT,BOARD,CLI,LAND,ORCH,PROTO,ROLES,RT,STATE available
+    class BUDGET,GROUPS,JEV,MOS,P4_1,P4_2,P4_3,P4_4,SKILLS designed
     %% factory-status:end
 ```
 

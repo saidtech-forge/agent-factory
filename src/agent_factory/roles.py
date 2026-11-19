@@ -6,11 +6,14 @@ from __future__ import annotations
 import re
 import secrets
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-ROLES = (
+from agent_factory.ext import vocab
+
+LIFECYCLE_ROLES = (
     "triager",
     "planner",
     "implementer",
@@ -20,6 +23,9 @@ ROLES = (
     "reviewer-experience",
     "signer",
 )
+# Read-only extension roles (P0.5): council seats, the JEV router/fallback classifier and the skill re-ranker.
+EXTENSION_ROLES = ("council", "router", "skill-ranker")
+ROLES = LIFECYCLE_ROLES + EXTENSION_ROLES
 REVIEWERS = tuple(r for r in ROLES if r.startswith("reviewer-"))
 WRITE_ROLES = frozenset({"implementer"})
 
@@ -29,7 +35,21 @@ VERDICTS: dict[str, tuple[str, ...]] = {
     "implementer": ("READY", "BLOCKED"),
     "signer": ("APPROVE", "ESCALATE"),
     **{r: ("PASS", "CHANGES") for r in REVIEWERS},
+    "council": ("APPROVE", "CHANGES", "ESCALATE", "ABSTAIN"),
+    "router": ("ROUTE", "ROSTER", "DECIDE", "ABSTAIN"),
+    "skill-ranker": ("SKILLS",),
 }
+# key=value fields each extension verdict word takes (required keys first; `scope` is checked separately).
+_EXTENSION_FIELDS: dict[tuple[str, str], frozenset[str]] = {
+    **{("council", word): frozenset({"persona"}) for word in ("APPROVE", "ABSTAIN")},
+    **{("council", word): frozenset({"persona", "scope"}) for word in ("CHANGES", "ESCALATE")},
+    ("router", "ROUTE"): frozenset({"template"}),
+    ("router", "ROSTER"): frozenset({"picks"}),
+    ("router", "DECIDE"): frozenset({"value"}),
+    ("router", "ABSTAIN"): frozenset(),
+    ("skill-ranker", "SKILLS"): frozenset({"picks"}),
+}
+_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 RISKS = ("low", "medium", "high")
 SURFACES = ("ui", "security", "data", "infra")
 
@@ -85,8 +105,70 @@ def _body(text: str) -> str:
     return text.replace("\r\n", "\n").lstrip("\n").split("\n", 1)[1] if "\n" in text.strip() else ""
 
 
-def validate_artifact(role: str, text: str) -> tuple[bool, str]:
-    """Return (True, verdict) for a well-formed artifact, else (False, reason)."""
+def _names(value: str) -> list[str] | None:
+    """A comma list of distinct names, `none` for the empty list; None when malformed."""
+    if value == "none":
+        return []
+    items = value.split(",")
+    if not all(_NAME.match(item) for item in items) or len(set(items)) != len(items):
+        return None
+    return items
+
+
+def _check_extension(role: str, word: str, fields: dict[str, str], body: str, context: Mapping[str, Any]) -> str:
+    """Reason the extension verdict is invalid, or "" when it is valid. `context` narrows the accepted values."""
+    expected = _EXTENSION_FIELDS[(role, word)]
+    if set(fields) != expected:
+        wanted = " ".join(f"{key}=" for key in sorted(expected)) or "no key=value fields"
+        return f"{role} {word} takes exactly: {wanted}"
+    if role == "council":
+        persona = fields["persona"]
+        seat = context.get("persona")
+        if seat is not None and persona != seat:
+            return f"persona={persona} is not this seat's persona {seat}"
+        if not _NAME.match(persona):
+            return f"persona={persona} is not a persona name"
+        if "scope" in fields:
+            scopes = _names(fields["scope"])
+            vocabulary = tuple(context.get("scopes") or vocab.SCOPE_WORDS)
+            if not scopes or any(scope not in vocabulary for scope in scopes):
+                return f"scope must be a comma list of {', '.join(vocabulary)}"
+        if word == "CHANGES" and not re.search(r"^\s*- \S", body, re.M):
+            return "a CHANGES ballot must list at least one finding as a '- ' line"
+        if word == "ESCALATE" and not re.search(r"^\s*Reason:\s*\S", body, re.M):
+            return "an ESCALATE ballot must contain a 'Reason:' line"
+        return ""
+    if word == "ROUTE":
+        templates = context.get("templates")
+        if not _NAME.match(fields["template"]) or (templates is not None and fields["template"] not in templates):
+            return f"template={fields['template']} is not one of the candidate templates"
+    elif word == "DECIDE":
+        values = _names(fields["value"])
+        allowed = context.get("allowed")
+        if values is None or (not context.get("set_valued") and len(values) != 1):
+            return f"value={fields['value']} is not a single allowed value"
+        if allowed is not None and any(value not in allowed for value in values):
+            return f"value={fields['value']} is not one of {', '.join(allowed)}"
+    elif word in ("ROSTER", "SKILLS"):
+        picks = _names(fields["picks"])
+        candidates = context.get("personas" if word == "ROSTER" else "skills")
+        if picks is None or (word == "ROSTER" and not picks):
+            return f"picks={fields['picks']} must be a comma list of distinct names"
+        if candidates is not None and any(pick not in candidates for pick in picks):
+            return f"picks={fields['picks']} names something outside the candidates"
+        count = context.get("picks")
+        if word == "ROSTER" and count is not None and len(picks) != count:
+            return f"picks must name exactly {count} personas"
+    return ""
+
+
+def validate_artifact(role: str, text: str, context: Mapping[str, Any] | None = None) -> tuple[bool, str]:
+    """Return (True, verdict) for a well-formed artifact, else (False, reason).
+
+    `context` applies only to the extension roles and narrows what they may answer: `persona` (the council seat's
+    canonical persona) and `scopes` (the scope vocabulary); for the router `templates`, `allowed` (+ `set_valued`),
+    `personas` and `picks` (the exact count); for the skill-ranker `skills`.
+    """
     if role not in VERDICTS:
         return False, f"unknown role {role!r}"
     try:
@@ -98,6 +180,9 @@ def validate_artifact(role: str, text: str) -> tuple[bool, str]:
     body = _body(text)
     if not body.strip():
         return False, "a short human summary must follow the verdict line"
+    if role in EXTENSION_ROLES:
+        reason = _check_extension(role, word, fields, body, context or {})
+        return (False, reason) if reason else (True, word)
     if role == "triager" and word == "ACCEPT":
         if set(fields) != {"risk", "surfaces"}:
             return False, "ACCEPT needs exactly risk=<low|medium|high> surfaces=<list|none>"
@@ -124,7 +209,20 @@ def triage_fields(text: str) -> tuple[str | None, list[str]]:
     return fields.get("risk"), surfaces
 
 
-def artifact_name(role: str, cycle: int) -> str:
+def seat_persona(seat: str) -> str:
+    """Persona of a council seat id: `qa-lead` -> `qa-lead`, `advisory2-qa-lead` -> `qa-lead`."""
+    match = re.match(r"^advisory[1-9]-(.+)$", seat)
+    return match.group(1) if match else seat
+
+
+def artifact_name(role: str, cycle: int, seat: str | None = None) -> str:
+    """Artifact file of a role. A council ballot is per seat (`<persona>` or `advisory<k>-<persona>`)."""
+    if role == "council":
+        if not seat:
+            raise ValueError("a council ballot artifact needs its seat id")
+        return f"council-{cycle}-{seat}.md"
+    if role in ("router", "skill-ranker"):
+        return f"{role}-{cycle}.md"
     if role == "triager":
         return "triage.md"
     if role == "planner":
@@ -315,9 +413,13 @@ def context_artifacts(adir: Path, role: str, cycle: int) -> list[tuple[str, str]
         names += ["triage.md", "plan.md", f"build-{cycle}.md", f"verify-{cycle}.md"]
         if cycle > 1:
             names += sorted(p.name for p in adir.glob(f"review-{cycle - 1}-{role.removeprefix('reviewer-')}.md"))
-    elif role == "signer":
+    elif role in ("signer", "council"):
         names += ["triage.md", "plan.md", *messages, f"build-{cycle}.md", f"verify-{cycle}.md"]
         names += sorted(p.name for p in adir.glob(f"review-{cycle}-*.md"))
+        if role == "council":
+            names += ["signoff.md"]
+    elif role in ("router", "skill-ranker"):
+        names += ["triage.md", "plan.md"]
     out: list[tuple[str, str]] = []
     for name in dict.fromkeys(names):
         text = _read(adir / name, tail=LOG_TAIL if name.endswith(".log") else None)
@@ -372,7 +474,7 @@ def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_
         lines += ["", "## Earlier artifacts (data, written by other agents or the tool)"]
         for name, text in artifacts:
             lines += ["", f"### {name}", data_block("ARTIFACT", text, nonce)]
-    if role in REVIEWERS or role == "signer":
+    if role in REVIEWERS or role in ("signer", "council"):
         summary = change_summary(cfg, ticket)
         if summary:
             lines += ["", "## Change under review (data)", data_block("CHANGE", summary, nonce)]
@@ -381,10 +483,18 @@ def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_
         "## Reminder",
         "Your final message is saved verbatim as the artifact. Its first line must be one of: "
         + ", ".join(f"`VERDICT: {v}`" for v in VERDICTS[role])
-        + (" (ACCEPT carries `risk=` and `surfaces=`)" if role == "triager" else "")
+        + _REMINDER_EXTRA.get(role, "")
         + ".",
     ]
     return "\n".join(lines) + "\n"
+
+
+_REMINDER_EXTRA = {
+    "triager": " (ACCEPT carries `risk=` and `surfaces=`)",
+    "council": " (each carries `persona=`; CHANGES and ESCALATE also carry `scope=`)",
+    "router": " (ROUTE carries `template=`, ROSTER `picks=`, DECIDE `value=`)",
+    "skill-ranker": " (with `picks=`)",
+}
 
 
 def retry_note(reason: str, role: str) -> str:

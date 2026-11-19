@@ -42,14 +42,17 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     "declined": frozenset(),
 }
 
-UPDATE_FIELDS = frozenset({"title", "risk", "surfaces", "pr", "head_sha", "next_check_at", "note", "max_cycles"})
+UPDATE_FIELDS = frozenset(
+    {"title", "risk", "surfaces", "pr", "head_sha", "next_check_at", "note", "max_cycles", "route", "budget"}
+)
+JSON_FIELDS = frozenset({"route", "budget"})
 MOVE_FIELDS = UPDATE_FIELDS | {"cycle", "resume_phase"}
 
 RUN_LOCK = "run"
 LOCK_STALE_SECONDS = 600
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-_SCHEMA = """
+_SCHEMA_V1 = """
 CREATE TABLE tickets (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -104,6 +107,107 @@ CREATE TABLE locks (
     heartbeat_at TEXT NOT NULL
 );
 """
+
+# Schema 2 (design section 5.7, 6.4, 6.9.7, 7.9, 8.3, 8.6): extension columns and tables. Applied to a new database
+# right after schema 1 and to an existing v1 database in place, inside the same transaction.
+_SCHEMA_V2 = """
+ALTER TABLE tickets ADD COLUMN route TEXT;
+ALTER TABLE tickets ADD COLUMN budget TEXT;
+ALTER TABLE attempts ADD COLUMN member TEXT;
+ALTER TABLE attempts ADD COLUMN group_name TEXT;
+ALTER TABLE attempts ADD COLUMN failure_class TEXT;
+ALTER TABLE attempts ADD COLUMN cost_usd REAL;
+ALTER TABLE attempts ADD COLUMN cost_source TEXT;
+CREATE TABLE member_health (
+    member TEXT PRIMARY KEY,
+    group_name TEXT,
+    state TEXT NOT NULL,
+    failure_class TEXT,
+    until TEXT,
+    last_attempt_id INTEGER,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE group_cursor (
+    group_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    last_member TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (group_name, role)
+);
+CREATE TABLE skills_index (
+    name TEXT NOT NULL,
+    source TEXT NOT NULL,
+    path TEXT NOT NULL,
+    description TEXT,
+    tags TEXT,
+    related TEXT,
+    sha256 TEXT NOT NULL,
+    size INTEGER,
+    mtime TEXT,
+    shadowed_by TEXT,
+    indexed_at TEXT NOT NULL,
+    PRIMARY KEY (source, name)
+);
+CREATE TABLE attempt_skills (
+    attempt_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    delivery TEXT NOT NULL,
+    rank INTEGER,
+    score INTEGER,
+    PRIMARY KEY (attempt_id, name)
+);
+CREATE TABLE council_seats (
+    id INTEGER PRIMARY KEY,
+    ticket_id TEXT NOT NULL,
+    cycle INTEGER NOT NULL,
+    round INTEGER NOT NULL DEFAULT 1,
+    seat TEXT NOT NULL,
+    persona TEXT NOT NULL,
+    mandate TEXT,
+    persona_source TEXT,
+    persona_sha256 TEXT,
+    veto_scope TEXT,
+    required INTEGER NOT NULL DEFAULT 0,
+    decisive INTEGER NOT NULL DEFAULT 0,
+    advisory INTEGER NOT NULL DEFAULT 0,
+    independent INTEGER,
+    member TEXT,
+    runtime TEXT,
+    model TEXT,
+    profile TEXT,
+    attempt_id INTEGER,
+    verdict TEXT,
+    scope TEXT,
+    veto TEXT,
+    outcome TEXT,
+    head_sha TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (ticket_id, cycle, round, seat)
+);
+CREATE INDEX council_seats_by_ticket ON council_seats (ticket_id, cycle);
+CREATE TABLE jev_decisions (
+    id INTEGER PRIMARY KEY,
+    ticket_id TEXT,
+    cycle INTEGER,
+    phase TEXT,
+    decision TEXT NOT NULL,
+    value TEXT NOT NULL,
+    rule_id TEXT,
+    decided_by TEXT NOT NULL,
+    rules_sha256 TEXT,
+    inputs_sha256 TEXT,
+    inputs TEXT,
+    allowed TEXT,
+    prompt_sha256 TEXT,
+    attempt_id INTEGER,
+    cost_usd REAL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX jev_decisions_by_ticket ON jev_decisions (ticket_id, id);
+"""
+_MIGRATIONS = {2: _SCHEMA_V2}
 
 
 class IllegalTransition(Exception):
@@ -190,6 +294,8 @@ class Ticket:
     next_check_at: str | None
     note: str | None
     resume_phase: str | None = field(default=None)
+    route: dict | None = field(default=None)
+    budget: dict | None = field(default=None)
 
     def to_dict(self) -> dict[str, Any]:
         data = {name: getattr(self, name) for name in self.__dataclass_fields__}
@@ -269,10 +375,17 @@ class Store:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise RuntimeError(f"{self.db_path} has schema {version}; this forge supports {SCHEMA_VERSION}")
+            if version == SCHEMA_VERSION:
+                return
             if version == 0:
-                for statement in _split_sql(_SCHEMA):
+                for statement in _split_sql(_SCHEMA_V1):
                     db.execute(statement)
-                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            for target in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
+                for statement in _split_sql(_MIGRATIONS[target]):
+                    db.execute(statement)
+                if version:
+                    self._log(db, None, "schema.migrated", {"from": target - 1, "to": target})
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod
     def _log(db: sqlite3.Connection, ticket_id: str | None, kind: str, data: dict) -> None:
@@ -300,6 +413,8 @@ class Store:
             next_check_at=row["next_check_at"],
             note=row["note"],
             resume_phase=row["resume_phase"],
+            route=json.loads(row["route"]) if row["route"] else None,
+            budget=json.loads(row["budget"]) if row["budget"] else None,
         )
 
     @staticmethod
@@ -332,6 +447,10 @@ class Store:
                     raise ValueError(f"{name} must be a positive integer, not {value!r}")
             if name == "resume_phase" and value is not None and value not in PHASES:
                 raise ValueError(f"resume_phase must be a phase, not {value!r}")
+            if name in JSON_FIELDS and value is not None:
+                if not isinstance(value, dict):
+                    raise ValueError(f"{name} must be a JSON object (dict) or None, not {value!r}")
+                value = json.dumps(value, sort_keys=True)
             if name in ("title", "head_sha", "next_check_at", "note") and value is not None:
                 if not isinstance(value, str):
                     raise ValueError(f"{name} must be a string or None")
@@ -473,20 +592,29 @@ class Store:
 
     # -- attempts ---------------------------------------------------------------------------------------------
 
-    def start_attempt(self, ticket_id: str, role: str, runtime: str, model: str | None) -> int:
+    def start_attempt(
+        self,
+        ticket_id: str,
+        role: str,
+        runtime: str,
+        model: str | None,
+        *,
+        member: str | None = None,
+        group_name: str | None = None,
+    ) -> int:
+        """Record a new agent attempt. `member` and `group_name` name the agent-group member that runs it, if any."""
         with self._tx() as db:
             ticket_id = self._row(db, ticket_id)["id"]
             cursor = db.execute(
-                "INSERT INTO attempts (ticket_id, role, runtime, model, started_at) VALUES (?, ?, ?, ?, ?)",
-                (ticket_id, role, runtime, model, to_iso(utcnow())),
+                "INSERT INTO attempts (ticket_id, role, runtime, model, started_at, member, group_name)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ticket_id, role, runtime, model, to_iso(utcnow()), member, group_name),
             )
             attempt_id = int(cursor.lastrowid)
-            self._log(
-                db,
-                ticket_id,
-                "attempt-start",
-                {"attempt": attempt_id, "role": role, "runtime": runtime, "model": model},
-            )
+            data: dict[str, Any] = {"attempt": attempt_id, "role": role, "runtime": runtime, "model": model}
+            if member is not None:
+                data.update(member=member, group=group_name)
+            self._log(db, ticket_id, "attempt-start", data)
             return attempt_id
 
     def finish_attempt(self, attempt_id: int, exit_code: int | None, outcome: str, usage: dict | None) -> None:

@@ -56,6 +56,14 @@ on state.
 | `init` | ops | `forge init`: create `.forge/`, labels, `.gitignore` entries, optional integrations. |
 | `sources` | ops | GitHub issue sync, registry import, ad-hoc tickets. |
 | `board` | ops | Read-only local HTML dashboard rendered from the database. |
+| `ext.settings` | ext | Validates the extension tables (`[groups]`, `[group_policy]`, `[skills]`, `[jev]`, `[council]`, `[budget]`, `[connectors]`) into frozen settings records; called by `config`. Every table is optional and has defaults. |
+| `ext.vocab` | ext | Fixed vocabularies shared by settings, verdict grammar and state: tiers, ticket types and sizes, council personas and scopes, JEV decision ids and rule keys. |
+| `ext.protocols` | ext | Extension points (`Router`, `SkillSource`, `MemberDirectory`, `BudgetLedger`, `Mirror`) and the built-in wiring; an optional connector may answer a point, and `None` always means "use the built-in". |
+
+The `ext` rows are phase 0 of [the extensions plan](../plans/council-skills-groups-jev-plan.md) (SPEC §14); groups,
+skill search, JEV, the council and the connector add their modules under `agent_factory.ext` and
+`agent_factory.connectors` in later phases. `agent` accepts an agent-group `member` per attempt, and `roles` adds the
+read-only roles `council`, `router` and `skill-ranker`.
 
 ### 3.1 Dependency picture
 
@@ -108,6 +116,15 @@ its migrations are defined in `agent_factory.state`.
 | `events` | Append-only audit log: ticket, kind, JSON data, timestamp | Every transition and notable decision writes one. Never updated or deleted. |
 | `attempts` | One row per agent invocation: ticket, role, runtime, model, start, end, exit code, outcome, usage/cost if the CLI reports it | Feeds stall detection, the board and cost reporting. |
 | `locks` | The single `forge run` lock: owner, PID, heartbeat | A lock whose heartbeat is stale is taken over safely. |
+| `member_health`, `group_cursor` | Agent-group member state (cooling, blocked, until) and the round-robin cursor per group and role | Schema v2 (SPEC §14). |
+| `skills_index`, `attempt_skills` | Indexed skills (name, source, hash) and the skills each attempt received | Schema v2. |
+| `council_seats` | One row per council seat and round: persona, mandate, veto scope, member, verdict, scope, veto, outcome | Schema v2. |
+| `jev_decisions` | One row per JEV decision: decision id, value, rule id, decided by (rule, fallback, default, owner), rules and inputs hashes | Schema v2. |
+
+Schema v2 also adds `tickets.route` and `tickets.budget` (JSON: the resolved route snapshot and budget limits, both
+settable through `Store.update()`) and `attempts.member`, `group_name`, `failure_class`, `cost_usd`, `cost_source`.
+`Store` migrates a v1 database in place on open, in one transaction, keeps every event and logs `schema.migrated`; a
+database newer than the code is refused.
 
 The `Ticket` record exposed to other modules is a dataclass (see SPEC Appendix A). Only `Store.move()` changes the
 phase; `Store.update()` changes everything else and refuses phase changes.

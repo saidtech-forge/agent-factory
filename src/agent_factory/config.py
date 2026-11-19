@@ -15,6 +15,9 @@ Schema (every table and key is optional unless noted):
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
     [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
+    [roles.<role>]     group = "<group>"   (instead of runtime/model/profile; see agent_factory.ext.settings)
+    [groups.*] [group_policy] [skills] [jev] [council] [budget] [connectors.*]
+                       extension tables, validated by agent_factory.ext.settings.parse_extensions()
 
 Unknown tables or keys in the fixed sections are rejected so that typos never silently change behaviour.
 """
@@ -25,6 +28,17 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from agent_factory.ext.settings import (
+    BudgetSettings,
+    CouncilSettings,
+    GroupPolicy,
+    GroupSettings,
+    JevSettings,
+    MahmoudOSConnector,
+    SkillsSettings,
+    parse_extensions,
+)
 
 CONFIG_RELPATH = Path(".forge") / "config.toml"
 
@@ -37,12 +51,31 @@ BUILTIN_ROLES = (
     "reviewer-security",
     "reviewer-experience",
     "signer",
+    "council",
+    "router",
+    "skill-ranker",
 )
 BUILTIN_RUNTIMES = ("claude", "codex", "hermes", "opencode", "command")
 REQUIRED_CHECKS_MODES = ("required", "all", "none")
 DEFAULT_PROTECTED = (".forge/**", ".github/workflows/**")
 
-_TOP_LEVEL = {"version", "project", "defaults", "verify", "land", "roles", "runtimes", "sources"}
+_TOP_LEVEL = {
+    "version",
+    "project",
+    "defaults",
+    "verify",
+    "land",
+    "roles",
+    "runtimes",
+    "sources",
+    "groups",
+    "group_policy",
+    "skills",
+    "jev",
+    "council",
+    "budget",
+    "connectors",
+}
 _SECTION_KEYS = {
     "project": {"base_branch"},
     "defaults": {"runtime", "model", "profile", "timeout_minutes", "concurrency", "max_cycles"},
@@ -50,6 +83,7 @@ _SECTION_KEYS = {
     "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
 }
 _ROLE_KEYS = {"runtime", "model", "profile", "timeout_minutes"}
+_ROLE_GROUP_EXCLUSIVE = ("runtime", "model", "profile")
 _ALTERNATE_KEYS = {"runtime", "model", "profile"}
 PANEL_KEYS = ("low", "medium", "high", "ui", "security", "data", "infra")
 _REVIEW_BOT_KEYS = {"login", "request"}
@@ -82,6 +116,13 @@ class Config:
     sources: dict[str, dict]
     review_panel: dict[str, list[str]] = field(default_factory=dict)
     signer_alternate: dict | None = None
+    groups: dict[str, GroupSettings] = field(default_factory=dict)
+    group_policy: GroupPolicy = field(default_factory=GroupPolicy)
+    skills: SkillsSettings = field(default_factory=SkillsSettings)
+    jev: JevSettings = field(default_factory=JevSettings)
+    council: CouncilSettings | None = None
+    budget: BudgetSettings = field(default_factory=BudgetSettings)
+    connectors: dict[str, MahmoudOSConnector] = field(default_factory=dict)
 
 
 class _Reader:
@@ -234,6 +275,15 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             raise reader.fail("roles.signer.alternate.runtime is required")
         if signer_alternate["runtime"] not in known_runtimes:
             raise reader.fail(f"roles.signer.alternate.runtime: unknown runtime {signer_alternate['runtime']!r}")
+    max_cycles = reader.integer(defaults, "max_cycles", "defaults", 3, 1)
+    ext = parse_extensions(
+        reader,
+        data,
+        roles=BUILTIN_ROLES,
+        known_runtimes=known_runtimes,
+        max_cycles=max_cycles,
+        project_root=project_root,
+    )
     roles: dict[str, dict] = {}
     for role in BUILTIN_ROLES:
         roles[role] = {
@@ -248,7 +298,14 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             raise reader.fail(f"unknown role {role!r} (known: {', '.join(BUILTIN_ROLES)})")
         if not isinstance(settings, dict):
             raise reader.fail(f"[{where}] must be a table")
-        reader.only_keys(settings, _ROLE_KEYS, f"[{where}]")
+        reader.only_keys(settings, _ROLE_KEYS | {"group"}, f"[{where}]")
+        group = reader.string(settings, "group", where, None)
+        if group is not None:
+            if group not in ext.groups:
+                raise reader.fail(f"{where}.group: unknown group {group!r}")
+            clash = [key for key in _ROLE_GROUP_EXCLUSIVE if key in settings]
+            if clash:
+                raise reader.fail(f"{where} sets group and {', '.join(clash)}; a role uses a group or one runtime")
         runtime = reader.string(settings, "runtime", where, default_runtime)
         if runtime not in known_runtimes:
             raise reader.fail(f"{where}.runtime: unknown runtime {runtime!r}")
@@ -258,6 +315,8 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             "profile": reader.string(settings, "profile", where, default_profile),
             "timeout_minutes": reader.integer(settings, "timeout_minutes", where, default_timeout, 1),
         }
+        if group is not None:
+            roles[role]["group"] = group
 
     required_checks = reader.string(land, "required_checks", "land", "required")
     if required_checks not in REQUIRED_CHECKS_MODES:
@@ -286,7 +345,7 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         project_root=project_root,
         base_branch=base_branch,
         concurrency=reader.integer(defaults, "concurrency", "defaults", 1, 1),
-        max_cycles=reader.integer(defaults, "max_cycles", "defaults", 3, 1),
+        max_cycles=max_cycles,
         verify_commands=reader.string_list(verify, "commands", "verify", []),
         protected=reader.string_list(verify, "protected", "verify", list(DEFAULT_PROTECTED)),
         shell=reader.string(verify, "shell", "verify", None),
@@ -299,6 +358,13 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         sources={name: dict(settings) for name, settings in sources.items()},
         review_panel=review_panel,
         signer_alternate=signer_alternate,
+        groups=ext.groups,
+        group_policy=ext.group_policy,
+        skills=ext.skills,
+        jev=ext.jev,
+        council=ext.council,
+        budget=ext.budget,
+        connectors=ext.connectors,
     )
 
 

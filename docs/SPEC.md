@@ -175,6 +175,40 @@ any repository, worktree or temp folder whose name contains `software-factory`, 
 audit (independent similarity scan against known third-party implementations) is recorded in `docs/PROVENANCE.md`
 before v1.0.0.
 
+## 14. Extensions
+
+Four optional extensions build on the lifecycle above without adding phases or transitions. Their full design is
+[design/council-skills-groups-jev.md](design/council-skills-groups-jev.md); the build plan is
+[plans/council-skills-groups-jev-plan.md](../plans/council-skills-groups-jev-plan.md).
+
+- **Agent groups** (`[groups.<name>]`, `[group_policy]`, `[roles.<role>] group`): a role may run on a named, ordered
+  list of members (runtime + model + profile) instead of one runtime. A member that fails for an infrastructure
+  reason cools down and the next healthy member runs the same step.
+- **Skill search** (`[skills]`): the owner's installed skills are indexed, ranked deterministically per role and
+  ticket, and delivered to the agent; every attempt records the skills it received.
+- **JEV** (`[jev]`, `[budget]`): pure rule tables decide every small decision (pipeline template, model tier per role,
+  review panel, whether a council is needed, retry or escalate, backoff). A constrained, capped classifier is asked
+  only when no rule decides, and only for low-impact decisions. Budgets default to $3 per ticket, $25 per run and $50
+  per day, with at most 60 attempts per ticket.
+- **Council** (`[council]`): on configured triggers, read-only persona seats (architect, product owner, security
+  engineer, ...) vote on whether a ticket may land; code tallies the ballots, and a persona vetoes only inside its
+  own mandate.
+- **Connectors** (`[connectors.mahmoud-os]`): an optional Mahmoud OS connector may answer some extension points. It
+  is never required, and every call falls back to the built-in implementation.
+
+Rules that bind every extension:
+1. Code decides; an agent may only choose among candidates the code computed, through a validated verdict line.
+2. Extensions may add scrutiny (reviewers, a council, lower cycles or budgets) and never remove a phase, a baseline
+   reviewer, signer independence for high risk, or any landing condition.
+3. Every decision is recorded (event and artifact) before the step that uses it runs.
+4. A config without any extension table behaves exactly as v1.
+
+Built-in read-only roles added for the extensions: `council` (one persona seat), `router` (JEV fallback and optional
+route or roster pick) and `skill-ranker` (optional skill re-rank). Their verdict lines:
+`VERDICT: APPROVE|CHANGES|ESCALATE|ABSTAIN persona=<name>` with `scope=<s>[,<s>]` on CHANGES and ESCALATE;
+`VERDICT: ROUTE template=<t>`, `VERDICT: ROSTER picks=<p>,<p>`, `VERDICT: DECIDE value=<v>` or `VERDICT: ABSTAIN`;
+`VERDICT: SKILLS picks=<s>,<s>|none`.
+
 ## Appendix A — internal module contracts (binding for parallel implementation)
 
 Package `agent_factory/` (src layout: `src/agent_factory/`). Owners in brackets: [core], [runtime], [ops], [ci-docs].
@@ -189,6 +223,9 @@ class Config: project_root: Path; base_branch: str; concurrency: int; max_cycles
     roles: dict[str, dict]    # role -> {"runtime": str, "model": str|None, "profile": str|None, "timeout_minutes": int}
     runtimes: dict[str, dict] # runtime -> adapter overrides
     sources: dict[str, dict]
+    # extensions (§14), each with defaults when its table is absent; types in agent_factory.ext.settings
+    groups: dict[str, GroupSettings]; group_policy: GroupPolicy; skills: SkillsSettings; jev: JevSettings
+    council: CouncilSettings | None; budget: BudgetSettings; connectors: dict[str, MahmoudOSConnector]
 def load_config(project_root: Path) -> Config             # raises ConfigError(path, message)
 
 # state.py [core]
@@ -197,15 +234,16 @@ WAITING = ("needs-input","needs-owner"); TERMINAL = ("landed","declined")
 @dataclass class Ticket: id: str; source: str; source_ref: str; title: str; phase: str; phase_entered_at: str
     cycle: int; max_cycles: int; risk: str|None; surfaces: list[str]; pr: int|None; head_sha: str|None
     branch: str; worktree: Path; next_check_at: str|None; note: str|None
+    route: dict|None; budget: dict|None      # schema v2: resolved JEV route snapshot and budget limits (§14)
 class Store:
     def __init__(self, project_root: Path): ...        # opens .forge/state/forge.db, migrates schema
     def create_ticket(self, source: str, source_ref: str, title: str, body: str) -> Ticket   # idempotent on (source, source_ref)
     def get(self, ticket_id: str) -> Ticket
     def list(self, phases: Iterable[str] | None = None) -> list[Ticket]
     def move(self, ticket_id: str, to_phase: str, note: str = "", **fields) -> Ticket  # validates TRANSITIONS, logs event
-    def update(self, ticket_id: str, **fields) -> Ticket   # non-phase fields only
+    def update(self, ticket_id: str, **fields) -> Ticket   # non-phase fields only (incl. route, budget)
     def event(self, ticket_id: str, kind: str, data: dict) -> None
-    def start_attempt(self, ticket_id, role, runtime, model) -> int
+    def start_attempt(self, ticket_id, role, runtime, model, *, member=None, group_name=None) -> int
     def finish_attempt(self, attempt_id, exit_code, outcome, usage: dict | None) -> None
     def acquire_run_lock(self, owner: str) -> bool; def heartbeat(self) -> None; def release_run_lock(self) -> None
     def artifact_dir(self, ticket_id) -> Path
@@ -230,7 +268,7 @@ class GitHub: def __init__(self, cfg)
 # land.py   [core]  def try_land(cfg, store, gh, ticket) -> str   # "landed" | "wait" | "back-to-implement" | "needs-owner"
 
 # roles.py [runtime]   def build_prompt(cfg, store, ticket, role, cycle) -> str
-#                      def validate_artifact(role, text) -> tuple[bool, str]     # (ok, verdict)
+#                      def validate_artifact(role, text, context=None) -> tuple[bool, str]   # (ok, verdict)
 #                      def panel_for(cfg, ticket) -> list[str]
 # runtimes/base.py [runtime]
 @dataclass class AgentResult: exit_code: int; final_text: str; timed_out: bool; usage: dict | None; log_path: Path
@@ -240,8 +278,19 @@ class Runtime(Protocol):
     def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
             timeout_s: int, log_path: Path) -> AgentResult
 def get_runtime(cfg, name) -> Runtime
-# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle) -> tuple[str, str]   # (outcome ok|invalid|violation|timeout, verdict)
+# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle, settings=None, *, member=None, skills=None, seat=None)
+#                          -> tuple[str, str]   # (outcome ok|invalid|violation|timeout, verdict)
 # orchestrator.py [runtime]  def run(cfg, once=False, ticket=None, concurrency=None) -> int   # exit codes per §8
+
+# ext/protocols.py [ext]  extension points (§14); `None` from any method means "use the built-in"
+class Router(Protocol): def route(self, facts: TicketFacts, templates: Sequence[Template]) -> RouteDecision | None
+class SkillSource(Protocol): name: str; def list_skills(self) -> Sequence[SkillRecord]
+class MemberDirectory(Protocol): def members(self, group: str) -> Sequence[Member] | None
+class BudgetLedger(Protocol): def reserve(self, ticket_id, usd) -> str | None; def release(self, reservation_id) -> None
+class Mirror(Protocol): council(ticket, result, ballots) -> None; escalation(ticket, reason) -> str | None
+    decision(decision_id) -> "approved" | "denied" | "pending" | None
+def builtin_extension_points(cfg) -> ExtensionPoints   # NullRouter, ConfigMemberDirectory, LocalBudget, NullMirror
+# state.py schema v2 tables: member_health, group_cursor, skills_index, attempt_skills, council_seats, jev_decisions
 
 # doctor.py [ops] def doctor(cfg, run_checks=False) -> int ; init.py [ops] def init_project(root, options) -> int
 # sources.py [ops] import_registry(...), add_adhoc(...), sync_github(cfg, store, gh) -> list[Ticket]

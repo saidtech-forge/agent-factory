@@ -8,10 +8,12 @@ retried once; a read-only violation is never retried because the checkout is no 
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from agent_factory import roles
+from agent_factory.ext.protocols import Member, SkillRecord
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
 
 MAX_ATTEMPTS = 2
@@ -41,10 +43,34 @@ def write_artifact(store: Any, ticket_id: str, name: str, text: str) -> Path:
 
 
 def run_role(
-    cfg: Any, store: Any, ticket: Any, role: str, cycle: int, settings: roles.RoleSettings | None = None
+    cfg: Any,
+    store: Any,
+    ticket: Any,
+    role: str,
+    cycle: int,
+    settings: roles.RoleSettings | None = None,
+    *,
+    member: Member | None = None,
+    skills: Sequence[SkillRecord] | None = None,
+    seat: str | None = None,
 ) -> tuple[str, str]:
-    """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict."""
+    """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
+
+    `member` runs the role on one agent-group member (its runtime, model and profile; the role's timeout) and records
+    it on the attempt. `skills` is the extension point for skill delivery (task S3); until then it must be empty.
+    Without either, behaviour is exactly as before. A `council` role needs its `seat` id (`<persona>` or
+    `advisory<k>-<persona>`): it names the ballot artifact, and the ballot must carry that seat's persona.
+    """
+    if skills:
+        raise ValueError("skill delivery arrives with task S3; run_role accepts no skills yet")
+    if role == "council" and not seat:
+        raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
+    context = {"persona": roles.seat_persona(seat)} if role == "council" and seat else None
+    artifact = roles.artifact_name(role, cycle, seat=seat) if role == "council" else roles.artifact_name(role, cycle)
     settings = settings or roles.role_settings(cfg, role)
+    if member is not None:
+        settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
+    recorded = {"member": member.name, "group_name": member.group or None} if member is not None else {}
     runtime = get_runtime(cfg, settings.runtime)
     capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
     cwd = _cwd_for(cfg, ticket)
@@ -56,7 +82,7 @@ def run_role(
     outcome, detail = "invalid", ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         before = _snapshots(watched)
-        attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model)
+        attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
         try:
             result = runtime.run(
@@ -74,7 +100,7 @@ def run_role(
         elif result.exit_code != 0:
             outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
         else:
-            ok, verdict = roles.validate_artifact(role, result.final_text)
+            ok, verdict = roles.validate_artifact(role, result.final_text, context)
             outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
         store.finish_attempt(attempt_id, result.exit_code, outcome, result.usage)
         store.event(
@@ -89,10 +115,11 @@ def run_role(
                 "model": settings.model,
                 "detail": detail,
                 "log": str(log_path),
+                **({"member": member.name} if member is not None else {}),
             },
         )
         if outcome == "ok":
-            write_artifact(store, ticket.id, roles.artifact_name(role, cycle), result.final_text)
+            write_artifact(store, ticket.id, artifact, result.final_text)
             return "ok", detail
         if outcome == "violation":
             break

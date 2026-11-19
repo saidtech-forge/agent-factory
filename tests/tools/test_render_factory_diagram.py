@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -180,7 +181,8 @@ def test_svgs_are_self_contained_and_status_driven(root: Path) -> None:
     a_to_z = outputs["docs/assets/agent-factory-a-to-z.svg"]
     assert ">in PR #5<" in a_to_z
     assert ">designed · 0/12 tasks<" in a_to_z
-    assert "Plan: 0/45 tasks done" in a_to_z
+    done = sum(len(part.get("done_tasks", [])) for part in tomllib.loads((root / STATUS).read_text("utf-8"))["part"])
+    assert f"Plan: {done}/45 tasks done" in a_to_z
     before = a_to_z.count(">in PR #5<")
     _touch(root, *_paths(root, "I"))  # the orchestrator lands: its badge flips, the other PR #5 parts stay
     after = rfd.render_all(root)["docs/assets/agent-factory-a-to-z.svg"]
@@ -258,8 +260,7 @@ def test_mermaid_blocks_get_status_classes_and_a_legend(marked: Path) -> None:
     text = rfd.render_all(marked)["README.md"]
     assert text.startswith("# Title\n\nProse before stays as it is.\n")
     assert "Prose after stays as it is." in text
-    assert "    class L available\n" in text
-    assert "    class P0_1 designed\n" in text  # auto-bound to plan task P0.1
+    assert "    class L,P0_1 available\n" in text  # P0_1 auto-binds to plan task P0.1, done in phase 0
     assert "    class T inpr\n" in text
     assert "    class needs_owner available\n    class triage designed\n" in text
     assert "    participant O as orchestrator (in PR #5)\n" in text
