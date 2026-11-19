@@ -1,0 +1,264 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+#
+# Built-in JEV decision tables (design section 6.9.2). Every decision a rule can settle is settled here with zero
+# model calls, and every table ends in a catch-all (or, for `union` tables, adds nothing when no rule matches), so a
+# default install never falls back to a model.
+#
+# A project overrides a decision with its own [jev.decisions.<id>] table in .forge/config.toml: low-impact tables are
+# replaced wholesale; safety tables with `strictest` or `union` semantics are added to (a project can add scrutiny,
+# never remove it); `failure-action` is replaced but must stay `first-match`, keep its violation rule first and needs-owner
+# as default.
+# Short forms compile into these tables: [jev.labels] into ticket-type / ticket-size, [council] triggers and appeal
+# into council-needed.
+
+# ------------------------------------------------------------------------------------------- low impact
+
+[jev.decisions.ask-or-proceed]
+impact = "low"
+semantics = "first-match"
+values = ["proceed", "ask"]
+default = "ask"
+fallback = "llm"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.short-body"
+when = { body_chars = { lt = 40 } }
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.missing-ac"
+when = { template_missing = ["Acceptance criteria"] }
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.missing-heading"
+when = { template_missing = ["*"] }        # any heading the source requires
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "ask.proceed"
+when = {}
+then = "proceed"
+
+# `type` is the conventional title prefix, else the triager's `type=`; [jev.labels] rules are compiled in first.
+[jev.decisions.ticket-type]
+impact = "low"
+semantics = "first-match"
+trust_labels = true
+values = ["docs", "test", "chore", "ci", "perf", "refactor", "fix", "feature"]
+default = "feature"
+fallback = "llm"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.feature"
+when = { type = ["feature"] }
+then = "feature"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.fix"
+when = { type = ["fix"] }
+then = "fix"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.docs"
+when = { type = ["docs"] }
+then = "docs"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.refactor"
+when = { type = ["refactor"] }
+then = "refactor"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.test"
+when = { type = ["test"] }
+then = "test"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.chore"
+when = { type = ["chore"] }
+then = "chore"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.ci"
+when = { type = ["ci"] }
+then = "ci"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.perf"
+when = { type = ["perf"] }
+then = "perf"
+
+[[jev.decisions.ticket-type.rules]]
+id = "type.default"
+when = {}
+then = "feature"
+
+# `size` is the triager's `size=`; [jev.labels] rules are compiled in first.
+[jev.decisions.ticket-size]
+impact = "low"
+semantics = "first-match"
+trust_labels = true
+values = ["xs", "s", "m", "l", "xl"]
+default = "l"
+fallback = "llm"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.xs"
+when = { size = ["xs"] }
+then = "xs"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.s"
+when = { size = ["s"] }
+then = "s"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.m"
+when = { size = ["m"] }
+then = "m"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.l"
+when = { size = ["l"] }
+then = "l"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.xl"
+when = { size = ["xl"] }
+then = "xl"
+
+[[jev.decisions.ticket-size.rules]]
+id = "size.default"
+when = {}
+then = "m"
+
+# The value names how `next_check_at` is computed: `backoff` = a parsed `resets in`, else rate_limit_minutes x
+# 2^(n-1) capped at 240 min; `credit` = credit_hours; `fixed` = 15 min.
+[jev.decisions.wait-backoff]
+impact = "low"
+semantics = "first-match"
+values = ["backoff", "credit", "fixed"]
+default = "fixed"
+fallback = "llm"
+
+[[jev.decisions.wait-backoff.rules]]
+id = "wait.rate-limit"
+when = { failure_class = ["rate_limit"] }
+then = "backoff"
+
+[[jev.decisions.wait-backoff.rules]]
+id = "wait.credit"
+when = { failure_class = ["credit"] }
+then = "credit"
+
+[[jev.decisions.wait-backoff.rules]]
+id = "wait.default"
+when = {}
+then = "fixed"
+
+# ------------------------------------------------------------------------------------------- safety
+
+[jev.decisions.risk-bump]
+impact = "safety"
+semantics = "union"
+values = ["infra", "security", "data", "risk-medium", "risk-high"]
+default = []
+fallback = "strict-default"
+
+[[jev.decisions.risk-bump.rules]]
+id = "risk.infra"
+when = { paths = [".github/**", ".forge/**", "deploy/**"] }
+then = ["infra", "risk-medium"]
+
+[[jev.decisions.risk-bump.rules]]
+id = "risk.security"
+when = { paths = ["**/auth/**", "**/secrets*", "**/*permission*"] }
+then = ["security", "risk-high"]
+
+[[jev.decisions.risk-bump.rules]]
+id = "risk.data"
+when = { paths = ["**/migrations/**", "**/*.sql"] }
+then = ["data"]
+
+# The panel is baseline_panel(risk, surfaces) + the route's panel_extra + these path rules.
+[jev.decisions.review-panel]
+impact = "safety"
+semantics = "union"
+values = ["reviewer-correctness", "reviewer-tests", "reviewer-security", "reviewer-experience"]
+default = []
+fallback = "strict-default"
+
+[[jev.decisions.review-panel.rules]]
+id = "panel.ui-files"
+when = { paths = ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss"] }
+then = ["reviewer-experience"]
+
+[jev.decisions.council-needed]
+impact = "safety"
+semantics = "strictest"
+values = ["signer", "council", "signer+council"]
+default = "council"
+fallback = "strict-default"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.template-both"
+when = { signoff = ["signer+council"] }
+then = "signer+council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.template"
+when = { signoff = ["council"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.protected"
+when = { paths = [".github/**", ".forge/**"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.migration"
+when = { paths = ["**/migrations/**", "**/alembic/**", "**/*.sql"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.money"
+when = { paths = ["**/billing/**", "**/pricing/**", "**/payments/**", "**/invoice*"] }
+then = "council"
+
+[[jev.decisions.council-needed.rules]]
+id = "council.none"
+when = {}
+then = "signer"
+
+[jev.decisions.failure-action]
+impact = "safety"
+semantics = "first-match"
+values = ["retry", "next-member", "wait", "needs-owner"]
+default = "needs-owner"
+fallback = "strict-default"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.violation"
+when = { outcome = ["violation"] }
+then = "needs-owner"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.infra"
+when = { failure_class = ["rate_limit", "credit", "auth", "unavailable"], healthy_members = { gt = 0 } }
+then = "next-member"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.infra-wait"
+when = { failure_class = ["rate_limit", "credit", "unavailable"] }
+then = "wait"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.retry-once"
+when = { outcome = ["invalid", "timeout"], attempt = { lt = 2 }, budget_used = { lt = 0.8 } }
+then = "retry"
+
+[[jev.decisions.failure-action.rules]]
+id = "failure.escalate"
+when = {}
+then = "needs-owner"

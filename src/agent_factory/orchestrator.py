@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
-from agent_factory.ext import budget, groups, jev
+from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.runtimes.base import stop_orphan
 
@@ -317,6 +317,14 @@ class Orchestrator:
             return
         try:
             getattr(self, f"step_{ticket.phase}")(store, ticket)
+        except engine.NeedsOwner as exc:  # a JEV decision in needs-owner mode found no rule (6.9.4)
+            current = store.get(ticket_id)
+            if current.phase in ACTIVE_PHASES:
+                self.needs_owner(store, current, str(exc))
+        except jev.RoleFailed as failed:  # an optional JEV agent call broke read-only: never swallowed
+            current = store.get(ticket_id)
+            if current.phase in ACTIVE_PHASES:
+                self.failed_role(store, current, failed.role, failed.outcome, failed.detail)
         except Exception as exc:  # noqa: BLE001 - one broken ticket must not take the others down
             with self._lock:
                 self.errors += 1
@@ -402,6 +410,8 @@ class Orchestrator:
     # -- one step per phase --------------------------------------------------------------------------------------
 
     def step_triage(self, store: Any, ticket: Any) -> None:
+        if jev.enabled(self.cfg) and self.ask_first(store, ticket):
+            return
         outcome, verdict = agent.run_role(self.cfg, store, ticket, "triager", int(ticket.cycle or 0))
         if outcome != "ok":
             return self.failed_role(store, ticket, "triager", outcome, verdict)
@@ -420,6 +430,45 @@ class Orchestrator:
         target = "needs-input" if verdict == "ASK" else "declined"
         self.advance_to(store, ticket, target, note=f"triage {verdict.lower()}")
 
+    def ask_first(self, store: Any, ticket: Any) -> bool:
+        """6.9.1 ask-or-proceed: an obviously incomplete request goes to needs-input with a tool-written question,
+        without any model call. `proceed` never skips the triager."""
+        asked = store.decisions(ticket.id, "ask-or-proceed")
+        if asked and asked[-1]["value"] == "proceed" and asked[-1]["created_at"] >= ticket.phase_entered_at:
+            return False  # already decided `proceed` since the ticket entered triage (e.g. a group WAIT re-entry)
+        inputs = engine.ask_inputs(self.cfg, store, ticket)
+        decided = engine.decide(self.cfg, store, ticket, "ask-or-proceed", inputs)
+        if decided.value != "ask":
+            return False
+        items = ["Please describe the change: what should happen, and how to check it."]
+        items = items if inputs["body_chars"] < 40 else []
+        items += [f"Please add a section '{heading}'." for heading in inputs["template_missing"]]
+        missing = [f"{n}. {item}" for n, item in enumerate(items or ["Please give more detail."], start=1)]
+        question = "\n".join(
+            [
+                "VERDICT: ASK",
+                "",
+                f"The request needs more detail before triage (JEV rule {decided.rule_id or decided.decided_by};"
+                " no model was asked):",
+                *missing,
+            ]
+        )
+        agent.write_artifact(store, ticket.id, "triage.md", question)
+        self.notify(ticket, question)
+        self.advance_to(store, ticket, "needs-input", note="JEV: request incomplete")
+        return True
+
+    def bump_risk(self, store: Any, ticket: Any, paths: list[str], where: str) -> None:
+        """6.9.1 risk-bump: touched paths can only add surfaces and raise the risk."""
+        decided = engine.decide(self.cfg, store, ticket, "risk-bump", {"paths": paths, "phase": where})
+        before = store.get(ticket.id)
+        after = engine.apply_risk_bump(store, before, decided.value)
+        if (after.risk, after.surfaces) != (before.risk, before.surfaces):
+            self.say(f"[{ticket.id}] JEV risk bump ({decided.rule_id}): risk {after.risk}, surfaces {after.surfaces}")
+
+    def changed_paths(self, ticket: Any) -> list[str]:
+        return list(jev.diffstat(self.cfg, ticket).paths)
+
     def step_plan(self, store: Any, ticket: Any) -> None:
         outcome, verdict = agent.run_role(self.cfg, store, ticket, "planner", int(ticket.cycle or 0))
         if outcome != "ok":
@@ -427,6 +476,8 @@ class Orchestrator:
         if verdict == "ASK":
             self.notify(ticket, self.artifact(store, ticket, "plan.md"))
             return self.advance_to(store, ticket, "needs-input", note="planner asked questions")
+        if jev.enabled(self.cfg):
+            self.bump_risk(store, ticket, engine.plan_paths(self.artifact(store, ticket, "plan.md")), "plan")
         self.advance_to(store, ticket, "implement", note="planned")
 
     def step_implement(self, store: Any, ticket: Any) -> None:
@@ -453,6 +504,8 @@ class Orchestrator:
         with self._repo_lock:
             self.deps.gitops.push_branch(self.cfg, ticket)
         head = _git(worktree, "rev-parse", "HEAD")
+        if jev.enabled(self.cfg):
+            self.bump_risk(store, ticket, self.changed_paths(ticket), "implement")
         number = issue_number(ticket)
         closes = f"\n\nCloses #{number}" if number else ""
         body = f"Agent Factory ticket {ticket.id} (cycle {cycle}).\n\n{build}{closes}"
@@ -501,7 +554,10 @@ class Orchestrator:
 
     def step_review(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
-        panel = jev.panel_for(self.cfg, ticket)
+        if jev.enabled(self.cfg):
+            panel = engine.review_panel(self.cfg, store, ticket, self.changed_paths(ticket))
+        else:
+            panel = jev.panel_for(self.cfg, ticket)
         if not panel:
             return self.needs_owner(store, ticket, f"no reviewers configured for risk {ticket.risk or 'medium'}")
         passed = self.passed_reviews(store, ticket, cycle)
@@ -526,6 +582,16 @@ class Orchestrator:
         # a requested change is honoured even while another reviewer is held by the budget or waits for its group:
         # those reviewers run again on the next cycle's review anyway
         changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
+        passes = passed | {role for role, outcome, verdict in results if outcome == "ok" and verdict == "PASS"}
+        if changes and passes and jev.enabled(self.cfg) and cycle >= store.get(ticket.id).max_cycles:
+            # a split panel at the cycle limit is a council trigger (7.4) when the rules say so
+            split = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket), review="split-at-limit")
+            if split.value != "signer":
+                return self.needs_owner(
+                    store,
+                    ticket,
+                    f"review split at the cycle limit; {self._council_reason(ticket, split.value, split)}",
+                )
         if changes:
             return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
         if held:
@@ -540,10 +606,15 @@ class Orchestrator:
 
     def step_signoff(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
-        mode = jev.signoff_mode(ticket)
+        council = None
+        if jev.enabled(self.cfg):
+            council = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket))
+            mode = council.value
+        else:
+            mode = jev.signoff_mode(ticket)
         if mode == "council":
-            # the route asks for a council instead of the signer; the council is built in plan phase 4
-            return self.needs_owner(store, ticket, self._council_reason(ticket, mode))
+            # the route or a rule asks for a council instead of the signer; the council is built in plan phase 4
+            return self.needs_owner(store, ticket, self._council_reason(ticket, mode, council))
         implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
         try:
             signer_group = jev.route_group(self.cfg, ticket, "signer")
@@ -566,16 +637,25 @@ class Orchestrator:
             return self.failed_role(store, ticket, "signer", outcome, verdict)
         if verdict == "ESCALATE":
             summary = self.artifact(store, ticket, "signoff.md").split("\n", 2)[-1].strip()[:500]
+            if jev.enabled(self.cfg):
+                appeal = engine.council_needed(
+                    self.cfg, store, ticket, self.changed_paths(ticket), signer_verdict="ESCALATE"
+                )
+                if appeal.rule_id and "council.appeal" in appeal.rule_id:
+                    summary += "; appeal not convened: the council is not built yet (plan P4.5-P4.6)"
             return self.needs_owner(store, ticket, f"signer escalated: {summary}")
         if mode == "signer+council":
-            return self.needs_owner(store, ticket, "signer approved; " + self._council_reason(ticket, mode))
+            return self.needs_owner(store, ticket, "signer approved; " + self._council_reason(ticket, mode, council))
         self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
 
     @staticmethod
-    def _council_reason(ticket: Any, mode: str) -> str:
-        template = (ticket.route or {}).get("template", "?")
+    def _council_reason(ticket: Any, mode: str, council: Any = None) -> str:
+        if council is not None and council.rule_id:
+            why = f"JEV rule {council.rule_id}"
+        else:
+            why = f"route {(getattr(ticket, 'route', None) or {}).get('template', '?')}"
         return (
-            f"route {template} requires {mode} signoff and the council is not built yet (plan P4.5-P4.6);"
+            f"{why} requires {mode} signoff and the council is not built yet (plan P4.5-P4.6);"
             " review the change and land it yourself, or send feedback"
         )
 

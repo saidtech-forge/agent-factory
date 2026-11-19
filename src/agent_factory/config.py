@@ -289,6 +289,13 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         max_cycles=max_cycles,
         project_root=project_root,
     )
+    if ext.jev.enabled or ext.jev.decisions:
+        from agent_factory.ext import engine
+
+        try:  # the project's decision tables merged with the built-in ones (design 6.9.2)
+            engine.resolve(ext)
+        except engine.EngineError as exc:
+            raise reader.fail(str(exc)) from exc
     roles: dict[str, dict] = {}
     for role in BUILTIN_ROLES:
         roles[role] = {

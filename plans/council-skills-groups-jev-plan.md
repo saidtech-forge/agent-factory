@@ -3,7 +3,8 @@
 
 Design: [docs/design/council-skills-groups-jev.md](../docs/design/council-skills-groups-jev.md) (section 11 holds the
 same plan with full acceptance tests). Status: in progress; phase 0 (P0.1-P0.6), phase 1 (G1-G6), phase 2
-(S1-S6) and JEV routing and budgets (J1-J6) built. Live status per task:
+(S1-S6) and JEV (J1-J12) built; J9's `roster` record arrives with the council roster (P4.2). Live status per
+task:
 [docs/assets/factory-status.toml](../docs/assets/factory-status.toml).
 
 ## Decisions in force

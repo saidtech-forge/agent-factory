@@ -53,7 +53,7 @@ def test_every_toml_block_of_the_design_parses_alone_and_together():
     assert len(blocks) >= 10
     for block in blocks:
         tomllib.loads(block)
-    tomllib.loads("\n".join(blocks))
+    tomllib.loads(design_config())  # the report output is a whole table that replaces the design's own (6.9.6)
 
 
 def test_the_design_examples_validate_as_one_config(tmp_path):
@@ -80,16 +80,15 @@ def test_the_design_examples_validate_as_one_config(tmp_path):
     assert mos.enabled is False and mos.workflow_template == {"release-notes": "lean", "security-change": "critical"}
 
 
-def test_a_pasted_report_rule_on_labels_needs_trust_labels(tmp_path):
+def test_the_report_example_sets_trust_labels_and_validation_stays_strict(tmp_path):
     proposed = next(block for block in design_toml_blocks() if PROPOSED_RULE_ID in block)
-    message = fails(tmp_path, design_config() + "\n" + proposed)
+    assert re.search(r"^trust_labels = true", proposed, re.M)  # 6.9.6 prints it for a rule on labels
+    cfg = parse_config(tmp_path, proposed)  # pasteable as it is
+    table = cfg.jev.decisions["ask-or-proceed"]
+    assert table.trust_labels and table.rules[-1].id == PROPOSED_RULE_ID
+    untrusted = re.sub(r"^trust_labels = true.*\n", "", proposed, flags=re.M)
+    message = fails(tmp_path, untrusted)
     assert "trust_labels" in message and PROPOSED_RULE_ID in message
-    trusted = design_config().replace(
-        '[jev.decisions.ask-or-proceed]\nimpact = "low"',
-        '[jev.decisions.ask-or-proceed]\nimpact = "low"\ntrust_labels = true',
-    )
-    cfg = parse_config(tmp_path, trusted + "\n" + proposed)
-    assert cfg.jev.decisions["ask-or-proceed"].rules[-1].id == PROPOSED_RULE_ID
 
 
 # ---------------------------------------------------------------- defaults
@@ -439,6 +438,8 @@ def test_failure_action_must_start_with_the_violation_rule(tmp_path):
     )
     assert parse_config(tmp_path, FAILURE + violation + retry).jev.decisions["failure-action"].rules[1].then == "retry"
     assert "must start with" in fails(tmp_path, FAILURE)
+    most_specific = FAILURE.replace('"first-match"', '"most-specific"') + violation + retry
+    assert 'semantics must be "first-match"' in fails(tmp_path, most_specific)  # a later rule could outrank it
     assert "default must be needs-owner" in fails(
         tmp_path, FAILURE.replace('default = "needs-owner"', 'default = "wait"') + violation
     )

@@ -37,9 +37,14 @@ paths = ["src/agent_factory/sources.py"]
 id = "C"
 title = "JEV: rule-based decisions (no LLM unless no rule matches)"
 short = "JEV"
-paths = ["src/agent_factory/ext/jev.py", "src/agent_factory/ext/budget.py"]
+paths = [
+  "src/agent_factory/ext/jev.py",
+  "src/agent_factory/ext/budget.py",
+  "src/agent_factory/ext/engine.py",
+  "src/agent_factory/jev_rules.toml",
+]
 plan_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12"]
-done_tasks = ["J1", "J2", "J3", "J4", "J5", "J6"]
+done_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12"]
 
 [[part]]
 id = "D-runtimes"

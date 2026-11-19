@@ -92,9 +92,11 @@ _READS = {
     "tickets": "SELECT * FROM tickets ORDER BY rowid",
     "attempts": "SELECT * FROM attempts ORDER BY rowid",
     "member_health": "SELECT * FROM member_health ORDER BY member",
+    "jev_decisions": "SELECT * FROM jev_decisions ORDER BY id",
     "attempt_skills": "SELECT * FROM attempt_skills ORDER BY attempt_id, rank, name",
     "verdict_events": "SELECT data FROM events WHERE kind = 'attempt.ok' ORDER BY id",
 }
+JEV_WINDOWS = (7, 30)
 GROUP_WINDOW = timedelta(days=7)
 
 
@@ -164,6 +166,90 @@ def _groups(root: Path, health: list[dict[str, Any]], runs: list[dict[str, Any]]
     return sorted(out, key=lambda r: (r["group"] or "", r["member"]))
 
 
+def _config(root: Path) -> Any:
+    try:
+        from agent_factory.config import ConfigError, load_config
+
+        return load_config(Path(root))
+    except (ConfigError, OSError):
+        return None
+
+
+def _json(raw: Any) -> Any:
+    if not raw or not isinstance(raw, str):
+        return raw or None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def _route(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Route column (design 6.8): template, source and the upgrade marker."""
+    route = _json(row.get("route"))
+    if not isinstance(route, dict):
+        return None
+    upgrades = route.get("upgrades") or []
+    return {
+        "template": route.get("template"),
+        "source": route.get("source"),
+        "upgraded": bool(upgrades),
+        "upgrades": [f"{hop.get('from')} -> {hop.get('to')} ({hop.get('threshold')})" for hop in upgrades],
+        "signoff": (route.get("effective") or {}).get("signoff"),
+    }
+
+
+def _budget(cfg: Any, row: dict[str, Any], runs: list[dict[str, Any]], raw_runs: list[dict[str, Any]]) -> dict:
+    """Budget bar: USD and attempts against the ticket's limits, with the estimated and unpriced share."""
+    caps = getattr(cfg, "budget", None)
+    limits = _json(row.get("budget")) or {}
+    usd_limit = limits.get("usd", getattr(caps, "ticket_usd", None))
+    attempts_limit = limits.get("attempts", getattr(caps, "ticket_attempts", None))
+    if usd_limit is not None:
+        usd_limit = round(float(usd_limit) + float(limits.get("added_usd", 0.0)), 4)
+    return {
+        "usd": round(sum(a["cost_usd"] or 0 for a in runs), 4),
+        "usd_limit": usd_limit,
+        "attempts": len(runs),
+        "attempts_limit": attempts_limit,
+        "estimated_usd": round(sum(r.get("cost_usd") or 0 for r in raw_runs if r.get("cost_source") == "estimated"), 4),
+        "unpriced_attempts": sum(1 for r in raw_runs if r.get("cost_source") == "unpriced"),
+    }
+
+
+def _jev_panel(decisions: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
+    """JEV panel (6.9.7): per decision and window, the share decided by rule, fallback and default, the number sent
+    to needs-owner, and the fallback cost."""
+    out: dict[str, Any] = {"windows": {}}
+    for days in JEV_WINDOWS:
+        since = now - timedelta(days=days)
+        recent = [d for d in decisions if (parse_time(d.get("created_at")) or now) >= since]
+        per: dict[str, dict[str, Any]] = {}
+        for d in recent:
+            row = per.setdefault(
+                d["decision"],
+                {"decision": d["decision"], "total": 0, "rule": 0, "fallback": 0, "default": 0, "needs_owner": 0,
+                 "fallback_cost_usd": 0.0},
+            )  # fmt: skip
+            row["total"] += 1
+            by = d.get("decided_by")
+            if by == "owner":
+                row["needs_owner"] += 1
+            elif by in ("rule", "fallback", "default"):
+                row[by] += 1
+            # the cost of every router call, also one whose answer was unusable (recorded as `default`)
+            row["fallback_cost_usd"] = round(row["fallback_cost_usd"] + (d.get("cost_usd") or 0.0), 6)
+        for row in per.values():
+            for key in ("rule", "fallback", "default"):
+                row[f"{key}_share"] = round(row[key] / row["total"], 4)
+        out["windows"][f"{days}d"] = {
+            "decisions": sorted(per.values(), key=lambda r: r["decision"]),
+            "needs_owner": sum(r["needs_owner"] for r in per.values()),
+            "fallback_cost_usd": round(sum(r["fallback_cost_usd"] for r in per.values()), 6),
+        }
+    return out
+
+
 def _skills(attempts: list[dict[str, Any]], skill_rows: list[dict[str, Any]], events: list[dict]) -> list[dict]:
     """Skills panel (design 8.6): per skill, the attempts that received it, their outcomes and their verdicts."""
     verdicts: dict[Any, str] = {}
@@ -199,6 +285,7 @@ def snapshot(root: Path) -> dict[str, Any]:
     tickets: list[dict[str, Any]] = []
     attempts: list[dict[str, Any]] = []
     health: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
     skill_rows: list[dict[str, Any]] = []
     verdict_events: list[dict[str, Any]] = []
     if db.is_file():
@@ -206,9 +293,19 @@ def snapshot(root: Path) -> dict[str, Any]:
         try:
             tickets, attempts = _rows(conn, "tickets"), _rows(conn, "attempts")
             health = _rows(conn, "member_health")
+            decisions = _rows(conn, "jev_decisions")
             skill_rows, verdict_events = _rows(conn, "attempt_skills"), _rows(conn, "verdict_events")
         finally:
             conn.close()
+    cfg = _config(Path(root))
+    raw_by_ticket: dict[str, list[dict[str, Any]]] = {}
+    for row in attempts:
+        raw_by_ticket.setdefault(str(_pick(row, "ticket_id", "ticket")), []).append(row)
+    decided: dict[str, list[dict[str, Any]]] = {}
+    for d in decisions:
+        decided.setdefault(str(d.get("ticket_id")), []).append(
+            {"decision": d["decision"], "value": d["value"], "rule_id": d.get("rule_id"), "by": d.get("decided_by")}
+        )
     skills_by_attempt: dict[Any, list[dict[str, Any]]] = {}
     for row in skill_rows:
         skills_by_attempt.setdefault(row["attempt_id"], []).append(
@@ -247,6 +344,9 @@ def snapshot(root: Path) -> dict[str, Any]:
                 "verdicts": _verdicts(state / "tickets" / tid),
                 "cost_usd": round(sum(a["cost_usd"] or 0 for a in runs), 4),
                 "duration_s": round(sum(a["duration_s"] or 0 for a in runs), 1),
+                "route": _route(row),
+                "budget": _budget(cfg, row, runs, raw_by_ticket.get(tid, [])),
+                "decisions": decided.get(tid, []),
             }
         )
     phases = list(PHASE_ORDER) + sorted({c["phase"] for c in cards} - set(PHASE_ORDER))
@@ -266,6 +366,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "has_state": db.is_file(),
         "phases": [{"phase": p, "tickets": [c for c in cards if c["phase"] == p]} for p in phases],
         "groups": _groups(Path(root), health, [_attempt(row) for row in attempts], datetime.now(UTC)),
+        "jev": _jev_panel(decisions, datetime.now(UTC)),
         "skills": _skills(attempts, skill_rows, verdict_events),
         "totals": {
             "tickets": len(cards),

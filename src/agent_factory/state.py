@@ -8,6 +8,7 @@ triggers) and records every move, update, attempt and lock takeover.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -679,6 +680,79 @@ class Store:
                     "SELECT * FROM attempts WHERE ticket_id = ? ORDER BY id", (self.normalize_id(ticket_id),)
                 ).fetchall()
         return [{**dict(row), "usage": json.loads(row["usage"]) if row["usage"] else None} for row in rows]
+
+    # -- JEV decisions (design 6.9.5, 6.9.7) -------------------------------------------------------------------
+
+    def record_decision(
+        self,
+        ticket_id: str,
+        *,
+        cycle: int | None,
+        phase: str | None,
+        decision: str,
+        value: str,
+        rule_id: str | None,
+        decided_by: str,
+        rules_sha256: str | None,
+        inputs: dict[str, Any],
+        allowed: list[str] | None = None,
+        prompt_sha256: str | None = None,
+        attempt_id: int | None = None,
+        cost_usd: float | None = None,
+    ) -> int:
+        """Record one JEV decision and its `jev.decided` event in one transaction, before the step that uses it."""
+        inputs_text = json.dumps(inputs, sort_keys=True, separators=(",", ":"), default=str)
+        inputs_sha256 = hashlib.sha256(inputs_text.encode("utf-8")).hexdigest()
+        with self._tx() as db:
+            ticket_id = self._row(db, ticket_id)["id"]
+            cursor = db.execute(
+                "INSERT INTO jev_decisions (ticket_id, cycle, phase, decision, value, rule_id, decided_by,"
+                " rules_sha256, inputs_sha256, inputs, allowed, prompt_sha256, attempt_id, cost_usd, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ticket_id,
+                    cycle,
+                    phase,
+                    decision,
+                    value,
+                    rule_id,
+                    decided_by,
+                    rules_sha256,
+                    inputs_sha256,
+                    inputs_text,
+                    json.dumps(allowed) if allowed is not None else None,
+                    prompt_sha256,
+                    attempt_id,
+                    cost_usd,
+                    to_iso(utcnow()),
+                ),
+            )
+            data = {
+                "decision": decision,
+                "value": value,
+                "rule_id": rule_id,
+                "decided_by": decided_by,
+                "rules_sha256": rules_sha256,
+                "inputs_sha256": inputs_sha256,
+            }
+            self._log(db, ticket_id, "jev.decided", data)
+            return int(cursor.lastrowid)
+
+    def decisions(self, ticket_id: str | None = None, decision: str | None = None) -> list[dict[str, Any]]:
+        wanted = self.normalize_id(ticket_id) if ticket_id is not None else None
+        with self._mutex:
+            rows = self._db.execute(
+                "SELECT * FROM jev_decisions WHERE (?1 IS NULL OR ticket_id = ?1) AND (?2 IS NULL OR decision = ?2)"
+                " ORDER BY id",
+                (wanted, decision),
+            ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["inputs"] = json.loads(row["inputs"]) if row["inputs"] else {}
+            item["allowed"] = json.loads(row["allowed"]) if row["allowed"] else None
+            out.append(item)
+        return out
 
     # -- agent groups -----------------------------------------------------------------------------------------
 

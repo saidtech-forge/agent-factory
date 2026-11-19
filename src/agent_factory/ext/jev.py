@@ -231,6 +231,18 @@ def role_weight(jev: JevSettings, template: Template, role: str, facts: Facts) -
     return weight
 
 
+def weight_rule(jev: JevSettings, template: Template, role: str, facts: Facts) -> str:
+    """The rule behind a role's weight, as recorded in the `role-tier` decision."""
+    if role not in OUTSIDE_ROUTE and _lookup(template.weight, role):
+        source = "tier.template"
+    else:
+        source = "tier.weight" if _lookup(jev.weight, role) else "tier.default"
+    unfloored = (_lookup(template.weight, role) if role not in OUTSIDE_ROUTE else None) or _lookup(jev.weight, role)
+    if role_weight(jev, template, role, facts) != (unfloored or "standard"):
+        return "tier.floor"
+    return source
+
+
 def template_entry(
     jev: JevSettings, template: Template, facts: Facts, caps: Any = None, max_cycles: int | None = None
 ) -> dict[str, Any]:
@@ -306,6 +318,10 @@ def build_snapshot(cfg: Any, choice: Choice, facts: Facts) -> dict[str, Any]:
         "effective": effective_of(choice.template, templates[choice.template]),
         "upgrades": [],
     }
+    from agent_factory.ext import engine
+
+    # the decision tables are frozen with the route, so every later decision of the ticket replays (6.9.5)
+    snapshot["rules"], snapshot["rules_sha256"] = engine.snapshot_rules(cfg)
     snapshot["sha256"] = route_hash(snapshot)
     return snapshot
 
@@ -360,10 +376,84 @@ def save_route(cfg: Any, store: Any, ticket: Any, snapshot: dict[str, Any]) -> A
     return store.update(ticket.id, route=snapshot, **ticket_fields(cfg, ticket, snapshot["effective"]))
 
 
+def decide_facts(cfg: Any, store: Any, ticket: Any, triage_text: str) -> Facts:
+    """J1 facts with `type` and `size` settled by the `ticket-type` / `ticket-size` decisions (6.9.1): label rules
+    compiled from [jev.labels] first, then the title prefix, then the triager's field, then the catch-all."""
+    from agent_factory.ext import engine
+
+    labels = source_labels(store, ticket.id)
+    facts = derive_facts(cfg, ticket, triage_text, labels)
+    extras = roles.triage_extras(triage_text)
+    kind = engine.decide(
+        cfg,
+        store,
+        ticket,
+        "ticket-type",
+        {"labels": list(labels), "type": title_type(ticket.title) or extras.get("type")},
+    )
+    size = engine.decide(cfg, store, ticket, "ticket-size", {"labels": list(labels), "size": extras.get("size")})
+    sources = {**facts.sources, "type": kind.rule_id or kind.decided_by, "size": size.rule_id or size.decided_by}
+    title = title_type(ticket.title)
+    return Facts(
+        risk=facts.risk,
+        surfaces=facts.surfaces,
+        type=kind.value,
+        size=size.value,
+        trusted_type=kind.value if not labels and not title else _trusted(cfg, store, ticket, "ticket-type", extras),
+        trusted_size=size.value if not labels else _trusted(cfg, store, ticket, "ticket-size", extras),
+        labels=facts.labels,
+        sources=sources,
+    )
+
+
+def _trusted(cfg: Any, store: Any, ticket: Any, decision: str, extras: Mapping[str, str]) -> str:
+    """The decision on the triager's field, without labels or the title prefix: what templates without
+    `trust_labels` match on (6.2). The same tables and the same other inputs (risk, surfaces, ...) decide it, so
+    project rules apply; no rule gives the default."""
+    from agent_factory.ext import engine
+
+    table = engine.tables_for(cfg, store.get(ticket.id))[0][decision]
+    key = decision.removeprefix("ticket-")
+    inputs = engine.with_context(cfg, store, ticket, table, {key: extras.get(key), "labels": []})
+    outcome = engine.evaluate(table, inputs, inputs.get("text_rules_max", cfg.jev.engine.text_rules_max))
+    return str(outcome.value) if outcome is not None else str(table.default)
+
+
+def record_route(cfg: Any, store: Any, ticket: Any, snapshot: Mapping[str, Any]) -> None:
+    """Route, per-role tier and budget are decisions too (6.9.1): recorded with the rule that made them."""
+    from agent_factory.ext import engine
+
+    facts = Facts.from_dict(snapshot["facts"])
+    template = template_of(cfg.jev, snapshot["template"])
+    view = {"risk": facts.risk, "surfaces": list(facts.surfaces), "template": template.name}
+    engine.record_only(
+        store,
+        ticket,
+        "route-template",
+        snapshot["template"],
+        f"route.{snapshot['source']}",
+        {**facts.view(template.trust_labels), "candidates": snapshot["candidates"], "tied": snapshot["tied"]},
+    )
+    for role in ("planner", "implementer", *roles.REVIEWERS, "signer", "council"):
+        rule = weight_rule(cfg.jev, template, role, facts)
+        weight = snapshot["effective"]["weights"][role]
+        engine.record_only(store, ticket, "role-tier", weight, rule, {**view, "role": role})
+    entry = snapshot["templates"][snapshot["template"]]
+    current = store.get(ticket.id).budget or {}
+    engine.record_only(
+        store,
+        ticket,
+        "budget",
+        f"usd={current.get('usd')} attempts={current.get('attempts')}",
+        f"budget.{entry.get('budget_source', 'caps')}",
+        {"template": entry["budget"], "caps": {"usd": cfg.budget.ticket_usd, "attempts": cfg.budget.ticket_attempts}},
+    )
+
+
 def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[str, Any]:
     """Route an accepted ticket (6.4) and record it. A ticket routed before (re-triaged after needs-input) keeps
     its scrutiny: the new route is joined with the old one."""
-    facts = derive_facts(cfg, ticket, triage_text, source_labels(store, ticket.id))
+    facts = decide_facts(cfg, store, ticket, triage_text)
     choice = choose_template(cfg.jev, facts)
     if choice.tied and cfg.jev.on_ambiguous == "classifier" and cfg.jev.classifier:
         choice = classify(cfg, store, ticket, facts, choice)
@@ -384,6 +474,7 @@ def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[st
         },
     )
     save_route(cfg, store, ticket, snapshot)
+    record_route(cfg, store, ticket, snapshot)
     return snapshot
 
 
@@ -404,10 +495,18 @@ def route_group(cfg: Any, ticket: Any, role: str) -> GroupSettings | None:
 
 
 def task_weight(cfg: Any, role: str, ticket: Any) -> str:
-    """Task weight of a role: the route snapshot's weight when routed, else `[jev.weight]` with the floor (G1)."""
+    """Task weight of a role: the route snapshot's weight when routed, else `[jev.weight]` with the floor (G1). The
+    high-risk floor is applied again on the ticket as it is now: a risk bump after routing raises frozen weights."""
     route = getattr(ticket, "route", None)
     weight = ((route or {}).get("effective", {}).get("weights") or {}).get(role) if route else None
-    return weight or groups.task_weight(cfg, role, ticket)
+    if not weight:
+        return groups.task_weight(cfg, role, ticket)
+    sensitive = getattr(ticket, "risk", None) == "high" or "security" in (getattr(ticket, "surfaces", None) or [])
+    if not sensitive or role in OUTSIDE_ROUTE:
+        return weight
+    if role in FLOOR_HEAVY:
+        return "heavy"
+    return "standard" if weight == "light" else weight
 
 
 def skills_limit(ticket: Any) -> int | None:
@@ -502,8 +601,15 @@ def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> 
     snapshot = getattr(ticket, "route", None)
     if not snapshot:
         return []
+    from agent_factory.ext import engine
+
     stat = stat or diffstat(cfg, ticket)
     current, effective, hops = upgrade_hops(snapshot, stat)
+    inputs = {"from": snapshot["template"], "lines_changed": stat.lines, "files_changed": stat.files}
+    rule = f"upgrade.{hops[-1]['threshold']}" if hops else "upgrade.none"
+    engine.record_only(
+        store, ticket, "upgrade", current if hops else "stay", rule, {**inputs, "paths": list(stat.paths)}
+    )
     if not hops:
         return []
     for hop in hops:
