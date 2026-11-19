@@ -230,7 +230,7 @@ class Orchestrator:
         if not due:
             return False
         wake = min(due)
-        self.say(f"forge run: waiting for landing checks until {iso(wake)}")
+        self.say(f"forge run: waiting until {iso(wake)} (landing re-check or agent-group cooldown)")
         while not self.stop.is_set():
             remaining = (wake - now_utc()).total_seconds()
             if remaining <= 0:
@@ -465,7 +465,7 @@ class Orchestrator:
 
     def step_signoff(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
-        implementer = groups.actual_implementer(self.cfg, store, ticket)
+        implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
         if groups.role_group(self.cfg, "signer") is not None:
             # the signer group picks a member that differs from the implementer that actually ran (design 5.5)
             diverse_from = implementer if (ticket.risk or "") == "high" else None

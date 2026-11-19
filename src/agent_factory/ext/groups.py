@@ -250,6 +250,15 @@ def actual_implementer(cfg: Any, store: Any, ticket: Any) -> Identity | None:
     return Identity(runtime, model, runtime)
 
 
+def configured_implementer(cfg: Any) -> Identity:
+    """Identity of `[roles.implementer]`, used before any implementer attempt exists."""
+    from agent_factory import roles
+
+    settings = roles.role_settings(cfg, "implementer")
+    runtime = roles.runtime_identity(cfg, settings.runtime)
+    return Identity(runtime, roles.effective_model(cfg, settings), runtime)
+
+
 def clear_unavailable(cfg: Any, store: Any) -> list[str]:
     """Run preflight: members cooled down for a missing binary are healthy again once the binary is found."""
     from agent_factory.runtimes import get_runtime

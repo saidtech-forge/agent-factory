@@ -207,9 +207,7 @@ def check_groups(cfg: Any) -> list[Check]:
     if implementer_group is not None:
         implementers = [ext_groups.member_identity(cfg, m) for m in implementer_group.members]
     else:
-        settings = roles.role_settings(cfg, "implementer")
-        runtime = roles.runtime_identity(cfg, settings.runtime)
-        implementers = [ext_groups.Identity(runtime, roles.effective_model(cfg, settings), runtime)]
+        implementers = [ext_groups.configured_implementer(cfg)]
     signer_group = ext_groups.role_group(cfg, "signer")
     unsatisfied = []
     for implementer in implementers:
