@@ -234,7 +234,7 @@ def test_signer_group_picks_a_member_independent_of_the_actual_implementer(cfg):
     assert none.reason == "s: no member differs from implementer claude-opus by provider"
 
 
-def test_actual_implementer_is_the_last_successful_attempt(tmp_path, cfg):
+def test_actual_implementer_is_the_identity_the_attempt_ran_with(tmp_path, cfg):
     with Store(tmp_path, max_cycles=3) as store:
         ticket = store.create_ticket("adhoc", "1", "t", "b")
         assert groups.actual_implementer(cfg, store, ticket) is None
@@ -242,11 +242,29 @@ def test_actual_implementer_is_the_last_successful_attempt(tmp_path, cfg):
             ticket.id, "implementer", "codex", "gpt-6.1-sol", member="codex-sol", group_name="coders"
         )
         store.finish_attempt(first, 1, "infra", None, failure_class="rate_limit")
+        executed = {"runtime": "claude", "model": "opus", "provider": "anthropic"}
         second = store.start_attempt(
-            ticket.id, "implementer", "claude", "opus", member="claude-opus", group_name="coders"
+            ticket.id, "implementer", "claude", "opus", member="claude-opus", group_name="coders", identity=executed
         )
         store.finish_attempt(second, 0, "ok", None)
-        assert groups.actual_implementer(cfg, store, ticket) == Identity("claude", "opus", "anthropic", "claude-opus")
+        expected = Identity("claude", "opus", "anthropic", "claude-opus")
+        assert groups.actual_implementer(cfg, store, ticket) == expected
+        # editing the member afterwards (new model, new provider) cannot change who implemented
+        edited = parse_config(
+            tmp_path,
+            CONFIG.replace('model = "opus", provider = "anthropic"', 'model = "opus-2", provider = "other"'),
+        )
+        assert groups.actual_implementer(edited, store, ticket) == expected
         plain = store.start_attempt(ticket.id, "implementer", "codex", None)
         store.finish_attempt(plain, 0, "ok", None)
         assert groups.actual_implementer(cfg, store, ticket) == Identity("codex", None, "codex")
+
+
+def test_executed_identity_records_runtime_kind_model_and_provider(tmp_path):
+    from agent_factory.roles import RoleSettings
+
+    cfg = parse_config(tmp_path, '[runtimes.fast]\nkind = "codex"\nmodel = "gpt-x"\n')
+    settings = RoleSettings("implementer", "fast", None, None, 60)
+    assert groups.executed_identity(cfg, settings, None) == {"runtime": "codex", "model": "gpt-x", "provider": "codex"}
+    member = groups.Member(name="m", runtime="fast", provider="openai")
+    assert groups.executed_identity(cfg, settings, member)["provider"] == "openai"

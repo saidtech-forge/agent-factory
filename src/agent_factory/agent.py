@@ -160,7 +160,8 @@ def _run_group(
         )
         if failure is None:
             return outcome, detail
-        state, until = groups.cooldown(failure, now, cfg.group_policy)
+        # the cooldown starts when the failed attempt ended, however long the invocation ran
+        state, until = groups.cooldown(failure, utcnow(), cfg.group_policy)
         store.set_member_health(chosen.name, group.name, state, failure.failure_class, until, attempt_id, ticket.id)
         store.event(
             ticket.id,
@@ -193,7 +194,9 @@ def _attempt_slot(
     """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
     context = {"persona": roles.seat_persona(seat)} if role == "council" and seat else None
     artifact = roles.artifact_name(role, cycle, seat=seat) if role == "council" else roles.artifact_name(role, cycle)
-    recorded = {"member": member.name, "group_name": member.group or None} if member is not None else {}
+    recorded: dict[str, Any] = {"identity": groups.executed_identity(cfg, settings, member)}
+    if member is not None:
+        recorded.update(member=member.name, group_name=member.group or None)
     if cursor_role and member is not None:
         recorded["cursor_role"] = cursor_role
     runtime = get_runtime(cfg, settings.runtime)

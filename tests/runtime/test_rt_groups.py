@@ -93,6 +93,17 @@ def test_a_rate_limited_member_falls_back_to_the_next_in_the_same_step(project):
     assert [a["member"] for a in store.attempts(ticket.id)][2:] == ["b"]
 
 
+def test_the_cooldown_starts_when_the_failed_attempt_ends(project, monkeypatch):
+    from agent_factory import agent as agent_module
+
+    cfg, store, ticket = setup_role(project, member("a", "flaky"))
+    clock = [datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 3, tzinfo=UTC)]
+    monkeypatch.setattr(agent_module, "utcnow", lambda: clock.pop(0) if len(clock) > 1 else clock[0])
+    outcome, until = agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
+    # the attempt "took" 3 hours; the 1 h reset hint is counted from its end, so the member still cools down
+    assert outcome == "wait" and from_iso(until) == datetime(2026, 1, 1, 4, tzinfo=UTC)
+
+
 def test_every_member_cooling_returns_wait_until_the_earliest_comes_back(project):
     cfg, store, ticket = setup_role(project, member("a", "flaky"))
     outcome, until = agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
@@ -179,6 +190,20 @@ def test_a_cooling_group_waits_in_its_phase_and_the_run_exits_3(project, fake_gh
     assert code == EXIT_WAITING
     assert ticket.phase == "implement" and ticket.next_check_at == store.member_health()["a"]["until"]
     assert "needs-owner" not in [e["data"]["to"] for e in store.events(ticket.id, "move")]
+
+
+def test_groups_reset_wakes_tickets_waiting_on_that_group_only(project, fake_gh_state):
+    from agent_factory.ext import groups as ext_groups
+
+    groups_toml = f"[groups.coders]\nmembers = [{member('a', 'flaky')}]\n"
+    _, store, ticket = orchestrate(project, {"implementer": [GOOD]}, groups_toml, {"implementer": "coders"})
+    assert ticket.next_check_at is not None
+    other = store.create_ticket("adhoc", "2", "Landing", "b")
+    store.update(other.id, next_check_at="2099-01-01T00:00:00+00:00")
+    assert ext_groups.wake_waiting(store, "elsewhere") == []
+    store.reset_member_health("a", "coders")
+    assert ext_groups.wake_waiting(store, "coders") == [ticket.id]
+    assert store.get(ticket.id).next_check_at is None and store.get(other.id).next_check_at is not None
 
 
 def test_an_auth_blocked_group_goes_to_needs_owner(project, fake_gh_state):

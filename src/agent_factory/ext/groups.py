@@ -232,22 +232,49 @@ def role_group(cfg: Any, role: str) -> GroupSettings | None:
     return (getattr(cfg, "groups", None) or {}).get(name) if name else None
 
 
+def executed_identity(cfg: Any, settings: Any, member: Member | None) -> dict[str, Any]:
+    """Identity an attempt runs with, recorded on its `attempt-start` event (runtime adapter, model, provider)."""
+    from agent_factory import roles
+
+    runtime = roles.runtime_identity(cfg, settings.runtime)
+    provider = (member.provider or member.runtime) if member is not None else runtime
+    return {"runtime": runtime, "model": roles.effective_model(cfg, settings), "provider": provider}
+
+
 def actual_implementer(cfg: Any, store: Any, ticket: Any) -> Identity | None:
-    """Identity of the last successful implementer attempt (5.5), or None before any."""
+    """Identity of the last successful implementer attempt (5.5) as it was executed, or None before any.
+
+    The identity recorded on the attempt's `attempt-start` event wins, so editing a member after the attempt cannot
+    change the independence check; attempts recorded without one fall back to the attempt row."""
     from agent_factory import roles
 
     attempts = [a for a in store.attempts(ticket.id) if a["role"] == "implementer" and a["outcome"] == "ok"]
     if not attempts:
         return None
     last = attempts[-1]
-    members = {m.name: m for g in (getattr(cfg, "groups", None) or {}).values() for m in g.members}
-    member = members.get(last.get("member") or "")
-    if member is not None:
-        return member_identity(cfg, member)
+    started = next(
+        (e["data"] for e in store.events(ticket.id, "attempt-start") if e["data"].get("attempt") == last["id"]), {}
+    )
+    recorded = started.get("identity")
+    if recorded:
+        return Identity(recorded["runtime"], recorded.get("model"), recorded["provider"], last.get("member"))
     runtime_cfg = (getattr(cfg, "runtimes", None) or {}).get(last["runtime"]) or {}
-    model = last.get("model") or runtime_cfg.get("model")
     runtime = roles.runtime_identity(cfg, last["runtime"])
-    return Identity(runtime, model, runtime)
+    return Identity(runtime, last.get("model") or runtime_cfg.get("model"), runtime, last.get("member"))
+
+
+def wake_waiting(store: Any, group_name: str) -> list[str]:
+    """Tickets waiting on this group's cooldowns run again now (after `forge groups reset` or a preflight that
+    found a runtime again). Landing waits are left alone."""
+    woken = []
+    for ticket in store.list():
+        if ticket.phase in ("land", "landed", "declined", "needs-input", "needs-owner") or not ticket.next_check_at:
+            continue
+        last = store.last_event(ticket.id, "group.wait")
+        if last and last["data"].get("group") == group_name:
+            store.update(ticket.id, next_check_at=None)
+            woken.append(ticket.id)
+    return woken
 
 
 def configured_implementer(cfg: Any) -> Identity:
@@ -270,6 +297,7 @@ def clear_unavailable(cfg: Any, store: Any) -> list[str]:
             row = health.get(member.name) or {}
             if row.get("failure_class") == "unavailable" and get_runtime(cfg, member.runtime).available()[0]:
                 store.reset_member_health(member.name, group.name, reason="preflight found the runtime")
+                wake_waiting(store, group.name)
                 cleared.append(member.name)
     return cleared
 
@@ -355,6 +383,8 @@ def cmd_groups(args: argparse.Namespace) -> int:
         for name in [member_name] if member_name else names:
             store.reset_member_health(name, group_name)
             print(f"reset {group_name}/{name}")
+        for ticket_id in wake_waiting(store, group_name):
+            print(f"{ticket_id} no longer waits for {group_name}")
         return 0
 
 
