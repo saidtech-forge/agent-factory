@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 import tomllib
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -492,6 +493,89 @@ def test_llm_fallback_refused_over_the_cap_makes_no_call(tmp_path, monkeypatch, 
         out = engine.decide(cfg, store, ticket, "ask-or-proceed", {"body_chars": 99})
         assert (out.value, out.decided_by) == ("ask", "default") and "over the cap" in out.reason
         assert calls == []
+
+
+def test_concurrent_fallbacks_are_admitted_one_at_a_time_under_the_daily_cap(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from agent_factory import agent
+
+    text = NO_CATCH_ALL.format(mode="llm") + "[jev.engine]\nfallback_daily_usd = 0.025\n"
+    cfg = parse_config(tmp_path, text)
+    calls: list[str] = []
+
+    def router(cfg, store, ticket, role, step, **kwargs):
+        calls.append(ticket.id)
+        attempt = store.start_attempt(ticket.id, "router", "fake", None)
+        time.sleep(0.3)  # both workers are inside their decision now
+        store.finish_attempt(attempt, 0, "invalid", None, cost_usd=0.01, cost_source="reported")
+        return "invalid", "no usable answer"
+
+    monkeypatch.setattr(agent, "run_role", router)
+    with Store(tmp_path, max_cycles=3) as store:
+        tickets = [store.create_ticket("adhoc", str(n), "t", "b") for n in (1, 2, 3)]
+        store.record_decision(
+            tickets[0].id,
+            cycle=0,
+            phase="triage",
+            decision="ask-or-proceed",
+            value="ask",
+            rule_id=None,
+            decided_by="default",
+            rules_sha256=None,
+            inputs={},
+            cost_usd=0.01,
+        )
+    start = threading.Barrier(2)
+    reasons: list[str] = []
+
+    def worker(ticket):
+        with Store(tmp_path, max_cycles=3) as own:
+            start.wait()
+            reasons.append(engine.decide(cfg, own, ticket, "ask-or-proceed", {"body_chars": 99}).reason or "")
+
+    threads = [threading.Thread(target=worker, args=(t,)) for t in tickets[1:]]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 1  # $0.01 spent + $0.01 estimate fits $0.025 once; the second sees the first's cost
+    assert sum("over the cap" in reason for reason in reasons) == 1
+
+
+@pytest.mark.parametrize("trust_labels", [False, True])
+def test_ticket_level_inputs_are_filled_for_the_keys_a_table_tests(tmp_path, trust_labels):
+    cfg = parse_config(tmp_path, "[jev]\n[budget]\nticket_usd = 2.0\n")
+    rules = [("r", {"type": ("docs",), "risk": ("low",), "budget_used": {"ge": 0.5}, "cycle": {"ge": 0}}, "c")]
+    t = replace(table("strictest", rules), trust_labels=trust_labels)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "docs: x", "x")
+        facts = {"type": "docs", "trusted_type": "feature", "size": "s", "trusted_size": "m"}
+        store.update(ticket.id, risk="low", surfaces=[], route={"template": "lean", "facts": facts})
+        attempt = store.start_attempt(ticket.id, "implementer", "fake", None)
+        store.finish_attempt(attempt, 0, "ok", None, cost_usd=1.0, cost_source="reported")
+        inputs = engine._with_context(cfg, store, ticket, t, {"risk": "high"})
+    assert inputs == {
+        "risk": "high",  # a caller's value wins
+        "type": "docs" if trust_labels else "feature",  # label/title-derived only where labels are trusted
+        "budget_used": 0.5,
+        "cycle": 0,
+    }
+
+
+def test_protected_rules_glob_over_the_touched_paths(tmp_path):
+    rule = (
+        '[[jev.decisions.council-needed.rules]]\nid = "council.private"\nwhen = { protected = ["private/**"] }\n'
+        'then = "council"\n'
+    )
+    cfg = parse_config(tmp_path, "[jev]\n[council]\n" + SAFETY_ADD + rule)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "t", "b")
+        store.update(ticket.id, risk="low", surfaces=[])
+        out = engine.council_needed(cfg, store, ticket, ["private/credentials.py"])
+        assert (out.value, out.rule_id) == ("council", "council.private")
+        assert store.decisions(ticket.id, "council-needed")[-1]["inputs"]["protected"] == ["private/credentials.py"]
 
 
 @pytest.mark.parametrize("answer", [("timeout", "no result within 60s"), ("invalid", "value=maybe is not one of")])

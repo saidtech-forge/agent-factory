@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import re
+import threading
 import tomllib
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -54,6 +55,8 @@ CONFIGURED_ELSEWHERE = {
 }
 # Scrutiny decisions never decrease for a ticket (6.9.3): the new value is combined with the previous one.
 MONOTONE = ("risk-bump", "review-panel", "council-needed")
+# Held from fallback admission to the record of its decision (re-entrant: the router step may decide its own retries).
+FALLBACK_ADMISSION = threading.RLock()
 FIXED_WAIT_MINUTES = 15
 MAX_BACKOFF_MINUTES = 240
 
@@ -464,21 +467,84 @@ def decide(
     """Evaluate a table-driven decision, fall back only when no rule decides, record it, and return it."""
     tables, rules, sha = tables_for(cfg, store.get(ticket.id))
     table = tables[decision]
-    inputs = dict(inputs)
-    if any("text_any" in rule.when for rule in table.rules):
-        if "text_any" not in inputs:
-            inputs["text_any"] = request_tokens(store, ticket)  # recorded with the other inputs, so replay sees it
-        inputs.setdefault("text_rules_max", cfg.jev.engine.text_rules_max)  # replay applies the same limit
-    if "labels" not in inputs and any("labels" in rule.when for rule in table.rules):
-        from agent_factory.ext import jev
-
-        inputs["labels"] = list(jev.source_labels(store, ticket.id))  # only trust_labels tables have such rules
+    inputs = _with_context(cfg, store, ticket, table, inputs)
     if decision in MONOTONE:
         previous = _previous(store, ticket.id, decision)
         inputs["previous"] = previous
     outcome = evaluate(table, inputs, inputs.get("text_rules_max", cfg.jev.engine.text_rules_max))
     if outcome is None:
-        outcome = fallback(cfg, store, ticket, table, inputs, cycle)
+        # Admission, the router call and its record are one step, so the fallback caps see every paid call
+        # (the run lock allows one runner per project, so a process-wide lock is enough).
+        with FALLBACK_ADMISSION:
+            outcome = fallback(cfg, store, ticket, table, inputs, cycle)
+            return _settle(store, ticket, decision, table, outcome, inputs, rules, sha, cycle)
+    return _settle(store, ticket, decision, table, outcome, inputs, rules, sha, cycle)
+
+
+# Ticket-level inputs a rule may test but a caller did not pass: filled in (and recorded, so replay sees them)
+# only when a rule of the table uses the key. `protected` globs over the touched paths, like `paths`.
+CONTEXT: dict[str, Any] = {
+    "risk": lambda cfg, store, ticket, table, inputs: ticket.risk or "medium",
+    "surfaces": lambda cfg, store, ticket, table, inputs: list(ticket.surfaces),
+    "template": lambda cfg, store, ticket, table, inputs: (ticket.route or {}).get("template"),
+    "signoff": lambda cfg, store, ticket, table, inputs: ((ticket.route or {}).get("effective") or {}).get("signoff"),
+    "phase": lambda cfg, store, ticket, table, inputs: ticket.phase,
+    "cycle": lambda cfg, store, ticket, table, inputs: int(ticket.cycle or 0),
+    "protected": lambda cfg, store, ticket, table, inputs: inputs.get("paths"),
+    "labels": lambda cfg, store, ticket, table, inputs: list(_source_labels(store, ticket.id)),
+    "text_any": lambda cfg, store, ticket, table, inputs: request_tokens(store, ticket),
+    "type": lambda cfg, store, ticket, table, inputs: _route_fact(ticket, table, "type"),
+    "size": lambda cfg, store, ticket, table, inputs: _route_fact(ticket, table, "size"),
+    "cost_usd": lambda cfg, store, ticket, table, inputs: _spend(cfg, store, ticket)[0],
+    "budget_used": lambda cfg, store, ticket, table, inputs: _spend(cfg, store, ticket)[1],
+}
+
+
+def _source_labels(store: Any, ticket_id: str) -> tuple[str, ...]:
+    from agent_factory.ext import jev
+
+    return jev.source_labels(store, ticket_id)
+
+
+def _route_fact(ticket: Any, table: DecisionTable, key: str) -> str | None:
+    """The routed ticket's type or size: label- and title-derived values only for `trust_labels` tables (6.2)."""
+    facts = (ticket.route or {}).get("facts") or {}
+    return facts.get(key) if table.trust_labels else facts.get(f"trusted_{key}")
+
+
+def _spend(cfg: Any, store: Any, ticket: Any) -> tuple[float, float]:
+    """The ticket's USD so far and the fraction of its USD limit it has used."""
+    from agent_factory.ext import budget
+
+    spent = budget.ticket_meter(store, ticket.id).usd
+    limit = budget.ticket_limits(cfg, ticket).usd
+    return spent, round(spent / limit, 6) if limit else 1.0
+
+
+def _with_context(cfg: Any, store: Any, ticket: Any, table: DecisionTable, given: Mapping[str, Any]) -> dict[str, Any]:
+    inputs = dict(given)
+    used = {key for rule in table.rules for key in rule.when}
+    current = store.get(ticket.id)
+    for key in sorted(used & CONTEXT.keys() - inputs.keys()):
+        value = CONTEXT[key](cfg, store, current, table, inputs)
+        if value is not None:
+            inputs[key] = value
+    if "text_any" in used:
+        inputs.setdefault("text_rules_max", cfg.jev.engine.text_rules_max)  # replay applies the same limit
+    return inputs
+
+
+def _settle(
+    store: Any,
+    ticket: Any,
+    decision: str,
+    table: DecisionTable,
+    outcome: Outcome,
+    inputs: dict[str, Any],
+    rules: Mapping[str, Any],
+    sha: str,
+    cycle: int | None,
+) -> Outcome:
     outcome = with_base(table, outcome, inputs.get("base"))
     if decision in MONOTONE and inputs.get("previous") is not None:
         outcome = combine(table, outcome, from_text(table, inputs["previous"]))
