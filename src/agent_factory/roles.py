@@ -224,10 +224,13 @@ def triage_extras(text: str) -> dict[str, str]:
     return {key: fields[key] for key in ("type", "size") if word == "ACCEPT" and key in fields}
 
 
+SEAT_PREFIX = re.compile(r"^(?:s[0-9]+-)?(?:r2-)?(?:advisory[1-9]-)?")
+
+
 def seat_persona(seat: str) -> str:
-    """Persona of a council seat id: `qa-lead` -> `qa-lead`, `advisory2-qa-lead` -> `qa-lead`."""
-    match = re.match(r"^advisory[1-9]-(.+)$", seat)
-    return match.group(1) if match else seat
+    """Persona of a council seat id: `qa-lead`, `advisory2-qa-lead`, `r2-qa-lead` (round 2) and `s2-qa-lead` (a later
+    sitting of the cycle) all sit as `qa-lead`."""
+    return SEAT_PREFIX.sub("", seat, count=1) or seat
 
 
 def artifact_name(role: str, cycle: int, seat: str | None = None) -> str:
@@ -507,10 +510,13 @@ def build_prompt(
     skills: Sequence[Any] = (),
     data_sections: Sequence[tuple[str, str]] = (),
     extra: str | None = None,
+    persona: str | None = None,
 ) -> str:
     """The prompt of one role step. `skills` are the delivered skills (`ext.skills.Delivered`); `data_sections` are
     extra (heading, text) pairs shown as fenced data after the request (the skill-ranker's candidate list); `extra`
-    is a tool-written section placed before the reminder (a JEV decision's allowed answers)."""
+    is a tool-written section placed before the reminder (a JEV decision's allowed answers). `persona` is a council
+    seat's persona section: instructions from package data or the base branch, placed right after the role
+    template and before the skills and every data block (design 7.3.3)."""
     if role not in ROLES:
         raise ValueError(f"unknown role {role!r}")
     adir = Path(store.artifact_dir(ticket.id))
@@ -521,6 +527,7 @@ def build_prompt(
         f"FORGE-ROLE: {role}",
         "",
         role_template(cfg, role).rstrip(),
+        *(["", persona.rstrip()] if persona else []),
         *skills_section(skills, nonce),
         "",
         "## Ticket",

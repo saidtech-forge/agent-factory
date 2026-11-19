@@ -66,6 +66,9 @@ def run_role(
     data_sections: Sequence[tuple[str, str]] = (),
     extra_prompt: str | None = None,
     max_attempts: int = MAX_ATTEMPTS,
+    group: groups.GroupSettings | None = None,
+    persona: str | None = None,
+    skill_query: str | None = None,
 ) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
 
@@ -87,13 +90,25 @@ def run_role(
     are enforced (6.7) every attempt is preflighted first: a ticket limit returns `budget` (the ticket goes to
     needs-owner), a run or daily limit `budget-hold` (no new attempts this run). `extra_prompt` adds a tool-written
     section to the prompt; `max_attempts` = 1 means no validity retry.
+
+    A council seat passes its own `group` (the seat's tier-eligible members, in order: an infra failure falls back
+    to the next one), its `persona` section (instructions placed after the role template, before the skills and
+    the data blocks) and `skill_query` (the persona's name and mandate, added to the skill query).
     """
     if role == "council" and not seat:
         raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
     if skills is None:
         rerank = _reranker(cfg, store, ticket, role, cycle, seat)
         selection = skill_search.select(
-            cfg, store, ticket, role, cycle, seat=seat, limit=jev.skills_limit(ticket), rerank=rerank
+            cfg,
+            store,
+            ticket,
+            role,
+            cycle,
+            seat=seat,
+            limit=jev.skills_limit(ticket),
+            rerank=rerank,
+            query_extra=skill_query or "",
         )
         if selection is not None and jev.enabled(cfg):
             _record_skills(store, ticket, role, cycle, seat, selection)
@@ -105,9 +120,11 @@ def run_role(
         "selection": selection,
         "extra_prompt": extra_prompt,
         "max_attempts": max(1, min(max_attempts, MAX_ATTEMPTS)),
+        "persona": persona,
     }
     try:
-        group = jev.route_group(cfg, ticket, role) if member is None and settings is None else None
+        if group is None:
+            group = jev.route_group(cfg, ticket, role) if member is None and settings is None else None
     except jev.MissingGroup as missing:
         store.event(ticket.id, "group.unavailable", {"role": role, "group": str(missing), "reason": "not configured"})
         return "no-member", f"group {missing} named by the ticket's route no longer exists"
@@ -340,6 +357,7 @@ def _attempt_slot(
     selection: skill_search.Selection | None = None,
     extra_prompt: str | None = None,
     max_attempts: int = MAX_ATTEMPTS,
+    persona: str | None = None,
 ) -> tuple[str, str, groups.Failure | None, int | None]:
     """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
     context = dict(verdict_context or {})
@@ -376,6 +394,7 @@ def _attempt_slot(
         skills=delivery.skills,
         data_sections=data_sections,
         extra=extra_prompt,
+        persona=persona,
     )
     logs = Path(store.artifact_dir(ticket.id)) / "logs"
     prompt = base_prompt
@@ -446,6 +465,7 @@ def _attempt_slot(
                 "detail": detail,
                 "log": str(log_path),
                 **({"member": member.name} if member is not None else {}),
+                **({"seat": seat} if seat else {}),
             },
         )
         if failure is not None:

@@ -728,8 +728,11 @@ def _advisory(
                 pool.append(member)
     if not pool:
         return []
+    if not personas:
+        return []
     out = []
-    for k, persona in enumerate(personas[: council.advisory_seats], start=1):
+    for k in range(1, council.advisory_seats + 1):
+        persona = personas[(k - 1) % len(personas)]  # advisory seats may share a persona with each other
         member = pool[(k - 1) % len(pool)]
         out.append(Seat(f"advisory{k}-{persona}", persona, "advisory", False, member, (member,)))
     return out

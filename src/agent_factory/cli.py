@@ -33,6 +33,7 @@ PLUGGED_MODULES = (
     "ext.jev",
     "ext.budget",
     "ext.engine",
+    "ext.council_run",
 )
 FEEDBACK_PHASES = ("needs-owner", "verify", "review", "signoff", "land")
 EXIT_OK, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
