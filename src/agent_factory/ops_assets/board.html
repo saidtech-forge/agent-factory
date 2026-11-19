@@ -27,7 +27,7 @@
   th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--dim); font-weight:normal; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
-  #runtimes, #groups, #jev, #skills { padding:0 12px 16px; }
+  #runtimes, #groups, #jev, #skills, #connector { padding:0 12px 16px; }
   .route { color:var(--accent); } .bar { display:inline-block; height:6px; background:var(--line); width:80px; vertical-align:middle; }
   .bar > span { display:block; height:6px; background:var(--accent); }
   .chip { display:inline-block; margin:0 4px 2px 0; padding:0 6px; border:1px solid var(--line); border-radius:9px; color:var(--accent); font-size:11px; }
@@ -49,6 +49,7 @@
 <section id="groups"></section>
 <section id="jev"></section>
 <section id="skills"></section>
+<section id="connector"></section>
 <script>
 "use strict";
 const WAITING = new Set(["needs-input", "needs-owner"]);
@@ -187,6 +188,21 @@ function render(data) {
         Object.entries(s.outcomes).map(([k, v]) => k + " " + v).join(", ") || "-",
         Object.entries(s.verdicts).map(([k, v]) => k + " " + v).join(", ") || "-"]))
       : el("div", { class: "empty" }, "no attempt has received a skill yet"));
+  const cn = document.getElementById("connector");
+  const c = data.connector || {};
+  if (!c.configured) { cn.replaceChildren(); return; }
+  const fb = Object.entries(c.fallbacks || {}).map(([k, v]) => k + " " + v).join(", ") || "none";
+  const ob = c.outbox || {};
+  cn.replaceChildren(el("h3", {}, "Mahmoud OS connector (" + (c.enabled ? "enabled" : "disabled") + ")"),
+    el("div", { class: "meta" }, (c.base_url || "no base_url") + " · use " + ((c.use || []).join(", ") || "none")),
+    table(["fallbacks", "circuit", "queued", "delivered", "abandoned", "routes accepted / ignored", "skills"],
+      [[fb, c.circuit_opened ? el("span", { class: "bad" }, "opened " + c.circuit_opened.ts) : "closed",
+        ob.pending || 0, ob.delivered || 0, ob.abandoned || 0,
+        ((c.routes || {}).accepted || 0) + " / " + ((c.routes || {}).ignored || 0),
+        c.skills === null || c.skills === undefined ? "-" : c.skills]]),
+    c.last_fallback ? el("div", { class: "meta" }, "last fallback " + c.last_fallback.ts + " (" + c.last_fallback.use + "): " + c.last_fallback.reason) : el("span", {}),
+    (c.remote_decisions || []).length ? table(["remote decision", "ticket", "status", "moved to"],
+      c.remote_decisions.map(r => [r.ts, r.ticket || "-", r.status, r.to])) : el("span", {}));
 }
 
 async function refresh() {

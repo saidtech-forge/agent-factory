@@ -163,7 +163,7 @@ paths = [
   "src/agent_factory/connectors/mahmoud_os.py",
 ]
 plan_tasks = ["M1", "M2", "M3", "M4", "M5", "M6"]
-done_tasks = []
+done_tasks = ["M1", "M2", "M3", "M4", "M5", "M6"]
 
 [[part]]
 id = "K"

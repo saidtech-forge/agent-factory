@@ -43,6 +43,8 @@ SKILL_MAP_KINDS = ("surface", "type", "role", "risk")
 
 CONNECTORS = ("mahmoud-os",)
 CONNECTOR_USES = ("jev", "skills", "council-mirror", "escalations", "allowance")
+# Where the Mahmoud OS connector caches the project's skills for the `mahmoud-os` skill source (under the project root).
+MOS_SKILLS_CACHE = (".forge", "state", "connectors", "mahmoud-os", "skills")
 
 # Built-in council personas (7.3.1) with their veto scopes; the persona files themselves arrive with task P4.1.
 BUILTIN_PERSONAS: dict[str, tuple[str, ...]] = {

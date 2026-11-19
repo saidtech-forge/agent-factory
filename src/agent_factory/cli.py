@@ -34,6 +34,7 @@ PLUGGED_MODULES = (
     "ext.budget",
     "ext.engine",
     "ext.council_run",
+    "connectors",
 )
 FEEDBACK_PHASES = ("needs-owner", "verify", "review", "signoff", "land")
 EXIT_OK, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -213,17 +214,21 @@ def _cleanup_worktree(root: Path, ticket: Ticket) -> None:
             store.event(ticket.id, "worktree.leftover", leftover_event(ticket.worktree, leftover))
 
 
+def retry_ticket(store: Store, ticket: Ticket, note: str) -> Ticket:
+    """Resume a needs-owner ticket where it stopped (`forge retry`, or an approval mirrored from Mahmoud OS)."""
+    if ticket.phase != "needs-owner":
+        raise IllegalTransition(f"{ticket.id} is in {ticket.phase}; retry applies to needs-owner tickets")
+    target = ticket.resume_phase or "triage"
+    fields: dict[str, Any] = {}
+    last = store.last_event(ticket.id, "move")
+    if target == "implement" and last and last["data"].get("reason") == "cycle-limit":
+        fields = {"cycle": ticket.cycle + 1, "max_cycles": max(ticket.max_cycles, ticket.cycle + 1)}
+    return store.move(ticket.id, target, note, **fields)
+
+
 def cmd_retry(args: argparse.Namespace) -> int:
     with open_store(args.project_root) as store:
-        ticket = store.get(args.ticket)
-        if ticket.phase != "needs-owner":
-            raise IllegalTransition(f"{ticket.id} is in {ticket.phase}; retry applies to needs-owner tickets")
-        target = ticket.resume_phase or "triage"
-        fields: dict[str, Any] = {}
-        last = store.last_event(ticket.id, "move")
-        if target == "implement" and last and last["data"].get("reason") == "cycle-limit":
-            fields = {"cycle": ticket.cycle + 1, "max_cycles": max(ticket.max_cycles, ticket.cycle + 1)}
-        moved = store.move(ticket.id, target, "retry requested by owner", **fields)
+        moved = retry_ticket(store, store.get(args.ticket), "retry requested by owner")
     print(f"{moved.id}: retrying {moved.phase} (cycle {moved.cycle}/{moved.max_cycles})")
     return EXIT_OK
 

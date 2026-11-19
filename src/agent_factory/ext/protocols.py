@@ -79,6 +79,7 @@ class Ballot:
     scope: tuple[str, ...] = ()
     advisory: bool = False
     member: str | None = None
+    text: str = ""  # the ballot's reasoning, as mirrored to Mahmoud OS (9.5)
 
 
 @dataclass(frozen=True)

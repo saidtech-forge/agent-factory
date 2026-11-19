@@ -284,11 +284,11 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="572" y="851" class="s">worktree creation, pushes and merges take turns</text>
 <rect x="868" y="836" width="300" height="22" rx="11" class="chip"/>
 <text x="880" y="851" class="s">builders never commit .git; forge commits for them</text>
-<rect x="20" y="886" width="660" height="140" rx="10" class="des"/>
+<rect x="20" y="886" width="660" height="140" rx="10" class="box"/>
 <text x="34" y="908" class="L">J</text>
 <text x="54" y="908" class="t">Optional Mahmoud OS connector</text>
-<rect x="563" y="895" width="107" height="16" rx="8" fill="#94a3b8"/>
-<text x="616.5" y="906.2" class="bt" text-anchor="middle" style="font-size:9px">designed · 0/6 tasks</text>
+<rect x="563" y="895" width="107" height="16" rx="8" fill="#10b981"/>
+<text x="616.5" y="906.2" class="bt" text-anchor="middle" style="font-size:9px">available · 6/6 tasks</text>
 <text x="34" y="930" class="s">Off by default; forge works fully without it. When on, it can use Mahmoud OS for:</text>
 <text x="34" y="948" class="s">• Council decisions and approvals (approve / deny resumes or declines a forge ticket)</text>
 <text x="34" y="964" class="s">• allowance reservations for budgets  • project and task context</text>
@@ -304,8 +304,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="948" class="s">Trivy · TruffleHog · pip-audit · PR size and commit checks · actions pinned to commit SHAs</text>
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
-<text x="714" y="1004" class="s">Plan: 39/45 tasks done · phase 0 6/6 · groups 6/6 · skills 6/6 · JEV 12/12 · Council 9/9 · MOS connector 0/6</text>
-<text x="714" y="1020" class="xs">Next: build MOS connector</text>
+<text x="714" y="1004" class="s">Plan: 45/45 tasks done · phase 0 6/6 · groups 6/6 · skills 6/6 · JEV 12/12 · Council 9/9 · MOS connector 6/6</text>
+<text x="714" y="1020" class="xs">Every part is available on main.</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>
 <text x="20" y="9" class="xs">AI agent step</text>

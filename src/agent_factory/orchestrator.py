@@ -25,9 +25,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import agent, roles
+from agent_factory import agent, connectors, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev
 from agent_factory.ext import skills as skill_search
+from agent_factory.ext.protocols import Ballot, CouncilOutcome
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -116,6 +117,7 @@ class Orchestrator:
         self._repo_lock = threading.Lock()
         self.main_store: Any = None
         self.held: str | None = None  # a run or daily budget limit: no new attempts this run (design 6.7)
+        self.connector: Any = None  # the optional Mahmoud OS connector (design 9), loaded only when enabled
 
     # -- per-thread collaborators: each worker thread owns its own Store/GitHub instance --------------------------
 
@@ -156,10 +158,14 @@ class Orchestrator:
                 self.main_store.event(None, "preflight.warn", {"doctor_exit": preflight})
             for name in groups.clear_unavailable(self.cfg, self.main_store):
                 self.say(f"forge run: agent-group member {name} is available again")
+            self.connector = connectors.load(self.cfg)
+            if self.connector is not None and skill_search.settings_of(self.cfg).enabled:
+                self.connector_pass("skills", lambda: self.connector.sync_skills(self.main_store))
             if skill_search.settings_of(self.cfg).enabled:
                 skill_search.ensure_index(self.cfg, self.main_store, rescan=True)
             while not self.stop.is_set():
                 self.pull_sources()
+                self.sync_connector()
                 actionable = self.actionable()
                 if not actionable:
                     # a budget hold ends the run: sleeping would only wake to tickets that may not start attempts
@@ -169,6 +175,8 @@ class Orchestrator:
                 self.advance_all(actionable)
                 self.main_store.heartbeat()
                 if once:
+                    # no further iteration: deliver what this pass finished (releases, escalations) before exiting
+                    self.sync_connector()
                     break
             return self.exit_code()
         finally:
@@ -268,6 +276,30 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001 - a source outage must not stop work already queued
             self.errors += 1
             self.say(f"forge run: syncing GitHub issues failed: {exc}")
+
+    def connector_pass(self, use: str, step: Any) -> Any:
+        """A connector problem is never a run problem (design 9.2): anything unexpected is logged as a fallback."""
+        try:
+            return step()
+        except Exception as exc:  # noqa: BLE001 - the connector must never stop a run
+            self.main_store.event(None, "connector.fallback", {"use": use, "reason": f"{type(exc).__name__}: {exc}"})
+            return None
+
+    def sync_connector(self) -> None:
+        """Between iterations (9.5): queue escalations and allowance releases, deliver queued writes, and act on
+        owner decisions taken in Mahmoud OS (only with `escalations` in `use` and `accept_decisions = true`)."""
+        if self.connector is None:
+            return
+        from agent_factory.cli import _cleanup_worktree
+
+        def cleanup(ticket: Any) -> None:
+            _cleanup_worktree(self.cfg.project_root, ticket)
+
+        decisions = self.connector_pass("sync", lambda: self.connector.sync(self.main_store)) or []
+        wanted = [d for d in decisions if self.only_ticket is None or self.wanted(self.main_store.get(d.ticket_id))]
+        settled = self.connector_pass("escalations", lambda: self.connector.settle(self.main_store, wanted, cleanup))
+        for decision, phase in settled or []:
+            self.say(f"[{decision.ticket_id}] needs-owner -> {phase}: {decision.status} in Mahmoud OS")
 
     def wanted(self, ticket: Any) -> bool:
         """`--ticket` takes a ticket id (T3 or 3) or a GitHub issue reference (#12)."""
@@ -420,11 +452,20 @@ class Orchestrator:
             risk, surfaces = roles.triage_fields(text)
             ticket = store.update(ticket.id, risk=risk, surfaces=surfaces)
             if jev.enabled(self.cfg):
+                remote = None
+                if self.connector is not None:
+                    remote = lambda facts: self.connector.route(store, ticket, facts)  # noqa: E731
                 try:
-                    route = jev.decide_route(self.cfg, store, ticket, text)
+                    route = jev.decide_route(self.cfg, store, ticket, text, remote=remote)
                 except jev.RoleFailed as failed:
                     return self.failed_role(store, ticket, failed.role, failed.outcome, failed.detail)
                 self.say(f"[{ticket.id}] JEV route {route['template']} ({route['source']})")
+            if self.connector is not None:
+                ticket = store.get(ticket.id)
+                usd = float((ticket.budget or {}).get("usd", self.cfg.budget.ticket_usd))
+                status, detail = self.connector.reserve(store, ticket, usd)
+                if status == "exhausted":
+                    return self.needs_owner(store, ticket, str(detail))
             return self.advance_to(store, ticket, "plan", note=f"accepted, risk {risk}")
         self.notify(ticket, text)
         target = "needs-input" if verdict == "ASK" else "declined"
@@ -709,6 +750,46 @@ class Orchestrator:
             return self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
         return self.signer_escalated(store, ticket)
 
+    def mirror_council(self, store: Any, ticket: Any) -> None:
+        """9.5: queue a decided council for the Mahmoud OS mirror (write-only, delivered by the next connector
+        pass); every seat's last-round ballot, with the member's runtime:model[:profile] and the ballot text."""
+        if self.connector is None:
+            return
+        event = store.last_event(ticket.id, "council.result")
+        data = (event or {}).get("data") or {}
+        if data.get("status") != council_run.DECIDED:
+            return
+        sitting = council_run.Sitting(int(data["cycle"]), int(data.get("sitting", 1)))
+        latest: dict[str, dict[str, Any]] = {}
+        for row in store.council_seats(ticket.id):
+            number, seat = council_run.split_seat(row["seat"])
+            if row["cycle"] == sitting.cycle and number == sitting.number:
+                if seat not in latest or row["round"] >= latest[seat]["round"]:
+                    latest[seat] = row
+        folder = Path(store.artifact_dir(ticket.id))
+        ballots = []
+        for seat, row in latest.items():
+            name = f"{sitting.prefix}{'r2-' if row['round'] == 2 else ''}{seat}"
+            path = folder / roles.artifact_name("council", sitting.cycle, seat=name)
+            ballots.append(
+                Ballot(
+                    seat=seat,
+                    persona=row["persona"],
+                    verdict=row["verdict"] or "ABSENT",
+                    scope=tuple(filter(None, (row.get("scope") or "").split(","))),
+                    advisory=bool(row["advisory"]),
+                    member=":".join(filter(None, (row.get("runtime"), row.get("model"), row.get("profile")))),
+                    text=path.read_text(encoding="utf-8") if path.is_file() else "",
+                )
+            )
+        outcome = CouncilOutcome(
+            str(data.get("outcome")), dict(data.get("tally") or {}), tuple(data.get("dissent") or ())
+        )
+        key = f"{sitting.tag}-e{event['id']}"
+        self.connector_pass(
+            "council-mirror", lambda: self.connector.mirror_council(store, ticket, outcome, ballots, key)
+        )
+
     def sit(self, store: Any, ticket: Any, request: Any) -> None:
         """Convene (or resume) the council and apply its outcome through the existing transitions (7.4, 7.5)."""
         result = council_run.convene(self.cfg, self.store, ticket, request, self.changed_paths(ticket))
@@ -726,6 +807,8 @@ class Orchestrator:
             return self.needs_owner(store, ticket, f"{before}{what}: {result.reason}")
         if result.status == "violation":
             return self.needs_owner(store, ticket, f"{before}council seat attempt failed (violation): {result.reason}")
+        if result.fresh:
+            self.mirror_council(store, ticket)
         if result.fresh and result.dissent and self.cfg.council.post_dissent and ticket.pr:
             try:
                 self.gh().comment(int(ticket.pr), result.dissent)

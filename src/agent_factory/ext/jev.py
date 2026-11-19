@@ -14,7 +14,7 @@ import argparse
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -346,12 +346,23 @@ def ticket_fields(cfg: Any, ticket: Any, effective: Mapping[str, Any]) -> dict[s
     return {"budget": budget, "max_cycles": int(effective.get("max_cycles") or cfg.max_cycles)}
 
 
+def _chain(templates: Mapping[str, Any], start: str) -> list[str]:
+    names: list[str] = []
+    name: str | None = start
+    while name in templates and name not in names:
+        names.append(name)
+        name = templates[name].get("upgrade_to")
+    return names
+
+
 def _summary(snapshot: Mapping[str, Any]) -> str:
     eff = snapshot["effective"]
     facts = snapshot["facts"]
     sources = facts.get("sources") or {}
     budget = eff.get("budget") or {}
-    chain = " -> ".join(snapshot["templates"])
+    floor = (snapshot.get("floor") or {}).get("template")
+    templates = snapshot["templates"]
+    chain = " -> ".join(_chain(templates, snapshot["template"]) if floor else templates)
     weights = ", ".join(f"{role}={eff['weights'][role]}" for role in roles.ROLES)
     lines = [
         f"VERDICT: ROUTE template={snapshot['template']} source={snapshot['source']}",
@@ -367,6 +378,8 @@ def _summary(snapshot: Mapping[str, Any]) -> str:
         f" max_cycles={eff.get('max_cycles') or 'default'}; skills_max={eff.get('skills_max', 'default')}",
         f"Upgrade chain: {chain}",
     ]
+    if floor:
+        lines.append(f"Built-in floor (its upgrades still apply): {' -> '.join(_chain(templates, floor))}")
     for hop in snapshot.get("upgrades", []):
         lines.append(f"Upgraded: {hop['from']} -> {hop['to']} ({hop['threshold']} {hop['value']})")
     lines.append(f"Snapshot sha256: {snapshot['sha256']}")
@@ -456,14 +469,18 @@ def record_route(cfg: Any, store: Any, ticket: Any, snapshot: Mapping[str, Any])
     )
 
 
-def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[str, Any]:
+def decide_route(
+    cfg: Any, store: Any, ticket: Any, triage_text: str, remote: Callable[[Facts], str | None] | None = None
+) -> dict[str, Any]:
     """Route an accepted ticket (6.4) and record it. A ticket routed before (re-triaged after needs-input) keeps
-    its scrutiny: the new route is joined with the old one."""
+    its scrutiny: the new route is joined with the old one. `remote` is an optional connector router (9.3)."""
     facts = decide_facts(cfg, store, ticket, triage_text)
     choice = choose_template(cfg.jev, facts)
     if choice.tied and cfg.jev.on_ambiguous == "classifier" and cfg.jev.classifier:
         choice = classify(cfg, store, ticket, facts, choice)
     snapshot = build_snapshot(cfg, choice, facts)
+    if remote is not None:
+        snapshot = connector_route(cfg, store, ticket, facts, snapshot, remote(facts))
     previous = getattr(ticket, "route", None)
     if previous:
         snapshot["effective"] = join(previous["effective"], snapshot["effective"])
@@ -482,6 +499,31 @@ def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[st
     save_route(cfg, store, ticket, snapshot)
     record_route(cfg, store, ticket, snapshot)
     return snapshot
+
+
+def connector_route(
+    cfg: Any, store: Any, ticket: Any, facts: Facts, snapshot: dict[str, Any], name: str | None
+) -> dict[str, Any]:
+    """9.2: the built-in route is computed first. A connector's template is accepted only when it is a configured
+    template at least as strict (order not higher) as the built-in one, and is then joined with it, so it can never
+    remove a reviewer, an approval, a model tier or the safety override."""
+    if name is None:
+        return snapshot
+    builtin = snapshot["template"]
+    template = cfg.jev.templates.get(name)
+    accepted = template is not None and template.order <= snapshot["templates"][builtin]["order"]
+    store.event(ticket.id, "route.connector", {"template": name, "builtin": builtin, "accepted": accepted})
+    if not accepted:
+        return snapshot
+    reason = f"Mahmoud OS mapped the ticket to {name}; joined with the built-in route {builtin}"
+    remote = build_snapshot(cfg, Choice(name, "mahmoud-os", tuple(snapshot["candidates"]), (), reason), facts)
+    remote["effective"] = join(snapshot["effective"], remote["effective"])
+    if name != builtin:
+        # the built-in route's own upgrade chain stays an obligation: J4 walks it next to the mapped one
+        remote["templates"] = {**snapshot["templates"], **remote["templates"]}
+        remote["floor"] = {"template": builtin, "mapped": name}  # one upgrade cursor per chain
+    remote["sha256"] = route_hash(remote)
+    return remote
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -583,23 +625,40 @@ def exceeded(entry: Mapping[str, Any], stat: Diffstat) -> tuple[str, Any] | None
     return None
 
 
-def upgrade_hops(snapshot: Mapping[str, Any], stat: Diffstat) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
-    """Apply the upgrade to a fixed point (6.4): (final template, joined effective route, hops). Each hop goes to a
-    strictly lower `order`, so the loop ends within (templates - 1) hops; the bound is asserted."""
-    templates = snapshot["templates"]
-    current = snapshot["template"]
-    effective = dict(snapshot["effective"])
+def _walk(
+    templates: Mapping[str, Any], start: str, stat: Diffstat, effective: dict[str, Any], chain: str | None
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    current = start
     hops: list[dict[str, Any]] = []
     while (hit := exceeded(templates[current], stat)) is not None:
         target = templates[current]["upgrade_to"]
         if target not in templates or templates[target]["order"] >= templates[current]["order"]:
             raise AssertionError(f"route snapshot upgrade {current} -> {target} is not to a stricter template")
         effective = join(effective, effective_of(target, templates[target]))
-        hops.append({"from": current, "to": target, "threshold": hit[0], "value": hit[1]})
+        hop = {"from": current, "to": target, "threshold": hit[0], "value": hit[1]}
+        hops.append({**hop, "chain": chain} if chain else hop)
         current = target
         if len(hops) > len(templates) - 1:
             raise AssertionError("route upgrade did not reach a fixed point")
     return current, effective, hops
+
+
+def upgrade_hops(snapshot: Mapping[str, Any], stat: Diffstat) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    """Apply the upgrade to a fixed point (6.4): (final template, joined effective route, hops). Each hop goes to a
+    strictly lower `order`, so the loop ends within (templates - 1) hops; the bound is asserted. A connector route
+    keeps the built-in route as its `floor` (9.2): that chain is walked too (hops marked `chain = "built-in"`), and
+    the ticket ends on the stricter of the two templates with both joined."""
+    templates = snapshot["templates"]
+    floor = snapshot.get("floor") or {}
+    if floor.get("template") not in templates:
+        return _walk(templates, snapshot["template"], stat, dict(snapshot["effective"]), None)
+    # each chain continues from its own cursor, so a chain that fell behind keeps its later upgrades
+    start = floor.get("mapped") if floor.get("mapped") in templates else snapshot["template"]
+    mapped, effective, hops = _walk(templates, start, stat, dict(snapshot["effective"]), "mapped")
+    reached, effective, more = _walk(templates, floor["template"], stat, effective, "built-in")
+    current = min((snapshot["template"], mapped, reached), key=lambda name: templates[name]["order"])
+    # scrutiny is joined from both chains; budget, max_cycles, groups and skills_max are the winning template's
+    return current, join(effective, effective_of(current, templates[current])), hops + more
 
 
 def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> list[dict[str, Any]]:
@@ -621,6 +680,11 @@ def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> 
     for hop in hops:
         store.event(ticket.id, "route.upgraded", hop)
     updated = {**snapshot, "template": current, "effective": effective, "upgrades": [*snapshot["upgrades"], *hops]}
+    if snapshot.get("floor"):  # both cursors move on: the next check starts each chain where it stopped
+        floor = dict(snapshot["floor"])
+        for hop in hops:
+            floor["template" if hop.get("chain") == "built-in" else "mapped"] = hop["to"]
+        updated["floor"] = floor
     save_route(cfg, store, ticket, updated)
     return hops
 
@@ -710,6 +774,9 @@ def reroute(cfg: Any, store: Any, ticket: Any, name: str, force: bool = False) -
     if not force:
         snapshot["effective"] = join(old["effective"], snapshot["effective"])
         snapshot["upgrades"] = list(old.get("upgrades") or [])
+        if (old.get("floor") or {}).get("template") in old["templates"]:  # a connector route's built-in floor
+            snapshot["templates"] = {**old["templates"], **snapshot["templates"]}
+            snapshot["floor"] = {**old["floor"], "mapped": name}
     new_hash = route_hash(snapshot)
     store.event(
         ticket.id,
