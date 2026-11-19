@@ -270,8 +270,11 @@ def wake_waiting(store: Any, group_name: str) -> list[str]:
     for ticket in store.list():
         if ticket.phase in ("land", "landed", "declined", "needs-input", "needs-owner") or not ticket.next_check_at:
             continue
-        last = store.last_event(ticket.id, "group.wait")
-        if last and last["data"].get("group") == group_name:
+        # every group the ticket waited on since it entered this phase (a review panel can wait on several)
+        events = store.events(ticket.id)
+        since = max((i for i, e in enumerate(events) if e["kind"] == "move"), default=-1)
+        waited = {e["data"].get("group") for e in events[since + 1 :] if e["kind"] == "group.wait"}
+        if group_name in waited:
             store.update(ticket.id, next_check_at=None)
             woken.append(ticket.id)
     return woken

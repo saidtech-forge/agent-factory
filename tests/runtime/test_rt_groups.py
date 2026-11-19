@@ -228,6 +228,21 @@ def test_groups_reset_wakes_tickets_waiting_on_that_group_only(project, fake_gh_
     assert store.get(ticket.id).next_check_at is None and store.get(other.id).next_check_at is not None
 
 
+def test_a_reset_of_any_group_a_panel_waits_on_wakes_it(tmp_path):
+    from agent_factory.ext import groups as ext_groups
+
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "t", "b")
+        store.move(ticket.id, "plan")
+        store.event(ticket.id, "group.wait", {"role": "reviewer-tests", "group": "old", "until": "x"})
+        store.move(ticket.id, "implement")
+        store.event(ticket.id, "group.wait", {"role": "reviewer-tests", "group": "slow", "until": "x"})
+        store.event(ticket.id, "group.wait", {"role": "reviewer-security", "group": "fast", "until": "x"})
+        store.update(ticket.id, next_check_at="2099-01-01T00:00:00+00:00")
+        assert ext_groups.wake_waiting(store, "old") == []  # waited on before the last phase change
+        assert ext_groups.wake_waiting(store, "slow") == [ticket.id]  # not only the last recorded wait
+
+
 def test_a_requested_change_wins_over_a_waiting_reviewer(project, fake_gh_state):
     groups_toml = f"[groups.rev]\nmembers = [{member('a', 'flaky')}]\n"
     scenario = {
