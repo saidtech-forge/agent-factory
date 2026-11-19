@@ -177,9 +177,9 @@ stateDiagram-v2
     class needs_owner available
     class plan available
     class review available
+    class triage available
+    class verify available
     class implement progress
-    class triage progress
-    class verify progress
     class signoff designed
     %% factory-status:end
 ```
@@ -675,7 +675,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class J10,J11,J12,J8,J9 designed
+    class J10,J11,J12,J8,J9 available
     %% factory-status:end
 ```
 
@@ -906,12 +906,30 @@ asked for no agent re-rank by default and the 6.5 classifier stays opt-in).
 
 `forge jev report [--since 30d] [--decision <id>]` groups `fallback`, `default` and `needs-owner` decisions by
 decision and normalised input pattern (the inputs the table can match on, with paths reduced to their first two
-segments), shows the count, the values chosen, the fallback cost, and prints a proposed rule per group:
+segments), shows the count, the values chosen, the fallback cost, and prints a proposed rule per group. The output is a whole table
+per decision, so it parses as it is: a table that replaces the built-in one (low impact, `failure-action`) is printed
+with its current rules and the proposals placed before its catch-all, and pasting a proposal over an additive safety
+table adds to it (6.9.2), so only the project's own rules and the proposals are printed there. A table whose rules
+match on `labels` comes with `trust_labels = true`, because validation stays strict (6.9.2) and refuses `labels`
+without it:
 
 ```toml
+[jev.decisions.ask-or-proceed]
+impact = "low"
+semantics = "first-match"
+values = ["proceed", "ask"]
+default = "ask"
+fallback = "llm"
+trust_labels = true                   # printed because a proposed rule below matches on labels
+
 [[jev.decisions.ask-or-proceed.rules]]
-id = "proposed.ask-or-proceed.7c1e"   # 9 fallbacks in 30 days, 8 answered "proceed"
-when = { labels = ["question"], body_chars = { ge = 40 } }
+id = "ask.short-body"
+when = { body_chars = { lt = 40 } }
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
+id = "proposed.ask-or-proceed.7c1e"   # 9 undecided in 30 days, 8 answered "proceed"
+when = { labels = ["question"], body_chars = { ge = 40, le = 900 } }
 then = "proceed"
 ```
 
@@ -1897,8 +1915,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class AGENT,BOARD,CLI,GROUPS,LAND,ORCH,PROTO,ROLES,RT,STATE available
-    class BUDGET,JEV progress
+    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,ORCH,PROTO,ROLES,RT,STATE available
     class MOS,P4_1,P4_2,P4_3,P4_4,SKILLS designed
     %% factory-status:end
 ```
