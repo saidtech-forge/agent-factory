@@ -1,7 +1,7 @@
 ---
 name: agent-factory
 description: Use when shipping issues via forge. Run it unattended.
-version: 0.1.0
+version: 0.2.0
 author: Mahmoud Said Hassan (saidtech-forge), Hermes Agent
 license: Proprietary
 platforms: [linux, macos, windows]

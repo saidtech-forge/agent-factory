@@ -1,0 +1,74 @@
+<!-- Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved. -->
+# Changelog
+
+All notable changes to Agent Factory (`forge`). Versions follow [Semantic Versioning](https://semver.org/); entries
+list the merged pull requests of each release.
+
+## [0.2.0] - 2026-11-19
+
+Builds the whole plan in [plans/council-skills-groups-jev-plan.md](plans/council-skills-groups-jev-plan.md): all 45
+tasks are done (P0 interfaces, agent groups, skill search, JEV 12/12, Council by role, Mahmoud OS connector). Every
+extension is opt-in: a project config without the new tables behaves as in 0.1.0.
+
+### Upgrade notes
+
+- The state database moves to schema v2. A 0.1.0 database migrates in place on first open; events are kept and a
+  `schema.migrated` event is logged.
+- With a `[council]` table, routes that need a council now convene it at `signoff` instead of going to
+  `needs-owner`. Without `[council]`, council routes still fail closed.
+
+### Interfaces and settings (P0.1-P0.6)
+
+- Extension interfaces and settings: validated `[groups]`, `[group_policy]`, `[skills]`, `[jev]`, `[council]`,
+  `[budget]` and `[connectors.mahmoud-os]` tables, state schema v2, the `Router` / `SkillSource` / `MemberDirectory` /
+  `BudgetLedger` / `Mirror` protocols and the read-only `council`, `router` and `skill-ranker` roles (#12).
+
+### Agent groups (G1-G6)
+
+- Agent groups with member fallback and signer diversity: member selection (priority, round-robin, cheapest, sticky),
+  failure classification, member health with cooling and `forge groups reset`, fallback to the next member without
+  using a validity retry, signer independence judged on the attempt that ran, `forge groups` and board and doctor
+  views (#13).
+
+### Skill search (S1-S6)
+
+- Skill search: skill index, deterministic ranker with recorded reasons, per-runtime delivery (prompt section, opt-in
+  native Hermes and Claude flags, skills file for `command` runtimes), per-attempt recording, optional model re-rank and
+  `.forge/skills.lock`; `forge skills index|search|show|lock` (#14).
+
+### JEV routing and decisions (J1-J12, 12/12)
+
+- Cost-aware routing: ticket facts, template matching, a frozen route snapshot, upgrade at verify by diff size, ticket /
+  run / day budgets with `forge budget`, optional router classifier, `forge route` and `forge reroute` (#15).
+- Decision engine: rule tables (no model call when a rule decides, safety decisions never use a model), decision points
+  across the lifecycle, constrained model fallback with cost caps, `forge jev replay|report|explain`, board JEV panel
+  and doctor checks (#16).
+
+### Council by role (P4.1-P4.9)
+
+- Persona library (ten built-in personas, project overrides read from the base branch), roster rules, seat assignment
+  with an independence guard, and a quorum tally with scoped vetoes (#17).
+- Council runner at `signoff` (`replace-signer`, `in-addition`, `after-signer`, signer-ESCALATE appeal, split panel at
+  the cycle limit), seat runs with one recorded ballot each, per-seat cost plan and trims, `forge council` CLI, board
+  card and doctor checks; a crash between ballots and tally resumes the same sitting (#19).
+
+### Mahmoud OS connector (M1-M6)
+
+- Optional Mahmoud OS connector: lazy-loaded client with per-call token, redacted log, circuit breaker and an offline
+  event outbox; JEV route adapter (stricter templates only), project skills as reference skills, council mirror and
+  escalations, allowance reserve and release, `forge connector test|status|sync`, doctor and board panel. With the
+  server down the factory behaves exactly like a disabled connector (#18).
+
+### Documentation and maintenance
+
+- Council seats by persona and topic, same provider allowed (#8).
+- Remove a stray `uv.lock` (#11).
+
+## [0.1.0] - 2026-11-18
+
+First release: ticket state machine, git/GitHub operations, verify and landing (#3); `forge init`, `doctor`, sources,
+board and integrations (#2); agent runtimes, role prompts and orchestrator (#5); CI suite and docs (#1, #6, #7, #9,
+#10); feature-discovery skill and feature-analyst agent (#4).
+
+[0.2.0]: https://github.com/saidtech-forge/agent-factory/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/saidtech-forge/agent-factory/releases/tag/v0.1.0
