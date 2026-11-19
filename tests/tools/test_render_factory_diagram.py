@@ -129,7 +129,8 @@ def test_task_bindings_follow_done_tasks(root: Path) -> None:
     model = rfd.load(root)
     assert model.resolve("P4.3").badge() == "available · task P4.3"
     assert model.resolve("P4.5").badge() == "available · task P4.5"
-    assert model.resolve("M1").badge() == "designed · task M1"
+    assert model.resolve("M1").badge() == "available · task M1"
+    assert model.resolve("J1").badge() == "designed · task J1"  # the fixture resets part C's done_tasks
     assert model.resolve(["E-state", "I"]).key == "pr"
 
 

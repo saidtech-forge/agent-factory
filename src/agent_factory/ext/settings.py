@@ -10,6 +10,7 @@ without any extension table behaves exactly as before.
 from __future__ import annotations
 
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -26,6 +27,7 @@ DEFAULT_WEIGHTS: dict[str, str] = {
     "signer": "heavy",
     "council": "heavy",
 }
+UUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 DEFAULT_SKILL_SOURCES = ("project", "project-claude", "claude", "hermes", "agents")
 DEFAULT_TRIGGERS = ("risk:high", "surface:security", "review:split-at-limit")
 
@@ -214,6 +216,7 @@ class MahmoudOSConnector:
     enabled: bool = False
     base_url: str | None = None
     token_env: str = "FORGE_MOS_TOKEN"
+    token_keyring: str | None = None  # keyring service read when the environment variable is empty
     project_id: str | None = None
     timeout_seconds: int = 10
     use: tuple[str, ...] = vocab.CONNECTOR_USES
@@ -502,6 +505,8 @@ def _skills(reader: Reader, data: dict, roles: tuple[str, ...]) -> SkillsSetting
         path = reader.string(table, "path", where, None)
         if builtin is None and path is None:
             raise reader.fail(f"{where}.path is required for a source that is not built in")
+        if name == "mahmoud-os" and path is not None:
+            raise reader.fail(f"{where}.path is not allowed: the Mahmoud OS connector serves this source")
         trust = _choice(reader, table, "trust", where, vocab.SKILL_TRUST, builtin or "reference")
         source[name] = SkillSourceSettings(name, trust, path)
     sources = tuple(reader.string_list(raw, "sources", "skills", list(DEFAULT_SKILL_SOURCES)))
@@ -1062,6 +1067,7 @@ _MOS_KEYS = {
     "enabled",
     "base_url",
     "token_env",
+    "token_keyring",
     "project_id",
     "timeout_seconds",
     "use",
@@ -1093,20 +1099,32 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
         for key in ("base_url", "project_id"):
             if enabled and key not in raw:
                 raise reader.fail(f"{where}.{key} is required when the connector is enabled")
+        project_id = reader.string(raw, "project_id", where, None)
+        if enabled and not UUID.match(str(project_id)):
+            raise reader.fail(f"{where}.project_id must be the Mahmoud OS project's UUID")
+        ledger_id = reader.string(allowance, "ledger_id", f"{where}.allowance", None)
+        if enabled and ledger_id is not None and not UUID.match(ledger_id):
+            raise reader.fail(f"{where}.allowance.ledger_id must be the Mahmoud OS allowance ledger's UUID")
+        base_url = reader.string(raw, "base_url", where, None)
+        if base_url is not None:
+            parts = urllib.parse.urlsplit(base_url)
+            if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.query:
+                raise reader.fail(f"{where}.base_url must be an http(s) URL without credentials or a query")
         uses = raw.get("use", list(vocab.CONNECTOR_USES))
         if not isinstance(uses, list) or any(item not in vocab.CONNECTOR_USES for item in uses):
             raise reader.fail(f"{where}.use must list values from {', '.join(vocab.CONNECTOR_USES)}")
         out[name] = MahmoudOSConnector(
             enabled=enabled,
-            base_url=reader.string(raw, "base_url", where, None),
+            base_url=base_url,
             token_env=str(reader.string(raw, "token_env", where, "FORGE_MOS_TOKEN")),
-            project_id=reader.string(raw, "project_id", where, None),
+            token_keyring=reader.string(raw, "token_keyring", where, None),
+            project_id=project_id,
             timeout_seconds=reader.integer(raw, "timeout_seconds", where, 10, 1),
             use=tuple(uses),
             send_body=reader.boolean(raw, "send_body", where, False),
             accept_decisions=reader.boolean(raw, "accept_decisions", where, True),
             workflow_template=dict(mapping),
-            ledger_id=reader.string(allowance, "ledger_id", f"{where}.allowance", None),
+            ledger_id=ledger_id,
             units_per_usd=(
                 reader.integer(allowance, "units_per_usd", f"{where}.allowance", 1, 1)
                 if "units_per_usd" in allowance

@@ -2,8 +2,8 @@
 # Plan: Council, Skill search, Agent groups and JEV routing
 
 Design: [docs/design/council-skills-groups-jev.md](../docs/design/council-skills-groups-jev.md) (section 11 holds the
-same plan with full acceptance tests). Status: in progress; phase 0 (P0.1-P0.6), phase 1 (G1-G6), phase 2
-(S1-S6) and JEV (J1-J12) built; J9's `roster` record arrives with the council roster (P4.2). Live status per
+same plan with full acceptance tests). Status: built; phase 0 (P0.1-P0.6), phase 1 (G1-G6), phase 2
+(S1-S6), JEV (J1-J12), the council (P4.1-P4.9) and the Mahmoud OS connector (M1-M6). Live status per
 task:
 [docs/assets/factory-status.toml](../docs/assets/factory-status.toml).
 
@@ -18,7 +18,8 @@ task:
 
 - Integration PRs #2 (ops), #3 (core) and #5 (runtime) are merged; every phase edits files they introduce.
 - Phase 0 reconciles the existing `roles.panel` / `roles.signer.alternate` mismatch between `config.py` and `roles.py`.
-- Phase 5 depends on a separate Mahmoud OS task that adds a scoped, expiring service token (decision D2).
+- Phase 5 depends on a separate Mahmoud OS task that adds a scoped, expiring service token (decision D2). Phase 5 was
+  built before it ships and works with any bearer token Mahmoud OS accepts (design 9.8).
 
 ## Phases
 
