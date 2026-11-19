@@ -1,0 +1,45 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+#
+# Built-in council rosters (design 7.2, proposed default P8). They apply only when the project config has no
+# [council.rosters] table; a project table replaces them wholesale. Every name is a built-in persona.
+
+[council.rosters.sensitive]
+order = 5
+when = { risks = ["high"], surfaces = ["data", "security"] }
+required = ["security-engineer"]
+lead = "security-engineer"
+
+[council.rosters.api-schema]
+order = 10
+when = { surfaces = ["data"], paths = ["**/api/**", "**/migrations/**", "**/alembic/**", "**/*.sql", "**/openapi*.json"] }
+required = ["solution-architect", "db-engineer", "qa-lead"]
+optional = ["product-owner"]
+lead = "solution-architect"
+
+[council.rosters.ui-journey]
+order = 20
+when = { surfaces = ["ui"] }
+required = ["ux-designer", "product-owner", "qa-lead"]
+optional = ["solution-architect"]
+lead = "ux-designer"
+
+[council.rosters.pricing-billing]
+order = 30
+trust_labels = true
+when = { labels = ["billing", "pricing"], paths = ["src/**/billing/**", "src/**/pricing/**"] }
+required = ["business-analyst", "project-manager", "security-engineer", "cost-finops"]
+optional = ["product-owner"]
+lead = "business-analyst"
+
+[council.rosters.infra]
+order = 40
+when = { surfaces = ["infra"], paths = [".github/**", "**/Dockerfile", "deploy/**"] }
+required = ["devops-sre", "security-engineer", "solution-architect"]
+optional = ["cost-finops"]
+lead = "devops-sre"
+
+[council.rosters.general]
+order = 90
+required = ["solution-architect", "qa-lead"]
+optional = ["product-owner", "project-manager", "business-analyst"]
+lead = "solution-architect"
