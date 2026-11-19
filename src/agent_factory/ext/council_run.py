@@ -85,19 +85,30 @@ class Request:
 # Records
 
 
-def sittings(store: Any, ticket_id: str, cycle: int) -> list[int]:
-    """Sitting numbers of this cycle that recorded a roster or a result, oldest first."""
+def gates_opened(store: Any, ticket_id: str) -> int:
+    """Event id of the ticket's last move into `review`. Review runs once per cycle; a second move in the same cycle
+    is `forge reroute` reopening the gates (`jev._reopen_gates`), and sittings before it do not count any more."""
+    moves = [e["id"] for e in store.events(ticket_id, "move") if e["data"].get("to") == "review"]
+    return moves[-1] if moves else 0
+
+
+def sitting_events(store: Any, ticket_id: str, cycle: int, *, current: bool = True) -> list[dict[str, Any]]:
+    """Roster and result events of this cycle's sittings, oldest first; `current` keeps only those recorded since the
+    gates last opened (a reroute that changed the gates voids every earlier sitting of the cycle)."""
+    since = gates_opened(store, ticket_id) if current else 0
     events = [*store.events(ticket_id, "council.roster"), *store.events(ticket_id, "council.result")]
-    return sorted({e["data"].get("sitting", 1) for e in events if e["data"].get("cycle") == cycle})
+    return sorted((e for e in events if e["data"].get("cycle") == cycle and e["id"] > since), key=lambda e: e["id"])
+
+
+def sittings(store: Any, ticket_id: str, cycle: int, *, current: bool = True) -> list[int]:
+    """Sitting numbers of this cycle that recorded a roster or a result, oldest first."""
+    return sorted({e["data"].get("sitting", 1) for e in sitting_events(store, ticket_id, cycle, current=current)})
 
 
 def sitting_request(store: Any, ticket_id: str, cycle: int) -> Request | None:
-    """The request this cycle's latest sitting was convened for: the orchestrator resumes it (or applies its
+    """The request this cycle's latest current sitting was convened for: the orchestrator resumes it (or applies its
     recorded result again) instead of starting the signoff flow over."""
-    events = [*store.events(ticket_id, "council.roster"), *store.events(ticket_id, "council.result")]
-    found = sorted(
-        (e for e in events if e["data"].get("cycle") == cycle and e["data"].get("request")), key=lambda e: e["id"]
-    )
+    found = [e for e in sitting_events(store, ticket_id, cycle) if e["data"].get("request")]
     return Request.from_dict(found[-1]["data"]["request"]) if found else None
 
 
@@ -121,7 +132,9 @@ def current_sitting(store: Any, ticket: Any, cycle: int, fresh: bool) -> Sitting
     asked for it (`fresh`), else the latest (its recorded result applies again)."""
     numbers = sittings(store, ticket.id, cycle)
     if not numbers:
-        return Sitting(cycle, 1)
+        # none since the gates opened: a new sitting, numbered after any voided one so its seat ids are new
+        voided = sittings(store, ticket.id, cycle, current=False)
+        return Sitting(cycle, (voided[-1] + 1) if voided else 1)
     latest = Sitting(cycle, numbers[-1])
     if result_event(store, ticket.id, latest) is None or not fresh:
         return latest

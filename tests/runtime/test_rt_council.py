@@ -451,6 +451,32 @@ def test_an_ungrouped_implementer_is_identified_by_the_model_it_reported(project
         assert council_run.implementer_ident(cfg, store, store.get(ticket.id)).model == "same-model"
 
 
+def test_a_reroute_that_reopens_the_gates_voids_the_cycles_council(project):
+    from agent_factory import gitops
+    from agent_factory.ext import jev
+
+    cfg = parse_config(project, config_text(project, {}, COUNCIL))
+    with Store(project, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "feat: x", BODY)
+        gitops.ensure_worktree(cfg, ticket)
+        ticket = store.update(ticket.id, risk="medium", surfaces=["data"], head_sha="0" * 40)
+        for phase in ("plan", "implement", "verify", "review", "signoff"):
+            ticket = store.move(ticket.id, phase, "test")
+        request = council_run.Request("rule", "replace-signer", spec_floor=False)
+        first = council_run.convene(cfg, lambda: store, ticket, request, [])
+        assert first.fresh and first.outcome == "APPROVE"
+        asked = len(seats_called(project))
+        assert council_run.convene(cfg, lambda: store, store.get(ticket.id), request, []).fresh is False
+        jev._reopen_gates(store, store.get(ticket.id), "strict", {"signoff": "council"}, {"signoff": "signer+council"})
+        assert council_run.sitting_request(store, ticket.id, 1) is None
+        for phase in ("signoff",):
+            store.move(ticket.id, phase, "test")
+        again = council_run.convene(cfg, lambda: store, store.get(ticket.id), request, [])
+        assert again.fresh and len(seats_called(project)) == 2 * asked  # every seat is asked again
+        assert [r["sitting"] for r in results(store, ticket.id)] == [1, 2]
+        assert any(row["seat"].startswith("s2-") for row in store.council_seats(ticket.id))
+
+
 def test_an_answered_owner_sitting_replays_its_result_after_a_crash(project):
     veto = "VERDICT: ESCALATE persona=product-owner scope=scope\n\nReason: ask the owner."
     approve = "VERDICT: APPROVE persona={persona}\n\nok"

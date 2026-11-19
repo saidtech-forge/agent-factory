@@ -1606,7 +1606,9 @@ Implementation decisions (P4.5-P4.9, `ext/council_run.py`):
   k > 1 uses seat ids `s<k>-<seat>` and artifacts `council-<cycle>-s<k>-...`, so earlier ballots stay on disk and in
   `council_seats`. Each `council.roster` and `council.result` event records the request it was convened for
   (`trigger, mode, spec_floor, signer_fallback, appeal`), so a resumed sitting keeps its original trigger and mode even
-  after a config edit.
+  after a config edit. A sitting counts only while the gates it answered stand: a `forge reroute` that reopens the
+  gates (a second move into `review` in the same cycle) voids every earlier sitting of the cycle, and the next one is
+  numbered after them, so its seat ids and artifacts are new.
 - Crash safety. Order: roster (event, J9 `council-roster` decision, roster artifact), then `council.convened`, then
   one `council_seats` row per ballot as each seat finishes, then the tally. A restart replays the recorded rows and asks
   only the seats that have none. A signer verdict recorded since the ticket entered `signoff` is reused: the signer
