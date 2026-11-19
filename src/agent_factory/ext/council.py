@@ -706,7 +706,10 @@ def assign_seats(
                     cooling.append(until)
         kind = kinds[persona]
         if healthy:
-            seats.append(Seat(persona, persona, kind, persona in decisive, healthy[0], tuple(healthy)))
+            # distinct providers: a fallback could land on another seat's provider, so the seat has none (an infra
+            # failure leaves it absent and the quorum and required-seat rules decide)
+            fallbacks = (healthy[0],) if council.require_distinct_providers else tuple(healthy)
+            seats.append(Seat(persona, persona, kind, persona in decisive, healthy[0], fallbacks))
             providers.add(identity(healthy[0]).provider)
             continue
         reason = "; ".join(why) or "no candidate member"

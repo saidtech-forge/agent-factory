@@ -362,7 +362,8 @@ def test_every_runtime_gets_its_persona_before_the_data_blocks_and_hermes_runs_t
     result = council_run.convene(cfg, lambda: store, ticket, request, [])
     assert result.status == "decided"
     calls = [json.loads(line) for line in (tmp_path / "rec" / "calls.jsonl").read_text("utf-8").splitlines()]
-    hermes = [c["argv"] for c in calls if "chat" in c["argv"]]
+    # Hermes takes the prompt in a file (`chat --query-file`, Windows shims) or in argv (`--usage-file ... -z`)
+    hermes = [c["argv"] for c in calls if "--query-file" in c["argv"] or "--usage-file" in c["argv"]]
     assert hermes and all(argv[:2] == ["-p", "security-engineer"] for argv in hermes)
     logs = Path(store.artifact_dir(ticket.id), "logs")
     prompts = {p.name.split("-")[0]: p.read_text("utf-8") for p in logs.glob("*.prompt.md")}
@@ -439,6 +440,15 @@ def test_a_seat_is_independent_only_by_the_model_it_reported(project):
             cfg, store, ticket, sitting, seat, persona, 1, "invalid", {"attempt_id": attempt}, other
         )
         assert row["independent"] is True
+
+
+def test_an_ungrouped_implementer_is_identified_by_the_model_it_reported(project):
+    cfg = parse_config(project, config_text(project, {}, COUNCIL))
+    with Store(project, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "feat: x", BODY)
+        attempt = store.start_attempt(ticket.id, "implementer", "fake", None)
+        store.finish_attempt(attempt, 0, "ok", {"model": "same-model"})
+        assert council_run.implementer_ident(cfg, store, store.get(ticket.id)).model == "same-model"
 
 
 def test_an_answered_owner_sitting_replays_its_result_after_a_crash(project):

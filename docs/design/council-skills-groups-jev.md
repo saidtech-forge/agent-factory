@@ -1615,7 +1615,10 @@ Implementation decisions (P4.5-P4.9, `ext/council_run.py`):
   existing transition table (no council phase or move).
 - Seat prompts: the persona section comes from the snapshotted library, sits after the role template and before the
   skills and every data block. Skill search adds the persona's name and mandate to the trusted query.
-  A seat's group is its own tier-eligible members in order, so an infra failure falls back to the next one.
+  A seat's group is its own tier-eligible members in order, so an infra failure falls back to the next one. With
+  `require_distinct_providers = true` a seat has no fallback (another member could share a provider with another
+  seat): an infra failure leaves it absent. Independence (SPEC section 5) compares the identities that actually ran:
+  the model recorded at attempt start, else the one reported in usage, for both the seat and the implementer.
 - `on_unaffordable = "signer"` applies only to `replace-signer` councils that the rules route to; an unaffordable appeal
   or split panel goes to the owner.
 - `forge council replay <ticket>` re-tallies every recorded sitting from its `council_seats` rows with the recorded

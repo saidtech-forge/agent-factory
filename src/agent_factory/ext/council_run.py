@@ -214,7 +214,10 @@ def implementer_ident(cfg: Any, store: Any, ticket: Any) -> Ident:
     if actual.member:
         found = all_members(cfg).get(actual.member)
         profile = found.profile if found is not None else profile
-    model = actual.model or reported_model(rows, actual.member) or ""
+    built = [a for a in store.attempts(ticket.id) if a["role"] == "implementer" and a["outcome"] == "ok"]
+    # the model the last successful implementer attempt reported (ungrouped runtimes report it only in usage)
+    used = ((built[-1].get("usage") or {}).get("model") if built else None) or None
+    model = actual.model or used or reported_model(rows, actual.member) or ""
     return Ident(actual.runtime, model, profile or "", actual.provider)
 
 
