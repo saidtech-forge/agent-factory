@@ -6,10 +6,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import subprocess
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -414,26 +416,34 @@ def data_block(label: str, content: str, nonce: str) -> str:
 
 
 _ROLE_LINE = re.compile(r"^FORGE-ROLE:", re.M)
+_KEY = re.compile(r"[0-9a-f]{64}")
 NONCE_KEY_FILE = "prompt-nonce.key"
 _NONCE_KEY_LOCK = threading.Lock()
 
 
 def _nonce_key(state_dir: Path) -> bytes:
-    """The local secret of the prompt nonces, created on first use (`.forge/state/prompt-nonce.key`, git-ignored with
-    the rest of the state). Requesters never see it, so they cannot predict a ticket's markers."""
+    """The local secret of the prompt nonces, created on first use (`.forge/state/prompt-nonce.key`, mode 0600,
+    git-ignored with the rest of the state). Requesters never see it, so they cannot predict a ticket's markers. It is
+    created exclusively, so concurrent first uses (threads or processes) all end up with the one key that was written;
+    a corrupt key is replaced."""
     path = Path(state_dir) / NONCE_KEY_FILE
     with _NONCE_KEY_LOCK:
-        try:
-            key = path.read_text(encoding="ascii").strip()
-        except FileNotFoundError:
-            key = ""
-        if len(key) < 64:
-            key = secrets.token_hex(32)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(key + "\n", encoding="ascii")
-            with contextlib.suppress(OSError):
-                path.chmod(0o600)
-    return key.encode("ascii")
+        for _ in range(100):
+            try:
+                key = path.read_text(encoding="ascii").strip()
+            except FileNotFoundError:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with contextlib.suppress(FileExistsError):
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "w", encoding="ascii", newline="\n") as handle:
+                        handle.write(secrets.token_hex(32) + "\n")
+                continue
+            if _KEY.fullmatch(key):
+                return key.encode("ascii")
+            time.sleep(0.01)  # another process is still writing it
+        key = secrets.token_hex(32)
+        path.write_text(key + "\n", encoding="ascii", newline="\n")
+        return key.encode("ascii")
 
 
 def cycle_nonce(state_dir: Path, ticket_id: str, cycle: int) -> str:
@@ -578,13 +588,17 @@ def prompt_layout(cfg: Any) -> str:
     return layout
 
 
+def _one_line(text: Any) -> str:
+    return re.sub(r"[\r\n]+", " ", str(text))
+
+
 def _ticket_lines(cfg: Any, ticket: Any, cycle: int) -> list[str]:
     surfaces = ", ".join(ticket.surfaces or []) or "none recorded"
     return [
         "## Ticket",
         f"- Ticket id: {ticket.id}",
-        f"- Title: {ticket.title}",
-        f"- Source: {ticket.source} {ticket.source_ref}",
+        f"- Title: {_one_line(ticket.title)}",
+        f"- Source: {ticket.source} {_one_line(ticket.source_ref)}",
         f"- Cycle: {cycle} of at most {ticket.max_cycles}",
         f"- Risk: {ticket.risk or 'not yet rated'}; surfaces: {surfaces}",
         f"- Branch: {ticket.branch}; base branch: {cfg.base_branch}",

@@ -72,16 +72,21 @@ def prompt_of(store: Store, ticket_id: str, attempt_id: int) -> str:
 # ---------------------------------------------------------------- S3 + S4: prompt include on every runtime
 
 
+@pytest.mark.parametrize("layout", ["persona-first", "shared-prefix"])
 @pytest.mark.parametrize("flavor", ["claude", "codex", "hermes", "opencode"])
-def test_every_runtime_gets_the_skills_section_and_the_worktree_stays_untouched(setup, flavor):
+def test_every_runtime_gets_the_skills_section_and_the_worktree_stays_untouched(setup, flavor, layout):
     project, build, _ = setup
     cfg, store, ticket = build(flavor)
+    cfg = dataclasses.replace(cfg, prompt_layout=layout)
     before = {p: gitops.snapshot(p) for p in (Path(ticket.worktree), project)}
     assert agent.run_role(cfg, store, ticket, "reviewer-security", 1) == ("ok", "PASS")
     assert {p: gitops.snapshot(p) for p in before} == before
     (attempt,) = store.attempts(ticket.id)
     prompt = prompt_of(store, ticket.id, attempt["id"])
-    assert prompt.index("FORGE-ROLE") < prompt.index("## Skills") < prompt.index("## Ticket")
+    if layout == "persona-first":
+        assert prompt.index("FORGE-ROLE") < prompt.index("## Skills") < prompt.index("## Ticket")
+    else:
+        assert prompt.index("## Ticket") < prompt.index("\nFORGE-ROLE: ") < prompt.index("## Skills")
     assert f"### Skill: session-testing (source claude; instructions)\n{INSTRUCTION_BODY}" in prompt
     nonce = re.search(r"<<<BEGIN SKILL-([0-9a-f]{12})>>>", prompt).group(1)
     fenced = prompt.split(f"<<<BEGIN SKILL-{nonce}>>>", 1)[1].split(f"<<<END SKILL-{nonce}>>>", 1)[0]
