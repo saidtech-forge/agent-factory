@@ -28,6 +28,7 @@ import re
 import shutil
 import tempfile
 import urllib.parse
+import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -423,13 +424,16 @@ class MahmoudOS:
         if held:
             return "held", held
         units = max(1, math.ceil(usd * int(self.settings.units_per_usd or 100)))
+        # Tags the reservation in Mahmoud OS: it has no route to look a reservation up, so an answer lost to a
+        # timeout cannot be reconciled automatically; the tag lets the owner find and release it there.
+        invocation = str(uuid.uuid4())
         try:
             data = expect(
                 self.call(
                     store,
                     "allowance.reserve",
                     params={"ledger_id": ledger},
-                    body={"ledger_id": str(ledger), "units": units},
+                    body={"ledger_id": str(ledger), "units": units, "invocation_id": invocation},
                     answers=(422,),
                 ),
                 {"id": str, "units": int, "status": str},
@@ -441,10 +445,20 @@ class MahmoudOS:
                 return "exhausted", (
                     f"budget exhausted: the Mahmoud OS allowance ledger refused {units} units for ${usd:.2f}"
                 )
+            if exc.kind in AMBIGUOUS:
+                unknown = {
+                    "ledger_id": ledger,
+                    "units": units,
+                    "invocation_id": invocation,
+                    "reason": self._reason(exc),
+                }
+                store.event(ticket.id, "connector.allowance-unknown", unknown)
             self.fallback(store, ticket.id, "allowance", exc)
             return "fallback", None
         store.event(
-            ticket.id, "connector.reserved", {"reservation_id": data["id"], "units": units, "ledger_id": ledger}
+            ticket.id,
+            "connector.reserved",
+            {"reservation_id": data["id"], "units": units, "ledger_id": ledger, "invocation_id": invocation},
         )
         return "reserved", data["id"]
 

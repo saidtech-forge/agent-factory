@@ -77,6 +77,10 @@ def status(cfg: Any, store: Any) -> dict[str, Any]:
         from agent_factory.connectors.base import pending
 
         data["outbox"] = [{"id": j.id, "op": j.op, "failures": j.failures} for j in pending(store)]
+        data["unreconciled_reservations"] = [
+            {"ticket": e["ticket_id"], **{k: e["data"][k] for k in ("ledger_id", "units", "invocation_id")}}
+            for e in store.events(None, "connector.allowance-unknown")
+        ]
         data["recent_fallbacks"] = [
             {"ts": e["ts"], "ticket": e["ticket_id"], **e["data"]}
             for e in store.events(None, "connector.fallback")[-10:]
@@ -104,6 +108,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  token: {data['token_env']} {'set' if data['token_present'] else 'NOT set'}")
     for job in data.get("outbox", []):
         print(f"  queued: {job['id']} ({job['op']}, {job['failures']} failure(s))")
+    for item in data.get("unreconciled_reservations", []):
+        print(
+            f"  reservation outcome unknown: {item['ticket']} {item['units']} units on ledger {item['ledger_id']}"
+            f" (invocation_id {item['invocation_id']}); release it in Mahmoud OS if it exists"
+        )
     for item in data.get("recent_fallbacks", []):
         print(f"  fallback {item['ts']} {item.get('ticket') or '-'} {item['use']}: {item['reason']}")
     return 0

@@ -180,6 +180,25 @@ def test_a_redirect_is_never_followed_so_the_token_stays_with_the_configured_hos
         other.stop()
 
 
+def test_a_truncated_response_is_a_connector_failure_not_a_crash(project, stub):
+    connector, store = make(project, stub)
+
+    def truncated(handler, op, status, body):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Transfer-Encoding", "chunked")
+        handler.end_headers()
+        handler.wfile.write(b'40\r\n[{"name": ')
+        handler.wfile.flush()
+        handler.close_connection = True
+
+    stub._send = truncated
+    ticket = store.create_ticket("adhoc", "1", "fix: a", "body")
+    assert connector.sync_skills(store) is None
+    assert connector.reserve(store, ticket, 1.0) == ("fallback", None)
+    assert [e["data"]["reason"].split(":")[0] for e in store.events(None, "connector.fallback")] == ["network"] * 2
+
+
 def test_the_token_can_come_from_a_keyring_service(project, stub, monkeypatch):
     seen = []
     fake = types.SimpleNamespace(get_password=lambda service, name: seen.append((service, name)) or TOKEN)
@@ -468,6 +487,20 @@ def test_a_remote_denial_releases_the_reservation_before_the_caller_exits(projec
     stub.decide(next(iter(stub.decisions)), "denied")
     assert [phase for _, phase in connector.settle(store, connector.sync(store))] == ["declined"]
     assert stub.reservations[rid]["status"] == "released" and base.pending(store) == []
+
+
+def test_a_reservation_whose_answer_timed_out_is_recorded_for_the_owner(project, stub):
+    connector, store = make(project, stub)
+    ticket = store.create_ticket("adhoc", "1", "fix: a", "body")
+    stub.delays["allowance.reserve"] = 3  # Mahmoud OS reserved the units; the answer came after timeout_seconds
+    assert connector.reserve(store, ticket, 1.0) == ("fallback", None)
+    [remote] = stub.reservations.values()
+    [unknown] = [e["data"] for e in store.events(ticket.id, "connector.allowance-unknown")]
+    assert unknown["invocation_id"] == remote["invocation_id"] and unknown["units"] == remote["units"] == 100
+    data = connectors.status(connector.cfg, store)
+    assert data["unreconciled_reservations"] == [
+        {"ticket": ticket.id, "ledger_id": stub.ledger_id, "units": 100, "invocation_id": remote["invocation_id"]}
+    ]
 
 
 def test_a_reservation_is_held_once_and_released_when_the_ticket_finishes(project, stub):

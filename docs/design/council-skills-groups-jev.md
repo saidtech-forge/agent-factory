@@ -1903,7 +1903,10 @@ made while building, all within 9.2-9.7:
   that copy only while the connector is enabled with `skills` in `use` (list `mahmoud-os` in `[skills] sources`), and
   a failed sync empties it. The reservation is taken when triage accepts the ticket, for the route's `budget.usd`
   (or `[budget] ticket_usd`) times `units_per_usd` (default 100); a 422 sends the ticket to `needs-owner` as budget
-  exhausted.
+  exhausted. Each reservation carries a fresh `invocation_id`. Mahmoud OS has no route to list or look up
+  reservations, so one whose answer was lost (timeout, other 5xx) cannot be released automatically: it is recorded
+  as `connector.allowance-unknown {ledger_id, units, invocation_id}`, listed by `forge connector status` and counted
+  on the board, for the owner to release in Mahmoud OS; the ticket continues on the local meters.
 - **Council mirror.** `MahmoudOS.mirror_council(store, ticket, outcome, ballots, key)` queues the 9.5 sequence (at most
   12 seats, ballots carry `Ballot.text`). Nothing calls it yet: the council step arrives with P4.6 and calls it there.
 - **Contract.** `tests/fixtures/mahmoud_os/openapi.json` vendors exactly the `OPERATIONS` and their schemas from

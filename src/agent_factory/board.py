@@ -310,6 +310,7 @@ def _connector(cfg: Any, events: list[dict[str, Any]]) -> dict[str, Any]:
             "ignored": sum(1 for r in routes if not r.get("accepted")),
         },
         "skills": skills["data"].get("count") if skills else None,
+        "unreconciled_reservations": len(by_kind.get("connector.allowance-unknown", [])),
         "remote_decisions": [
             {"ts": r["ts"], "ticket": r["ticket_id"], "status": r["data"].get("status"), "to": r["data"].get("to")}
             for r in by_kind.get("owner.remote-decision", [])

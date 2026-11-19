@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -131,6 +132,8 @@ class Http:
             raise ConnectorError("timeout", f"{method} {path}: timed out after {self.timeout}s") from None
         except OSError as exc:
             raise ConnectorError("network", f"{method} {path}: {redact(str(exc), token)}") from None
+        except http.client.HTTPException as exc:  # e.g. IncompleteRead: a truncated (chunked) response
+            raise ConnectorError("network", f"{method} {path}: {type(exc).__name__}") from None
         finally:
             LOG.info("mahmoud-os %s %s -> %s", method, path, status)
         if len(raw) > MAX_RESPONSE_BYTES:

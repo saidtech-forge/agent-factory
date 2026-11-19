@@ -429,6 +429,7 @@ class MosStub:
             "id": rid,
             "ledger_id": self.ledger_id,
             "units": body["units"],
+            "invocation_id": body.get("invocation_id"),
             "status": "reserved",
             "created_at": now(),
         }
