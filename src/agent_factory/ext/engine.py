@@ -463,12 +463,18 @@ def decide(
     tables, rules, sha = tables_for(cfg, store.get(ticket.id))
     table = tables[decision]
     inputs = dict(inputs)
-    if "text_any" not in inputs and any("text_any" in rule.when for rule in table.rules):
-        inputs["text_any"] = request_tokens(store, ticket)  # recorded with the other inputs, so replay sees it
+    if any("text_any" in rule.when for rule in table.rules):
+        if "text_any" not in inputs:
+            inputs["text_any"] = request_tokens(store, ticket)  # recorded with the other inputs, so replay sees it
+        inputs.setdefault("text_rules_max", cfg.jev.engine.text_rules_max)  # replay applies the same limit
+    if "labels" not in inputs and any("labels" in rule.when for rule in table.rules):
+        from agent_factory.ext import jev
+
+        inputs["labels"] = list(jev.source_labels(store, ticket.id))  # only trust_labels tables have such rules
     if decision in MONOTONE:
         previous = _previous(store, ticket.id, decision)
         inputs["previous"] = previous
-    outcome = evaluate(table, inputs, cfg.jev.engine.text_rules_max)
+    outcome = evaluate(table, inputs, inputs.get("text_rules_max", cfg.jev.engine.text_rules_max))
     if outcome is None:
         outcome = fallback(cfg, store, ticket, table, inputs, cycle)
     outcome = with_base(table, outcome, inputs.get("base"))
@@ -477,7 +483,7 @@ def decide(
     _keep_rules(store, ticket.id, rules, sha)
     record(store, ticket, decision, outcome, inputs, rules_sha=sha, allowed=table.values, cycle=cycle)
     if outcome.decided_by == "owner":
-        shown = {key: value for key, value in inputs.items() if key not in ("previous", "text_any")}
+        shown = {key: value for key, value in inputs.items() if key not in ("previous", "text_any", "text_rules_max")}
         raise NeedsOwner(
             decision,
             f"no rule decides it (inputs {json.dumps(shown, sort_keys=True, default=str)};"
@@ -491,7 +497,7 @@ def decide(
 
 
 def decision_prompt(table: DecisionTable, inputs: Mapping[str, Any]) -> str:
-    shown = {key: value for key, value in inputs.items() if key not in ("previous", "text_any")}
+    shown = {key: value for key, value in inputs.items() if key not in ("previous", "text_any", "text_rules_max")}
     lines = [
         f"## Decision: {table.decision}",
         "The tool's rules could not settle this decision. Allowed answers, least strict first:",
@@ -738,7 +744,7 @@ def replay(cfg: Any, store: Any, ticket_id: str) -> dict[str, Any]:
             continue
         table = tables[row["decision"]]
         inputs = row["inputs"]
-        outcome = evaluate(table, inputs, cfg.jev.engine.text_rules_max)
+        outcome = evaluate(table, inputs, inputs.get("text_rules_max", cfg.jev.engine.text_rules_max))
         if outcome is None:
             outcome = Outcome(table.default, None, "default")
         outcome = with_base(table, outcome, inputs.get("base"))

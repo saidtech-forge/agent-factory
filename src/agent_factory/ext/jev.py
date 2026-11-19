@@ -481,10 +481,18 @@ def route_group(cfg: Any, ticket: Any, role: str) -> GroupSettings | None:
 
 
 def task_weight(cfg: Any, role: str, ticket: Any) -> str:
-    """Task weight of a role: the route snapshot's weight when routed, else `[jev.weight]` with the floor (G1)."""
+    """Task weight of a role: the route snapshot's weight when routed, else `[jev.weight]` with the floor (G1). The
+    high-risk floor is applied again on the ticket as it is now: a risk bump after routing raises frozen weights."""
     route = getattr(ticket, "route", None)
     weight = ((route or {}).get("effective", {}).get("weights") or {}).get(role) if route else None
-    return weight or groups.task_weight(cfg, role, ticket)
+    if not weight:
+        return groups.task_weight(cfg, role, ticket)
+    sensitive = getattr(ticket, "risk", None) == "high" or "security" in (getattr(ticket, "surfaces", None) or [])
+    if not sensitive or role in OUTSIDE_ROUTE:
+        return weight
+    if role in FLOOR_HEAVY:
+        return "heavy"
+    return "standard" if weight == "light" else weight
 
 
 def skills_limit(ticket: Any) -> int | None:

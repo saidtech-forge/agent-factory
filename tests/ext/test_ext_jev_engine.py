@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from agent_factory.config import ConfigError, parse_config
-from agent_factory.ext import engine
+from agent_factory.ext import engine, jev
 from agent_factory.ext.engine import Outcome, evaluate
 from agent_factory.ext.groups import Failure
 from agent_factory.ext.settings import DecisionRule, DecisionTable, GroupPolicy
@@ -298,6 +298,50 @@ def test_text_any_rules_see_the_request_keywords(tmp_path):
         assert "payments" in store.decisions(hit.id, "council-needed")[-1]["inputs"]["text_any"]  # replayable
         assert engine.council_needed(cfg, store, miss, ["a.py"]).rule_id == "council.none"
         assert engine.replay(cfg, store, hit.id)["differences"] == 0
+
+
+def test_text_rules_max_is_frozen_for_replay(tmp_path):
+    rules = "".join(
+        f'[[jev.decisions.council-needed.rules]]\nid = "council.{word}"\nwhen = {{ text_any = ["{word}"] }}\n'
+        f'then = "{then}"\n'
+        for word, then in (("payments", "council"), ("refunds", "signer+council"))
+    )
+    text = "[jev]\n[council]\n" + SAFETY_ADD + rules
+    cfg = parse_config(tmp_path, text)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Fix rounding", "Payments refunds are off by a cent.")
+        store.update(ticket.id, risk="low", surfaces=[])
+        assert engine.council_needed(cfg, store, ticket, ["a.py"]).value == "council"  # one keyword rule at most
+        assert store.decisions(ticket.id, "council-needed")[-1]["inputs"]["text_rules_max"] == 1
+        wider = parse_config(tmp_path, text.replace("[jev]\n", "[jev]\n[jev.engine]\ntext_rules_max = 2\n"))
+        assert engine.replay(wider, store, ticket.id)["differences"] == 0  # replayed with the recorded limit
+
+
+def test_risk_bump_rules_see_the_source_labels(tmp_path):
+    label_rule = (
+        '[jev.decisions.risk-bump]\nsemantics = "union"\nvalues = ["infra", "security", "data", "risk-medium",'
+        ' "risk-high"]\ndefault = []\ntrust_labels = true\n[[jev.decisions.risk-bump.rules]]\n'
+        'id = "risk.sensitive-label"\nwhen = { labels = ["sensitive"] }\nthen = ["security", "risk-high"]\n'
+    )
+    cfg = parse_config(tmp_path, "[jev]\n" + label_rule)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Tweak", "x")
+        store.event(ticket.id, "source.labels", {"labels": ["sensitive"]})
+        out = engine.decide(cfg, store, ticket, "risk-bump", {"paths": ["README.md"], "phase": "plan"})
+        assert out.value == ("security", "risk-high") and "risk.sensitive-label" in out.rule_id
+        assert store.decisions(ticket.id, "risk-bump")[-1]["inputs"]["labels"] == ["sensitive"]
+
+
+def test_a_risk_bump_after_routing_reapplies_the_weight_floor(tmp_path):
+    cfg = parse_config(tmp_path, "[jev]\n")
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "docs: x", "x")
+        weights = {"implementer": "light", "signer": "light", "planner": "standard", "triager": "light"}
+        store.update(ticket.id, risk="low", surfaces=[], route={"template": "lean", "effective": {"weights": weights}})
+        low = store.get(ticket.id)
+        assert [jev.task_weight(cfg, role, low) for role in weights] == ["light", "light", "standard", "light"]
+        bumped = engine.apply_risk_bump(store, low, ("security", "risk-high"))
+        assert [jev.task_weight(cfg, role, bumped) for role in weights] == ["standard", "heavy", "heavy", "light"]
 
 
 @pytest.mark.parametrize(
