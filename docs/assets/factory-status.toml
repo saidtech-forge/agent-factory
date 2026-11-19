@@ -61,7 +61,7 @@ title = "Agent groups: member selection, health and fallback"
 short = "groups"
 paths = ["src/agent_factory/ext/groups.py"]
 plan_tasks = ["G1", "G2", "G3", "G4", "G5", "G6"]
-done_tasks = []
+done_tasks = ["G1", "G2", "G3", "G4", "G5", "G6"]
 
 [[part]]
 id = "D-skills"

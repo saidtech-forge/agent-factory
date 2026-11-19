@@ -135,7 +135,18 @@ def check_gitignore(root: Path) -> Check:
 
 
 def _runtime_names(cfg: Any) -> list[str]:
-    return sorted({spec.get("runtime") for spec in (cfg.roles or {}).values() if spec.get("runtime")})
+    """Runtimes of roles that run on one runtime; a role assigned to an agent group runs on its members instead."""
+    return sorted(
+        {spec.get("runtime") for spec in (cfg.roles or {}).values() if spec.get("runtime") and not spec.get("group")}
+    )
+
+
+def _member_runtime_names(cfg: Any) -> list[str]:
+    used = {spec["group"] for spec in (cfg.roles or {}).values() if spec.get("group")}
+    groups = getattr(cfg, "groups", None) or {}
+    return sorted(
+        {m.runtime for name in used if name in groups for m in groups[name].members} - set(_runtime_names(cfg))
+    )
 
 
 def _probe_binary(cfg: Any, name: str) -> tuple[bool, str]:
@@ -158,24 +169,74 @@ def check_runtimes(cfg: Any) -> list[Check]:
     except ImportError:
         get_runtime = None
     checks = []
-    for name in names:
+    # a missing group member is a warning: the group falls back to its other members (attempt class `unavailable`)
+    members = _member_runtime_names(cfg)
+    for name in [*names, *members]:
         try:
             ok, detail = get_runtime(cfg, name).available() if get_runtime else _probe_binary(cfg, name)
         except Exception as exc:  # an adapter misconfiguration must be reported, not crash doctor
             ok, detail = False, f"{type(exc).__name__}: {exc}"
-        checks.append(_ok(f"runtime {name}", detail) if ok else _fail(f"runtime {name}", detail))
-    hermes_profiles = sorted(
-        {spec["profile"] for spec in cfg.roles.values() if spec.get("runtime") == "hermes" and spec.get("profile")}
+        missing = _warn if name in members else _fail
+        checks.append(_ok(f"runtime {name}", detail) if ok else missing(f"runtime {name}", detail))
+    role_profiles = {
+        spec["profile"]
+        for spec in cfg.roles.values()
+        if spec.get("runtime") == "hermes" and spec.get("profile") and not spec.get("group")
+    }
+    # only groups some role uses; a missing member profile is a warning like a missing member runtime
+    groups = getattr(cfg, "groups", None) or {}
+    used = {spec["group"] for spec in cfg.roles.values() if spec.get("group")}
+    member_profiles = (
+        {m.profile for name in used if name in groups for m in groups[name].members if m.runtime == "hermes"}
+        - {None}
+        - role_profiles
     )
-    if hermes_profiles and shutil.which("hermes"):
-        for profile in hermes_profiles:
+    if (role_profiles or member_profiles) and shutil.which("hermes"):
+        for profile in sorted(role_profiles | member_profiles):
             shown = run(["hermes", "profile", "show", profile], timeout=60)
+            missing = _warn if profile in member_profiles else _fail
             checks.append(
                 _ok(f"hermes profile {profile}", "exists")
                 if shown.returncode == 0
-                else _fail(f"hermes profile {profile}", "not found (`hermes profile list`)")
+                else missing(f"hermes profile {profile}", "not found (`hermes profile list`)")
             )
+
     return checks
+
+
+def check_groups(cfg: Any) -> list[Check]:
+    """Warn when a high-risk ticket could find no signer independent of the member that implemented it (5.5)."""
+    from agent_factory import roles
+    from agent_factory.ext import groups as ext_groups
+
+    if not getattr(cfg, "groups", None):
+        return []
+    implementer_group = ext_groups.role_group(cfg, "implementer")
+    if implementer_group is not None:
+        implementers = [ext_groups.member_identity(cfg, m) for m in implementer_group.members]
+    else:
+        implementers = [ext_groups.configured_implementer(cfg)]
+    signer_group = ext_groups.role_group(cfg, "signer")
+    unsatisfied = []
+    for implementer in implementers:
+        if signer_group is not None:
+            ok = any(
+                ext_groups.differs(ext_groups.member_identity(cfg, m), implementer, signer_group.diversity)
+                for m in signer_group.members
+            )
+        else:
+            ok = roles.signer_settings(cfg, type("T", (), {"risk": "high"})(), implementer=implementer) is not None
+        if not ok:
+            unsatisfied.append(implementer.member or f"{implementer.runtime}/{implementer.model or 'default'}")
+    if unsatisfied:
+        return [
+            _warn(
+                "signer diversity",
+                f"no high-risk signer differs from implementer {', '.join(unsatisfied)};"
+                " such tickets go to needs-owner",
+            )
+        ]
+    return [_ok("signer diversity", "every implementer member has an independent signer")]
 
 
 def check_shell(cfg: Any) -> Check:
@@ -349,6 +410,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
     checks.append(check_gitignore(root))
     if cfg is not None:
         checks += check_runtimes(cfg)
+        checks += check_groups(cfg)
         checks.append(check_shell(cfg))
         if run_checks:
             checks += run_verify_checks(cfg)

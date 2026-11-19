@@ -27,7 +27,7 @@
   th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--dim); font-weight:normal; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
-  #runtimes { padding:0 12px 16px; }
+  #runtimes, #groups { padding:0 12px 16px; }
 </style>
 </head>
 <body>
@@ -43,6 +43,7 @@
 <div id="lanes"></div>
 <section id="detail"></section>
 <section id="runtimes"></section>
+<section id="groups"></section>
 <script>
 "use strict";
 const WAITING = new Set(["needs-input", "needs-owner"]);
@@ -89,8 +90,8 @@ function renderDetail(ticket) {
   box.append(el("h3", {}, "Verdicts"));
   box.append(ticket.verdicts.length ? table(["artifact", "verdict"], ticket.verdicts.map(v => [v.artifact, v.verdict])) : el("div", { class: "empty" }, "no artifacts yet"));
   box.append(el("h3", {}, "Attempts"));
-  box.append(ticket.attempts.length ? table(["role", "runtime", "model", "started", "duration", "exit", "outcome", "tokens", "cost"],
-    ticket.attempts.map(a => [a.role, a.runtime, a.model || "default", a.started_at, secs(a.duration_s), a.exit_code,
+  box.append(ticket.attempts.length ? table(["role", "member", "runtime", "model", "started", "duration", "exit", "outcome", "tokens", "cost"],
+    ticket.attempts.map(a => [a.role, a.member ? a.member + (a.failure_class ? " (" + a.failure_class + ")" : "") : "-", a.runtime, a.model || "default", a.started_at, secs(a.duration_s), a.exit_code,
       el("span", { class: outcomeClass(a.outcome) }, a.outcome ?? "running"), a.tokens ?? "-", money(a.cost_usd)]))
     : el("div", { class: "empty" }, "no agent attempts yet"));
 }
@@ -127,6 +128,14 @@ function render(data) {
     data.totals.by_runtime.length ? table(["runtime", "model", "attempts", "agent time", "cost"],
       data.totals.by_runtime.map(r => [r.runtime, r.model, r.attempts, secs(r.duration_s), money(r.cost_usd)]))
       : el("div", { class: "empty" }, data.has_state ? "no attempts recorded" : "no state database yet: run `forge run`"));
+  const gr = document.getElementById("groups");
+  const groups = data.groups || [];
+  gr.replaceChildren(el("h3", {}, "Agent groups"),
+    groups.length ? table(["group", "member", "runtime", "model", "tier", "state", "failure", "until", "attempts (7d)", "cost (7d)"],
+      groups.map(g => [g.group || "-", g.member, g.runtime || "-", g.model || g.profile || "default", g.tier || "-",
+        el("span", { class: g.state === "ok" ? "" : "bad" }, g.state), g.failure_class || "-", g.until || "-",
+        g.attempts_7d, money(g.cost_usd_7d)]))
+      : el("div", { class: "empty" }, "no agent groups configured"));
 }
 
 async function refresh() {

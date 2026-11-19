@@ -296,15 +296,36 @@ def _same_agent(cfg: Any, one: RoleSettings, other: RoleSettings) -> bool:
     return identity(one) == identity(other)
 
 
-def signer_settings(cfg: Any, ticket: Any) -> RoleSettings | None:
+def signer_settings(cfg: Any, ticket: Any, implementer: Any = None) -> RoleSettings | None:
     """Signer settings; for high risk the signer must differ from the implementer in runtime or effective model.
 
-    Falls back to `[roles.signer.alternate]` when the configured signer matches the implementer; returns None when
-    no independent signer is configured.
+    `implementer` is the identity (`runtime`, `model`) of the attempt that actually implemented the ticket (design
+    5.5); without it the configured implementer is compared. Falls back to `[roles.signer.alternate]` when the
+    configured signer matches the implementer; returns None when no independent signer is configured.
     """
     signer = role_settings(cfg, "signer")
     if (getattr(ticket, "risk", None) or "") != "high":
         return signer
+    if implementer is not None:
+        actual = (implementer.runtime, implementer.model)
+
+        def independent(settings: RoleSettings) -> bool:
+            return (runtime_identity(cfg, settings.runtime), effective_model(cfg, settings)) != actual
+
+        if independent(signer):
+            return signer
+        alternate = signer_alternate(cfg)
+        if alternate.get("runtime"):
+            alt = RoleSettings(
+                "signer",
+                str(alternate["runtime"]),
+                alternate.get("model") or None,
+                alternate.get("profile") or None,
+                signer.timeout_s,
+            )
+            if independent(alt):
+                return alt
+        return None
     implementer = role_settings(cfg, "implementer")
     if not _same_agent(cfg, signer, implementer):
         return signer

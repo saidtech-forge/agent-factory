@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 """Run one role for one ticket: build the prompt, invoke the runtime, enforce read-only, validate, write artifact.
 
-Outcomes: ok | invalid | violation | timeout. A malformed artifact (or a failed process) and a timeout are each
-retried once; a read-only violation is never retried because the checkout is no longer trustworthy.
+Outcomes: ok | invalid | violation | timeout, and for agent groups also wait | no-member. A malformed artifact (or a
+failed process) and a timeout are each retried once; a read-only violation is never retried because the checkout is
+no longer trustworthy. An infrastructure failure of a group member (attempt outcome `infra`) moves to the next member.
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from agent_factory import roles
+from agent_factory.ext import groups
 from agent_factory.ext.protocols import Member, SkillRecord
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
+from agent_factory.state import from_iso, to_iso, utcnow
 
 MAX_ATTEMPTS = 2
 
@@ -52,25 +55,154 @@ def run_role(
     *,
     member: Member | None = None,
     skills: Sequence[SkillRecord] | None = None,
+    implementer: groups.Identity | None = None,
+    weight: str | None = None,
     seat: str | None = None,
 ) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
 
-    `member` runs the role on one agent-group member (its runtime, model and profile; the role's timeout) and records
-    it on the attempt. `skills` is the extension point for skill delivery (task S3); until then it must be empty.
-    Without either, behaviour is exactly as before. A `council` role needs its `seat` id (`<persona>` or
-    `advisory<k>-<persona>`): it names the ballot artifact, and the ballot must carry that seat's persona.
+    A role assigned to an agent group (`[roles.<role>] group`) picks a member per attempt (design 5.3). A member that
+    fails for an infrastructure reason (rate limit, credit, auth, missing binary) is cooled down and the next healthy
+    member runs the same step without using up a validity retry. When no member can run, the outcome is `wait` (the
+    detail is the ISO time of the earliest cooldown end) or `no-member` (the detail says why). `implementer` asks for
+    a member that differs from it by the group's `diversity` (high-risk signer, 5.5); `weight` overrides the role's
+    task weight.
+
+    `member` runs the role on one given member, and an explicit `settings` on that runtime, both without fallback.
+    `skills` is the extension point for skill delivery (task S3); until then it must be empty. A `council` role needs
+    its `seat` id (`<persona>` or `advisory<k>-<persona>`): it names the ballot artifact, and the ballot must carry
+    that seat's persona.
     """
     if skills:
         raise ValueError("skill delivery arrives with task S3; run_role accepts no skills yet")
     if role == "council" and not seat:
         raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
+    group = groups.role_group(cfg, role) if member is None and settings is None else None
+    if group is None:
+        settings = settings or roles.role_settings(cfg, role)
+        if member is not None:
+            settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
+        outcome, detail, _failure, _ = _attempt_slot(
+            cfg, store, ticket, role, cycle, settings, member, [0], False, seat=seat
+        )
+        return outcome, detail
+    return _run_group(cfg, store, ticket, role, cycle, group, implementer, weight, seat)
+
+
+def _run_group(
+    cfg: Any,
+    store: Any,
+    ticket: Any,
+    role: str,
+    cycle: int,
+    group: Any,
+    implementer: groups.Identity | None,
+    weight: str | None,
+    seat: str | None,
+) -> tuple[str, str]:
+    weight = weight or groups.task_weight(cfg, role, ticket)
+    timeout_s = roles.role_settings(cfg, role).timeout_s
+    sticky = None
+    if role == "implementer":
+        done = [a for a in store.attempts(ticket.id) if a["role"] == "implementer" and a["outcome"] == "ok"]
+        sticky = done[-1].get("member") if done else None
+    tried: list[str] = []
+    used = [0]  # validity attempts used by this step, shared by every member (infra failures do not count)
+    while True:
+        now = utcnow()
+        selection = groups.select_member(
+            cfg,
+            group,
+            role,
+            weight,
+            store.member_health(),
+            now,
+            cursor=store.group_cursor(group.name, role),
+            sticky=sticky,
+            implementer=implementer,
+            exclude=tried,
+        )
+        skipped = [list(pair) for pair in selection.skipped]
+        if selection.member is not None and len(tried) > group.max_fallbacks:
+            skipped.append([selection.member.name, f"max_fallbacks = {group.max_fallbacks} reached"])
+            health = store.member_health()
+            waits = [from_iso(health[name]["until"]) for name in tried if (health.get(name) or {}).get("until")]
+            selection = groups.Selection(None, wait_until=min(waits) if waits else now)
+        if selection.member is None:
+            if selection.wait_until is not None:
+                until = to_iso(selection.wait_until)
+                store.event(
+                    ticket.id, "group.wait", {"role": role, "group": group.name, "until": until, "skipped": skipped}
+                )
+                return "wait", until
+            store.event(
+                ticket.id,
+                "group.unavailable",
+                {"role": role, "group": group.name, "reason": selection.reason, "skipped": skipped},
+            )
+            return "no-member", selection.reason
+        chosen = selection.member
+        store.event(
+            ticket.id,
+            "group.selected",
+            {
+                "role": role,
+                "group": group.name,
+                "weight": weight,
+                "member": chosen.name,
+                "policy": selection.policy,
+                "skipped": skipped,
+            },
+        )
+        settings = roles.RoleSettings(role, chosen.runtime, chosen.model, chosen.profile, timeout_s)
+        outcome, detail, failure, attempt_id = _attempt_slot(
+            cfg, store, ticket, role, cycle, settings, chosen, used, True, cursor_role=role, seat=seat
+        )
+        if failure is None:
+            return outcome, detail
+        # the cooldown starts when the failed attempt ended, however long the invocation ran
+        state, until = groups.cooldown(failure, utcnow(), cfg.group_policy)
+        store.set_member_health(chosen.name, group.name, state, failure.failure_class, until, attempt_id, ticket.id)
+        store.event(
+            ticket.id,
+            "group.fallback",
+            {"role": role, "group": group.name, "from": chosen.name, "failure_class": failure.failure_class},
+        )
+        tried.append(chosen.name)
+
+
+def _log_text(path: Path) -> str:
+    """The stdout and stderr sections of an attempt log, without the header (argv, cwd), which can carry the
+    prompt and paths: only what the CLI printed may classify a failure."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    marker = "\n--- stdout ---\n"
+    return text.split(marker, 1)[1] if marker in text else ""
+
+
+def _attempt_slot(
+    cfg: Any,
+    store: Any,
+    ticket: Any,
+    role: str,
+    cycle: int,
+    settings: roles.RoleSettings,
+    member: Member | None,
+    used: list[int],
+    classify: bool,
+    cursor_role: str | None = None,
+    seat: str | None = None,
+) -> tuple[str, str, groups.Failure | None, int | None]:
+    """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
     context = {"persona": roles.seat_persona(seat)} if role == "council" and seat else None
     artifact = roles.artifact_name(role, cycle, seat=seat) if role == "council" else roles.artifact_name(role, cycle)
-    settings = settings or roles.role_settings(cfg, role)
+    recorded: dict[str, Any] = {"identity": groups.executed_identity(cfg, settings, member)}
     if member is not None:
-        settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
-    recorded = {"member": member.name, "group_name": member.group or None} if member is not None else {}
+        recorded.update(member=member.name, group_name=member.group or None)
+    if cursor_role and member is not None:
+        recorded["cursor_role"] = cursor_role
     runtime = get_runtime(cfg, settings.runtime)
     capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
     cwd = _cwd_for(cfg, ticket)
@@ -79,8 +211,9 @@ def run_role(
     base_prompt = roles.build_prompt(cfg, store, ticket, role, cycle, tool_commits=tool_commits)
     logs = Path(store.artifact_dir(ticket.id)) / "logs"
     prompt = base_prompt
-    outcome, detail = "invalid", ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    outcome, detail, attempt_id = "invalid", "", None
+    signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
+    while used[0] < MAX_ATTEMPTS:
         before = _snapshots(watched)
         attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
@@ -93,23 +226,39 @@ def run_role(
             store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
             raise
         changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]
+        failure = None
         if changed:
             outcome, detail = "violation", f"read-only role changed {', '.join(changed)}"
-        elif result.timed_out:
-            outcome, detail = "timeout", f"no result within {settings.timeout_s}s; process tree killed"
-        elif result.exit_code != 0:
-            outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
         else:
-            ok, verdict = roles.validate_artifact(role, result.final_text, context)
-            outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
-        store.finish_attempt(attempt_id, result.exit_code, outcome, result.usage)
+            if classify:
+                failure = groups.classify_failure(
+                    result.exit_code, result.timed_out, result.final_text, _log_text(log_path), signatures
+                )
+            if failure is not None:
+                outcome, detail = "infra", f"{runtime.name} failed: {failure.failure_class}"
+            elif result.timed_out:
+                outcome, detail = "timeout", f"no result within {settings.timeout_s}s; process tree killed"
+            elif result.exit_code != 0:
+                outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
+            else:
+                ok, verdict = roles.validate_artifact(role, result.final_text, context)
+                outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
+        store.finish_attempt(
+            attempt_id,
+            result.exit_code,
+            outcome,
+            result.usage,
+            **({"failure_class": failure.failure_class} if failure else {}),
+        )
+        if failure is None:
+            used[0] += 1
         store.event(
             ticket.id,
             f"attempt.{outcome}",
             {
                 "role": role,
                 "cycle": cycle,
-                "attempt": attempt,
+                "attempt": used[0],
                 "attempt_id": attempt_id,
                 "runtime": runtime.name,
                 "model": settings.model,
@@ -118,9 +267,11 @@ def run_role(
                 **({"member": member.name} if member is not None else {}),
             },
         )
+        if failure is not None:
+            return outcome, detail, failure, attempt_id
         if outcome == "ok":
             write_artifact(store, ticket.id, artifact, result.final_text)
-            return "ok", detail
+            return "ok", detail, None, attempt_id
         if outcome == "violation":
             break
         if outcome == "invalid":
@@ -128,4 +279,4 @@ def run_role(
         else:
             prompt = base_prompt
     store.event(ticket.id, "role.failed", {"role": role, "cycle": cycle, "outcome": outcome, "detail": detail})
-    return outcome, detail
+    return outcome, detail, None, attempt_id

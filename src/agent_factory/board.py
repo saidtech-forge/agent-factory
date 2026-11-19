@@ -9,7 +9,7 @@ import os
 import socket
 import sqlite3
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -65,6 +65,9 @@ def _attempt(row: dict[str, Any]) -> dict[str, Any]:
         "role": _pick(row, "role"),
         "runtime": _pick(row, "runtime"),
         "model": _pick(row, "model"),
+        "member": _pick(row, "member"),
+        "group": _pick(row, "group_name"),
+        "failure_class": _pick(row, "failure_class"),
         "started_at": started.isoformat(timespec="seconds") if started else None,
         "duration_s": round((ended - started).total_seconds(), 1) if started and ended else None,
         "exit_code": _pick(row, "exit_code", "exit"),
@@ -88,7 +91,75 @@ def _verdicts(artifact_dir: Path) -> list[dict[str, str]]:
 _READS = {
     "tickets": "SELECT * FROM tickets ORDER BY rowid",
     "attempts": "SELECT * FROM attempts ORDER BY rowid",
+    "member_health": "SELECT * FROM member_health ORDER BY member",
 }
+GROUP_WINDOW = timedelta(days=7)
+
+
+def _groups(root: Path, health: list[dict[str, Any]], runs: list[dict[str, Any]], now: datetime) -> list[dict]:
+    """Groups panel (design 5.9): every configured member (when the config loads) plus any member seen in the
+    database, with its health and its attempts and cost over the last 7 days."""
+    members: dict[str, dict[str, Any]] = {}
+    try:
+        from agent_factory.config import ConfigError, load_config
+
+        cfg = load_config(Path(root))
+    except (ConfigError, OSError):
+        cfg = None
+    for group in (getattr(cfg, "groups", None) or {}).values():
+        for m in group.members:
+            members[m.name] = {
+                "group": group.name,
+                "member": m.name,
+                "runtime": m.runtime,
+                "model": m.model,
+                "profile": m.profile,
+                "tier": m.tier,
+            }
+    states = {row["member"]: row for row in health}
+    recent = [a for a in runs if a["member"] and (parse_time(a["started_at"]) or now) >= now - GROUP_WINDOW]
+    for a in recent:
+        members.setdefault(
+            a["member"],
+            {
+                "group": a["group"],
+                "member": a["member"],
+                "runtime": a["runtime"],
+                "model": a["model"],
+                "profile": None,
+                "tier": None,
+            },
+        )
+    for name, row in states.items():
+        members.setdefault(
+            name,
+            {
+                "group": row.get("group_name"),
+                "member": name,
+                "runtime": None,
+                "model": None,
+                "profile": None,
+                "tier": None,
+            },
+        )
+    out = []
+    for name, info in members.items():
+        row = states.get(name) or {}
+        until = parse_time(row.get("until"))
+        cooling = row.get("state") == "cooling" and (until is None or until > now)
+        state = "blocked" if row.get("state") == "blocked" else "cooling" if cooling else "ok"
+        mine = [a for a in recent if a["member"] == name]
+        out.append(
+            {
+                **info,
+                "state": state,
+                "failure_class": row.get("failure_class") if state != "ok" else None,
+                "until": row.get("until") if state == "cooling" else None,
+                "attempts_7d": len(mine),
+                "cost_usd_7d": round(sum(a["cost_usd"] or 0 for a in mine), 4),
+            }
+        )
+    return sorted(out, key=lambda r: (r["group"] or "", r["member"]))
 
 
 def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
@@ -102,10 +173,12 @@ def snapshot(root: Path) -> dict[str, Any]:
     db = state / "forge.db"
     tickets: list[dict[str, Any]] = []
     attempts: list[dict[str, Any]] = []
+    health: list[dict[str, Any]] = []
     if db.is_file():
         conn = open_db_readonly(db)
         try:
             tickets, attempts = _rows(conn, "tickets"), _rows(conn, "attempts")
+            health = _rows(conn, "member_health")
         finally:
             conn.close()
     by_ticket: dict[str, list[dict[str, Any]]] = {}
@@ -158,6 +231,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "has_state": db.is_file(),
         "phases": [{"phase": p, "tickets": [c for c in cards if c["phase"] == p]} for p in phases],
+        "groups": _groups(Path(root), health, [_attempt(row) for row in attempts], datetime.now(UTC)),
         "totals": {
             "tickets": len(cards),
             "attempts": len(all_runs),

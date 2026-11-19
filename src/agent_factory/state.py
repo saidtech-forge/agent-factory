@@ -601,10 +601,21 @@ class Store:
         *,
         member: str | None = None,
         group_name: str | None = None,
+        cursor_role: str | None = None,
+        identity: dict[str, Any] | None = None,
     ) -> int:
-        """Record a new agent attempt. `member` and `group_name` name the agent-group member that runs it, if any."""
+        """Record a new agent attempt. `member` and `group_name` name the agent-group member that runs it, if any;
+        `cursor_role` also moves that group's round-robin cursor for the role, in the same transaction. `identity`
+        (runtime, model, provider as executed) is kept in the `attempt-start` event, so later independence checks
+        never depend on config edited after the attempt."""
         with self._tx() as db:
             ticket_id = self._row(db, ticket_id)["id"]
+            if cursor_role and member and group_name:
+                db.execute(
+                    "INSERT OR REPLACE INTO group_cursor (group_name, role, last_member, updated_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (group_name, cursor_role, member, to_iso(utcnow())),
+                )
             cursor = db.execute(
                 "INSERT INTO attempts (ticket_id, role, runtime, model, started_at, member, group_name)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -614,10 +625,20 @@ class Store:
             data: dict[str, Any] = {"attempt": attempt_id, "role": role, "runtime": runtime, "model": model}
             if member is not None:
                 data.update(member=member, group=group_name)
+            if identity is not None:
+                data["identity"] = identity
             self._log(db, ticket_id, "attempt-start", data)
             return attempt_id
 
-    def finish_attempt(self, attempt_id: int, exit_code: int | None, outcome: str, usage: dict | None) -> None:
+    def finish_attempt(
+        self,
+        attempt_id: int,
+        exit_code: int | None,
+        outcome: str,
+        usage: dict | None,
+        *,
+        failure_class: str | None = None,
+    ) -> None:
         with self._tx() as db:
             row = db.execute("SELECT * FROM attempts WHERE id = ?", (attempt_id,)).fetchone()
             if row is None:
@@ -625,15 +646,21 @@ class Store:
             if row["ended_at"] is not None:
                 raise ValueError(f"attempt {attempt_id} already finished")
             db.execute(
-                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ? WHERE id = ?",
-                (to_iso(utcnow()), exit_code, outcome, json.dumps(usage) if usage is not None else None, attempt_id),
+                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ?, failure_class = ?"
+                " WHERE id = ?",
+                (
+                    to_iso(utcnow()),
+                    exit_code,
+                    outcome,
+                    json.dumps(usage) if usage is not None else None,
+                    failure_class,
+                    attempt_id,
+                ),
             )
-            self._log(
-                db,
-                row["ticket_id"],
-                "attempt-finish",
-                {"attempt": attempt_id, "exit_code": exit_code, "outcome": outcome},
-            )
+            data: dict[str, Any] = {"attempt": attempt_id, "exit_code": exit_code, "outcome": outcome}
+            if failure_class:
+                data["failure_class"] = failure_class
+            self._log(db, row["ticket_id"], "attempt-finish", data)
 
     def attempts(self, ticket_id: str | None = None) -> list[dict[str, Any]]:
         with self._mutex:
@@ -644,6 +671,50 @@ class Store:
                     "SELECT * FROM attempts WHERE ticket_id = ? ORDER BY id", (self.normalize_id(ticket_id),)
                 ).fetchall()
         return [{**dict(row), "usage": json.loads(row["usage"]) if row["usage"] else None} for row in rows]
+
+    # -- agent groups -----------------------------------------------------------------------------------------
+
+    def member_health(self) -> dict[str, dict[str, Any]]:
+        with self._mutex:
+            rows = self._db.execute("SELECT * FROM member_health").fetchall()
+        return {row["member"]: dict(row) for row in rows}
+
+    def set_member_health(
+        self,
+        member: str,
+        group_name: str | None,
+        state: str,
+        failure_class: str | None,
+        until: datetime | None,
+        attempt_id: int | None,
+        ticket_id: str | None = None,
+    ) -> None:
+        """Cool down or block a member after an infra failure; logs `member.cooldown`."""
+        stamp = to_iso(until) if until else None
+        with self._tx() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO member_health (member, group_name, state, failure_class, until,"
+                " last_attempt_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (member, group_name, state, failure_class, stamp, attempt_id, to_iso(utcnow())),
+            )
+            if ticket_id is not None:
+                ticket_id = self._row(db, ticket_id)["id"]
+            data = {"member": member, "group": group_name, "state": state, "class": failure_class, "until": stamp}
+            self._log(db, ticket_id, "member.cooldown", data)
+
+    def reset_member_health(self, member: str, group_name: str | None = None, reason: str = "owner") -> bool:
+        """Clear a member's cooldown or block (`forge groups reset`); logs `member.reset`. True when one existed."""
+        with self._tx() as db:
+            cursor = db.execute("DELETE FROM member_health WHERE member = ?", (member,))
+            self._log(db, None, "member.reset", {"member": member, "group": group_name, "reason": reason})
+            return cursor.rowcount > 0
+
+    def group_cursor(self, group_name: str, role: str) -> str | None:
+        with self._mutex:
+            row = self._db.execute(
+                "SELECT last_member FROM group_cursor WHERE group_name = ? AND role = ?", (group_name, role)
+            ).fetchone()
+        return row["last_member"] if row else None
 
     # -- run lock ---------------------------------------------------------------------------------------------
 

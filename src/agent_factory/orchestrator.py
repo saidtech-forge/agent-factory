@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
+from agent_factory.ext import groups
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -150,6 +151,8 @@ class Orchestrator:
             if preflight:
                 self.say("forge run: doctor preflight reported warnings (listed above); continuing")
                 self.main_store.event(None, "preflight.warn", {"doctor_exit": preflight})
+            for name in groups.clear_unavailable(self.cfg, self.main_store):
+                self.say(f"forge run: agent-group member {name} is available again")
             while not self.stop.is_set():
                 self.pull_sources()
                 actionable = self.actionable()
@@ -216,22 +219,34 @@ class Orchestrator:
                     "earlier run; its step is redone"
                 )
 
-    def sleep_until_land_check(self) -> bool:
-        """Sleep until the earliest landing re-check is due. False when no ticket is waiting on one."""
+    def next_wake(self) -> Any:
+        """Earliest `next_check_at` of an active ticket (landing re-check or agent-group cooldown), or None."""
         due = [
-            parse_time(t.next_check_at) for t in self.tickets(("land",)) if t.id not in self.failed and t.next_check_at
+            parse_time(t.next_check_at)
+            for t in self.tickets(ACTIVE_PHASES)
+            if t.id not in self.failed and t.next_check_at
         ]
         due = [moment for moment in due if moment is not None]
-        if not due:
+        return min(due) if due else None
+
+    def sleep_until_land_check(self) -> bool:
+        """Sleep until the earliest scheduled re-check is due. False when no ticket is waiting on one.
+
+        The deadlines are re-read after every heartbeat, so a ticket woken meanwhile (for example by
+        `forge groups reset`, which clears its `next_check_at`) runs without waiting for the old deadline."""
+        wake = self.next_wake()
+        if wake is None:
             return False
-        wake = min(due)
-        self.say(f"forge run: waiting for landing checks until {iso(wake)}")
+        self.say(f"forge run: waiting until {iso(wake)} (landing re-check or agent-group cooldown)")
         while not self.stop.is_set():
             remaining = (wake - now_utc()).total_seconds()
             if remaining <= 0:
                 break
             self.stop.wait(min(remaining, HEARTBEAT_SECONDS))
             self.main_store.heartbeat()
+            if self.actionable():
+                break
+            wake = self.next_wake() or now_utc()
         return not self.stop.is_set()
 
     def pull_sources(self) -> None:
@@ -261,7 +276,8 @@ class Orchestrator:
         for ticket in self.tickets(ACTIVE_PHASES):
             if ticket.id in self.failed:
                 continue
-            if ticket.phase == "land" and (parse_time(ticket.next_check_at) or moment) > moment:
+            # WAIT in any phase: landing re-checks and agent-group cooldowns both set next_check_at
+            if (parse_time(ticket.next_check_at) or moment) > moment:
                 continue
             due.append(ticket.id)
         return due
@@ -349,7 +365,16 @@ class Orchestrator:
         return path.read_text(encoding="utf-8") if path.is_file() else ""
 
     def failed_role(self, store: Any, ticket: Any, role: str, outcome: str, detail: str) -> None:
+        if outcome == "wait":
+            return self.wait_for_group(store, ticket, role, detail)
+        if outcome == "no-member":
+            return self.needs_owner(store, ticket, f"{role}: no agent-group member can run: {detail}")
         self.needs_owner(store, ticket, f"{role} attempt failed ({outcome}): {detail}")
+
+    def wait_for_group(self, store: Any, ticket: Any, role: str, until: str) -> None:
+        """Every member of the role's group is cooling down: stay in the phase until the earliest one is back."""
+        store.update(ticket.id, next_check_at=until, note=f"{role}: every agent-group member is cooling down")
+        self.say(f"[{ticket.id}] {ticket.phase}: {role} waits for an agent-group member until {until}")
 
     # -- one step per phase --------------------------------------------------------------------------------------
 
@@ -388,7 +413,7 @@ class Orchestrator:
             reasons = [ln.split(":", 1)[1].strip() for ln in build.splitlines() if ln.strip().startswith("Reason:")]
             reason = reasons[0] if reasons else "implementer reported BLOCKED"
             return self.needs_owner(store, ticket, f"implementer blocked: {reason}")
-        if self.tool_commits() and _git(worktree, "status", "--porcelain"):
+        if self.tool_commits(store, ticket) and _git(worktree, "status", "--porcelain"):
             _git(worktree, "add", "-A")
             _git(worktree, "commit", "-q", "-m", roles.tool_commit_message(ticket))
             store.event(ticket.id, "tool-commit", {"cycle": cycle, "head": _git(worktree, "rev-parse", "HEAD")})
@@ -406,11 +431,14 @@ class Orchestrator:
         store.update(ticket.id, pr=pr, head_sha=head)
         self.advance_to(store, ticket, "verify", note=f"build {cycle} ready at {head[:12]}")
 
-    def tool_commits(self) -> bool:
+    def tool_commits(self, store: Any, ticket: Any) -> bool:
+        """Whether the runtime that just implemented (a group member may differ from [roles.implementer]) cannot
+        commit by itself."""
         from agent_factory.runtimes import get_runtime
 
-        settings = roles.role_settings(self.cfg, "implementer")
-        return bool(getattr(get_runtime(self.cfg, settings.runtime), "tool_commits", False))
+        done = [a for a in store.attempts(ticket.id) if a["role"] == "implementer" and a["outcome"] == "ok"]
+        runtime = done[-1]["runtime"] if done else roles.role_settings(self.cfg, "implementer").runtime
+        return bool(getattr(get_runtime(self.cfg, runtime), "tool_commits", False))
 
     def step_verify(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
@@ -432,24 +460,37 @@ class Orchestrator:
         with ThreadPoolExecutor(max_workers=len(panel), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
         store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
-        failures = [f"{role} ({outcome}: {verdict})" for role, outcome, verdict in results if outcome != "ok"]
+        failures = [
+            f"{role} ({outcome}: {verdict})" for role, outcome, verdict in results if outcome not in ("ok", "wait")
+        ]
         if failures:
             return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
-        changes = [role for role, _, verdict in results if verdict == "CHANGES"]
+        # a requested change is honoured even while another reviewer waits for its group: the waiting reviewer
+        # runs again on the next build anyway
+        changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
         if changes:
             return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
+        waits = sorted(verdict for _, outcome, verdict in results if outcome == "wait")
+        if waits:
+            return self.wait_for_group(store, ticket, "review panel", waits[-1])
         self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
 
     def step_signoff(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
-        settings = roles.signer_settings(self.cfg, ticket)
-        if settings is None:
-            reason = (
-                "high-risk ticket needs a signer on a different runtime or model than the implementer; "
-                "set [roles.signer] or [roles.signer.alternate]"
-            )
-            return self.needs_owner(store, ticket, reason)
-        outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, settings=settings)
+        implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
+        if groups.role_group(self.cfg, "signer") is not None:
+            # the signer group picks a member that differs from the implementer that actually ran (design 5.5)
+            diverse_from = implementer if (ticket.risk or "") == "high" else None
+            outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, implementer=diverse_from)
+        else:
+            settings = roles.signer_settings(self.cfg, ticket, implementer=implementer)
+            if settings is None:
+                reason = (
+                    "high-risk ticket needs a signer on a different runtime or model than the implementer; "
+                    "set [roles.signer] or [roles.signer.alternate]"
+                )
+                return self.needs_owner(store, ticket, reason)
+            outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, settings=settings)
         if outcome != "ok":
             return self.failed_role(store, ticket, "signer", outcome, verdict)
         if verdict == "ESCALATE":

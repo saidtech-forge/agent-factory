@@ -134,6 +134,18 @@ def test_doctor_hermes_profiles(ready: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert checks["hermes profile ghost-profile"].status == "FAIL"
 
 
+def test_doctor_checks_member_profiles_of_used_groups_only(ready: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_factory.ext.settings import GroupSettings, Member
+
+    monkeypatch.setenv("FAKE_HERMES_PROFILES", "solution-architect")
+    used = GroupSettings("bots", (Member("h-ghost", "hermes", group="bots", profile="ghost-bot"),))
+    spare = GroupSettings("spare", (Member("h-later", "hermes", group="spare", profile="future-bot"),))
+    roles = {"signer": {"runtime": "claude", "model": None, "profile": None, "timeout_minutes": 30, "group": "bots"}}
+    checks = by_name(collect(ready, make_cfg(ready, roles=roles, groups={"bots": used, "spare": spare})))
+    assert checks["hermes profile ghost-bot"].status == "WARN"  # the group falls back to its other members
+    assert "hermes profile future-bot" not in checks  # a group no role uses is never a preflight failure
+
+
 def test_doctor_warns_without_verify_commands(ready: Path) -> None:
     checks = collect(ready, make_cfg(ready, verify_commands=[]))
     assert by_name(checks)["verify"].status == "WARN"
