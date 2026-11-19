@@ -459,6 +459,17 @@ def test_a_mirror_interrupted_after_create_resumes_without_a_second_council(proj
 # ---------------------------------------------------------------- M5: allowance
 
 
+def test_a_remote_denial_releases_the_reservation_before_the_caller_exits(project, stub):
+    connector, store = make(project, stub)
+    ticket = store.create_ticket("adhoc", "1", "fix: a", "body")
+    _, rid = connector.reserve(store, ticket, 1.0)
+    store.move(ticket.id, "needs-owner", "stuck")
+    connector.sync(store)
+    stub.decide(next(iter(stub.decisions)), "denied")
+    assert [phase for _, phase in connector.settle(store, connector.sync(store))] == ["declined"]
+    assert stub.reservations[rid]["status"] == "released" and base.pending(store) == []
+
+
 def test_a_reservation_is_held_once_and_released_when_the_ticket_finishes(project, stub):
     connector, store = make(project, stub)
     ticket = store.create_ticket("adhoc", "1", "fix: a", "body")

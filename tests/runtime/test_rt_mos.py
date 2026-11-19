@@ -6,6 +6,7 @@ doctor, the board panel, and the equivalence of a dead server with a disabled co
 from __future__ import annotations
 
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -167,6 +168,8 @@ def test_a_denial_in_mahmoud_os_declines_the_ticket_and_removes_its_worktree(pro
     final = store.get(ticket.id)
     assert final.phase == "declined" and "out of scope" in final.note
     assert not Path(final.worktree).exists()
+    # the run exits right after the denial: the reservation is released before it does
+    assert [r["status"] for r in stub.reservations.values()] == ["released"]
 
 
 def test_decisions_never_act_while_the_connector_is_disabled(project, stub):
@@ -303,6 +306,22 @@ def test_forge_connector_sync_delivers_queued_writes_and_status_lists_them(proje
     status = json.loads(capsys.readouterr().out)
     assert status["enabled"] and status["token_present"] and status["outbox"] == []
     assert TOKEN not in json.dumps(status)
+
+
+def test_forge_connector_sync_takes_the_project_lock(project, stub, capsys):
+    store, ticket, cfg, decision_id = _escalated(project, stub)
+    stub.decide(decision_id, "approved")
+    # a live local run (the parent process) in a long agent step: its heartbeat is older than the stale threshold
+    with store._tx() as db:
+        db.execute(
+            "INSERT INTO locks (name, owner, pid, host, acquired_at, heartbeat_at)"
+            " VALUES ('run', 'other:1', ?, ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            (os.getppid(), socket.gethostname()),
+        )
+    seen = len(stub.requests)
+    assert cli.main(["--project", str(project), "connector", "sync"]) == 3
+    assert "other:1 holds the project lock" in capsys.readouterr().out
+    assert len(stub.requests) == seen and store.get(ticket.id).phase == "needs-owner"
 
 
 def test_doctor_warns_about_connector_problems_without_failing(project, stub, monkeypatch):

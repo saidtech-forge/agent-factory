@@ -109,15 +109,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _fresh(lock: dict[str, Any]) -> bool:
-    """A run lock whose heartbeat is recent: that run delivers the outbox itself (two senders could duplicate)."""
-    from agent_factory.state import LOCK_STALE_SECONDS, from_iso, utcnow
-
-    beat = lock.get("heartbeat_at")
-    return beat is None or (utcnow() - from_iso(beat)).total_seconds() < LOCK_STALE_SECONDS
-
-
 def cmd_sync(args: argparse.Namespace) -> int:
+    import os
+    import socket
+
     from agent_factory.cli import _cleanup_worktree
 
     cfg, store = _open(args)
@@ -129,19 +124,22 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if connector is None:
             print("forge connector sync: [connectors.mahmoud-os] is not enabled", file=sys.stderr)
             return 2
-        lock = store.lock_info()
-        if lock and _fresh(lock):
-            print(f"forge connector sync: a forge run holds the project lock ({lock['owner']}); it syncs itself")
+        # the run lock makes this the only sender: two senders could deliver the same queued create twice
+        if not store.acquire_run_lock(f"{socket.gethostname()}:{os.getpid()}:connector-sync"):
+            lock = store.lock_info() or {}
+            print(f"forge connector sync: {lock.get('owner', 'another process')} holds the project lock; it syncs")
             return 3
-        count = connector.sync_skills(store)
-        decisions = connector.sync(store)
-        for decision in decisions:
-            phase = connector.apply(store, decision, lambda t: _cleanup_worktree(args.project_root, t))
-            if phase:
+        try:
+            count = connector.sync_skills(store)
+            decisions = connector.sync(store)
+            settled = connector.settle(store, decisions, lambda t: _cleanup_worktree(args.project_root, t))
+            for decision, phase in settled:
                 print(f"{decision.ticket_id}: {decision.status} in Mahmoud OS -> {phase}")
-        from agent_factory.connectors.base import pending
+            from agent_factory.connectors.base import pending
 
-        left = len(pending(store))
+            left = len(pending(store))
+        finally:
+            store.release_run_lock()
         print(f"skills: {'not synced' if count is None else count}; queued writes left: {left}")
         if connector.circuit.open:
             print(f"connector off: {connector.circuit.reason}", file=sys.stderr)

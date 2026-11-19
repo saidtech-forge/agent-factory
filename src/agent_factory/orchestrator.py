@@ -292,14 +292,11 @@ class Orchestrator:
         def cleanup(ticket: Any) -> None:
             _cleanup_worktree(self.cfg.project_root, ticket)
 
-        for decision in self.connector_pass("sync", lambda: self.connector.sync(self.main_store)) or []:
-            if self.only_ticket is not None and not self.wanted(self.main_store.get(decision.ticket_id)):
-                continue
-            phase = self.connector_pass(
-                "escalations", lambda d=decision: self.connector.apply(self.main_store, d, cleanup)
-            )
-            if phase:
-                self.say(f"[{decision.ticket_id}] needs-owner -> {phase}: {decision.status} in Mahmoud OS")
+        decisions = self.connector_pass("sync", lambda: self.connector.sync(self.main_store)) or []
+        wanted = [d for d in decisions if self.only_ticket is None or self.wanted(self.main_store.get(d.ticket_id))]
+        settled = self.connector_pass("escalations", lambda: self.connector.settle(self.main_store, wanted, cleanup))
+        for decision, phase in settled or []:
+            self.say(f"[{decision.ticket_id}] needs-owner -> {phase}: {decision.status} in Mahmoud OS")
 
     def wanted(self, ticket: Any) -> bool:
         """`--ticket` takes a ticket id (T3 or 3) or a GitHub issue reference (#12)."""

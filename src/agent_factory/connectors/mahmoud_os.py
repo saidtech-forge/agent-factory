@@ -552,6 +552,16 @@ class MahmoudOS:
         self.flush(store)
         return self.remote_decisions(store)
 
+    def settle(
+        self, store: Any, decisions: Iterable[RemoteDecision], cleanup: Callable[[Any], None] | None = None
+    ) -> list[tuple[RemoteDecision, str]]:
+        """Apply remote decisions, then release what a denial finished at once: the caller may exit right after
+        (a run whose last ticket was just declined), and a held reservation would block other tickets."""
+        done = [(d, phase) for d in decisions if (phase := self.apply(store, d, cleanup))]
+        if any(phase == "declined" for _, phase in done) and self.queue_releases(store):
+            self.flush(store)
+        return done
+
     # -- forge connector test (M6) -------------------------------------------------------------------------------
 
     def check(self) -> list[tuple[str, bool, str]]:
