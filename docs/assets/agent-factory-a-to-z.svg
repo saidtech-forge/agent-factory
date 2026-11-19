@@ -191,11 +191,11 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="430" y="422" width="390" height="46" rx="8" class="wait"/>
 <text x="442" y="441" class="t">needs-owner</text>
 <text x="442" y="457" class="xs">max cycles · ESCALATE · stalled twice · WAIT timeout · over budget</text>
-<rect x="850" y="422" width="300" height="46" rx="8" class="des"/>
+<rect x="850" y="422" width="300" height="46" rx="8" class="agent"/>
 <text x="862" y="441" class="t">Council (high risk)</text>
 <text x="862" y="457" class="xs">persona seats by topic · scoped vetoes · 2/3 tally</text>
-<rect x="1041" y="426" width="100" height="14" rx="7" fill="#94a3b8"/>
-<text x="1091" y="436.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · 0/9 tasks</text>
+<rect x="1032" y="426" width="109" height="14" rx="7" fill="#0284c7"/>
+<text x="1086.5" y="436.1" class="bt" text-anchor="middle" style="font-size:8.5px">in progress · 4/9 tasks</text>
 <rect x="1174" y="422" width="190" height="46" rx="8" class="term"/>
 <text x="1186" y="441" class="t">declined</text>
 <text x="1186" y="457" class="xs">by triage or by you, reason kept</text>
@@ -304,7 +304,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="948" class="s">Trivy · TruffleHog · pip-audit · PR size and commit checks · actions pinned to commit SHAs</text>
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
-<text x="714" y="1004" class="s">Plan: 36/45 tasks done · phase 0 6/6 · groups 6/6 · skills 6/6 · JEV 12/12 · Council 0/9 · MOS connector 6/6</text>
+<text x="714" y="1004" class="s">Plan: 40/45 tasks done · phase 0 6/6 · groups 6/6 · skills 6/6 · JEV 12/12 · Council 4/9 · MOS connector 6/6</text>
 <text x="714" y="1020" class="xs">Next: build Council</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>

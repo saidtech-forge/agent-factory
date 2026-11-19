@@ -322,6 +322,12 @@ def build_snapshot(cfg: Any, choice: Choice, facts: Facts) -> dict[str, Any]:
 
     # the decision tables are frozen with the route, so every later decision of the ticket replays (6.9.5)
     snapshot["rules"], snapshot["rules_sha256"] = engine.snapshot_rules(cfg)
+    if getattr(cfg, "council", None) is not None:
+        from agent_factory.ext import council
+
+        # roster rules, seat bounds and the persona library are frozen too (7.3.2); a library that cannot be
+        # resolved is recorded, and the council fails closed toward the owner when it would sit
+        snapshot["council"] = council.snapshot_or_error(cfg)
     snapshot["sha256"] = route_hash(snapshot)
     return snapshot
 

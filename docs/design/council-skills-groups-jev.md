@@ -180,7 +180,7 @@ stateDiagram-v2
     class review available
     class triage available
     class verify available
-    class signoff designed
+    class signoff progress
     %% factory-status:end
 ```
 
@@ -1162,7 +1162,8 @@ flowchart TD
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class P4_1,P4_2,P4_3,P4_4,P4_5,P4_6,P4_7,P4_8 designed
+    class P4_1,P4_2,P4_3,P4_4 available
+    class P4_5,P4_6,P4_7,P4_8 designed
     %% factory-status:end
 ```
 
@@ -1205,11 +1206,16 @@ non-empty; `decisive_for` is a subset of the SPEC §5 surfaces `ui, security, da
 are pinned for that seat (8.4); `aliases` are unique across every name and alias; the body is non-empty and at most
 16 KiB. The scope vocabulary is the union of every loaded persona's `veto_scope`, so a project persona can add a new
 scope word. A malformed file is a `ConfigError` naming the file; `forge doctor` shows the resolved library with the
-source (`builtin` or `project`) and SHA-256 of each persona.
+source (`builtin` or `project`) and SHA-256 of each persona. A file may start with one HTML comment (the built-ins
+carry the copyright line there) before the `+++` line; the SHA-256 covers the whole file.
 
 Project persona files are read from `origin/<base>` (`git show`), never from the ticket worktree. SPEC §6 makes the
 same choice for verify commands, and `.forge/**` is protected only against modification, not against new files, so a
-ticket branch could otherwise add or edit a persona that reviews itself.
+ticket branch could otherwise add or edit a persona that reviews itself. Without an `origin/<base>` ref the local
+`<base>` branch is used; without either, only the built-ins load. Config validation (P0.1) checks persona names
+against the built-ins and the file names in `personas_dir`; when the ticket is routed, every persona named by the
+rosters, `baseline` or `assign` must also resolve in the base-branch library, else the snapshot records the error and
+the council fails closed toward the owner with it (a persona only in the working tree is not pushed yet).
 
 Built-in persona library (each file states its mandate, checks, evidence and veto scope as below):
 
@@ -1253,7 +1259,8 @@ Steps 1-6 compute the **base selection** without the `labels` key; step 7 adds w
    **surface floor**: every persona whose
    `decisive_for` intersects the ticket's surfaces. The floor is not optional, so a security-surface ticket always
    seats the security persona whatever the rosters say.
-4. **Decisive** = the surface-floor personas; when the ticket has no surfaces, the `lead` of each matched roster.
+4. **Decisive** = the surface-floor personas; when the floor is empty (the ticket has no surfaces, or no persona is
+   decisive for them), the `lead` of each matched roster (the default roster's lead when none matched).
 5. Target size `n = max(min_seats, |required|)`. When `|required| > max_seats` the council is not convened:
    `needs-owner` with `council roster needs <N> seats, max_seats = <M>`.
 6. **Optional** candidates = the union of matched `optional` minus `required`, in roster `order`, then list order,
@@ -1281,11 +1288,15 @@ Steps 1-6 compute the **base selection** without the `labels` key; step 7 adds w
 **Snapshot and saved roster.** The roster rules, `min_seats`, `max_seats`, `pick` and the persona library (names,
 aliases, veto scopes, `decisive_for`, plus the base commit and package version the persona files were read from) are
 part of the route snapshot (6.4 rule 8), so editing `[council.rosters]` or a persona file never changes a ticket in
-flight; seats read persona bodies from that recorded commit. The first council for a ticket saves its roster
+flight; seats read persona bodies from that recorded commit. The snapshot is the route's `council` key; a seat whose
+persona file no longer matches the recorded SHA-256 (for example a built-in changed by a package upgrade) is not
+seated, and the council fails closed toward the owner until `forge reroute`. The first council for a ticket saves its roster
 (`tickets.route`, key `council_roster`). A later council for the same ticket (a new cycle, or `forge council`) re-runs
 the rules against the new diffstat and merges the saved roster with each seat keeping its class: saved required
 personas join `required` in step 3, saved optional (fill-up) and label personas rejoin as optional and label
-candidates ahead of any new ones. A saved required seat is therefore never dropped, and a saved optional or label
+candidates ahead of any new ones. Saved optional seats are kept even when the new required seats already reach
+`min_seats` (the fill-up count only chooses new candidates), and the snapshot records `personas_dir`, so moving the
+folder after routing does not change which persona files a seat reads. A saved required seat is therefore never dropped, and a saved optional or label
 seat is dropped only by the rules that apply to its class (unseatable, 7.3.3; cost, 7.6). Every bound (the step 5
 `max_seats` cap, quorum and the 7.6 cost rule) is checked on the merged roster before any ballot. A merged roster over `max_seats` is not convened: `needs-owner` with `council roster needs
 <N> seats, max_seats = <M>`. Only
@@ -1978,8 +1989,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,MOS,ORCH,PROTO,ROLES,RT,SKILLS,STATE available
-    class P4_1,P4_2,P4_3,P4_4 designed
+    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,MOS,ORCH,P4_1,P4_2,P4_3,P4_4,PROTO,ROLES,RT,SKILLS,STATE available
     %% factory-status:end
 ```
 

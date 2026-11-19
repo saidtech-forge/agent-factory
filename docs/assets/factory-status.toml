@@ -103,9 +103,22 @@ paths = [
 id = "E-council"
 title = "Council: persona seats chosen by topic, same provider allowed"
 short = "Council"
-paths = ["src/agent_factory/ext/council.py"]
+paths = [
+  "src/agent_factory/ext/council.py",
+  "src/agent_factory/council_rosters.toml",
+  "src/agent_factory/council_personas/solution-architect.md",
+  "src/agent_factory/council_personas/product-owner.md",
+  "src/agent_factory/council_personas/business-analyst.md",
+  "src/agent_factory/council_personas/project-manager.md",
+  "src/agent_factory/council_personas/security-engineer.md",
+  "src/agent_factory/council_personas/qa-lead.md",
+  "src/agent_factory/council_personas/db-engineer.md",
+  "src/agent_factory/council_personas/devops-sre.md",
+  "src/agent_factory/council_personas/ux-designer.md",
+  "src/agent_factory/council_personas/cost-finops.md",
+]
 plan_tasks = ["P4.1", "P4.2", "P4.3", "P4.4", "P4.5", "P4.6", "P4.7", "P4.8", "P4.9"]
-done_tasks = []
+done_tasks = ["P4.1", "P4.2", "P4.3", "P4.4"]
 
 [[part]]
 id = "F-gates"
