@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_factory import roles
-from agent_factory.ext import groups
+from agent_factory.ext import budget, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Member, SkillRecord
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
@@ -61,6 +61,8 @@ def run_role(
     seat: str | None = None,
     verdict_context: Mapping[str, Any] | None = None,
     data_sections: Sequence[tuple[str, str]] = (),
+    extra_prompt: str | None = None,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
 
@@ -77,16 +79,33 @@ def run_role(
     artifact, and the ballot must carry that seat's persona; a `skill-ranker` may name the role it ranks for as
     `seat`. `verdict_context` narrows what an extension role may answer; `data_sections` adds fenced data to the
     prompt.
+
+    A routed ticket (JEV, design 6.4) takes the role's group and task weight from its route snapshot. When budgets
+    are enforced (6.7) every attempt is preflighted first: a ticket limit returns `budget` (the ticket goes to
+    needs-owner), a run or daily limit `budget-hold` (no new attempts this run). `extra_prompt` adds a tool-written
+    section to the prompt; `max_attempts` = 1 means no validity retry.
     """
     if role == "council" and not seat:
         raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
     if skills is None:
         rerank = _reranker(cfg, store, ticket, role, cycle, seat)
-        selection = skill_search.select(cfg, store, ticket, role, cycle, seat=seat, rerank=rerank)
+        selection = skill_search.select(
+            cfg, store, ticket, role, cycle, seat=seat, limit=jev.skills_limit(ticket), rerank=rerank
+        )
     else:
         selection = skill_search.selection_from_records(cfg, role, cycle, skills)
-    extra = {"verdict_context": verdict_context, "data_sections": tuple(data_sections), "selection": selection}
-    group = groups.role_group(cfg, role) if member is None and settings is None else None
+    extra = {
+        "verdict_context": verdict_context,
+        "data_sections": tuple(data_sections),
+        "selection": selection,
+        "extra_prompt": extra_prompt,
+        "max_attempts": max(1, min(max_attempts, MAX_ATTEMPTS)),
+    }
+    try:
+        group = jev.route_group(cfg, ticket, role) if member is None and settings is None else None
+    except jev.MissingGroup as missing:
+        store.event(ticket.id, "group.unavailable", {"role": role, "group": str(missing), "reason": "not configured"})
+        return "no-member", f"group {missing} named by the ticket's route no longer exists"
     if group is None:
         settings = settings or roles.role_settings(cfg, role)
         if member is not None:
@@ -136,7 +155,7 @@ def _run_group(
     seat: str | None,
     extra: dict[str, Any],
 ) -> tuple[str, str]:
-    weight = weight or groups.task_weight(cfg, role, ticket)
+    weight = weight or jev.task_weight(cfg, role, ticket)
     timeout_s = roles.role_settings(cfg, role).timeout_s
     sticky = None
     if role == "implementer":
@@ -233,6 +252,8 @@ def _attempt_slot(
     verdict_context: Mapping[str, Any] | None = None,
     data_sections: Sequence[tuple[str, str]] = (),
     selection: skill_search.Selection | None = None,
+    extra_prompt: str | None = None,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> tuple[str, str, groups.Failure | None, int | None]:
     """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
     context = dict(verdict_context or {})
@@ -260,15 +281,30 @@ def _attempt_slot(
     if delivery.skills and getattr(runtime, "wants_skills_file", lambda _c: False)(capability):
         skill_args["skills_text"] = skill_search.skills_file_text(delivery)
     base_prompt = roles.build_prompt(
-        cfg, store, ticket, role, cycle, tool_commits=tool_commits, skills=delivery.skills, data_sections=data_sections
+        cfg,
+        store,
+        ticket,
+        role,
+        cycle,
+        tool_commits=tool_commits,
+        skills=delivery.skills,
+        data_sections=data_sections,
+        extra=extra_prompt,
     )
     logs = Path(store.artifact_dir(ticket.id)) / "logs"
     prompt = base_prompt
     outcome, detail, attempt_id = "invalid", "", None
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
-    while used[0] < MAX_ATTEMPTS:
+    enforce = budget.enforced(cfg)
+    while used[0] < max_attempts:
         before = _snapshots(watched)
-        attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
+        with budget.ADMISSION:  # preflight and start are one step: parallel attempts see each other's reservation
+            block = budget.preflight(cfg, store, ticket) if enforce else None
+            if block is None:
+                attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
+        if block is not None:
+            store.event(ticket.id, "budget.blocked", {"role": role, "scope": block.scope, "reason": block.reason})
+            return ("budget" if block.scope == "ticket" else "budget-hold"), block.reason, None, attempt_id
         if delivery.skills:
             store.record_attempt_skills(attempt_id, delivery.rows())
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
@@ -277,7 +313,8 @@ def _attempt_slot(
                 prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path, **skill_args
             )
         except Exception as exc:
-            store.finish_attempt(attempt_id, None, "error", None)
+            cost_usd, cost_source = budget.attempt_cost(cfg, None, member)  # unknown usage: estimated or unpriced
+            store.finish_attempt(attempt_id, None, "error", None, cost_usd=cost_usd, cost_source=cost_source)
             store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
             raise
         changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]
@@ -298,12 +335,15 @@ def _attempt_slot(
             else:
                 ok, verdict = roles.validate_artifact(role, result.final_text, context or None)
                 outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
+        cost_usd, cost_source = budget.attempt_cost(cfg, result.usage, member)
         store.finish_attempt(
             attempt_id,
             result.exit_code,
             outcome,
             result.usage,
             **({"failure_class": failure.failure_class} if failure else {}),
+            cost_usd=cost_usd,
+            cost_source=cost_source,
         )
         if failure is None:
             used[0] += 1

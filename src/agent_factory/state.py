@@ -638,7 +638,11 @@ class Store:
         usage: dict | None,
         *,
         failure_class: str | None = None,
+        cost_usd: float | None = None,
+        cost_source: str | None = None,
     ) -> None:
+        """Close an attempt. `cost_usd` and `cost_source` (`reported | priced | estimated | unpriced`, design 6.7)
+        are the normalised cost the budget meters add up."""
         with self._tx() as db:
             row = db.execute("SELECT * FROM attempts WHERE id = ?", (attempt_id,)).fetchone()
             if row is None:
@@ -646,20 +650,24 @@ class Store:
             if row["ended_at"] is not None:
                 raise ValueError(f"attempt {attempt_id} already finished")
             db.execute(
-                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ?, failure_class = ?"
-                " WHERE id = ?",
+                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ?, failure_class = ?,"
+                " cost_usd = ?, cost_source = ? WHERE id = ?",
                 (
                     to_iso(utcnow()),
                     exit_code,
                     outcome,
                     json.dumps(usage) if usage is not None else None,
                     failure_class,
+                    cost_usd,
+                    cost_source,
                     attempt_id,
                 ),
             )
             data: dict[str, Any] = {"attempt": attempt_id, "exit_code": exit_code, "outcome": outcome}
             if failure_class:
                 data["failure_class"] = failure_class
+            if cost_source:
+                data.update(cost_usd=cost_usd, cost_source=cost_source)
             self._log(db, row["ticket_id"], "attempt-finish", data)
 
     def attempts(self, ticket_id: str | None = None) -> list[dict[str, Any]]:
@@ -786,7 +794,14 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (RUN_LOCK, owner, self._pid, self._host, stamp, stamp),
             )
-            self._log(db, None, "lock-acquired", {"owner": owner, "pid": self._pid, "host": self._host})
+            # The last attempt id before this run: run budgets count attempts after it (timestamps have 1 s precision).
+            after = db.execute("SELECT COALESCE(MAX(id), 0) FROM attempts").fetchone()[0]
+            self._log(
+                db,
+                None,
+                "lock-acquired",
+                {"owner": owner, "pid": self._pid, "host": self._host, "after_attempt": int(after)},
+            )
             return True
 
     def heartbeat(self) -> None:

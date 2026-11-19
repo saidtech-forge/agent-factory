@@ -38,6 +38,7 @@ def root(tmp_path: Path) -> Path:
         shutil.copyfile(REPO / rel, tmp_path / rel)
     _strip_mermaid_tables(tmp_path)
     _pin_open_prs(tmp_path)
+    _reset_done_tasks(tmp_path, "C")
     return tmp_path
 
 
@@ -54,6 +55,16 @@ def _pin_open_prs(root: Path) -> None:
             block = re.sub(r"^pr = \d+\n", "", block, flags=re.M)
             body, sep, tail = block.partition("\n\n")
             blocks[index] = f"{body}\npr = {PINNED_PRS[part.group(1)]}{sep}{tail}"
+    (root / STATUS).write_text("[[part]]\n".join(blocks), encoding="utf-8", newline="\n")
+
+
+def _reset_done_tasks(root: Path, part_id: str) -> None:
+    """The tests reason about part C from scratch; its live `done_tasks` grow as the JEV tasks land."""
+    text = (root / STATUS).read_text(encoding="utf-8")
+    blocks = text.split("[[part]]\n")
+    for index, block in enumerate(blocks):
+        if re.match(rf'id = "{re.escape(part_id)}"\n', block):
+            blocks[index] = re.sub(r"^done_tasks = \[.*\]$", "done_tasks = []", block, flags=re.M)
     (root / STATUS).write_text("[[part]]\n".join(blocks), encoding="utf-8", newline="\n")
 
 

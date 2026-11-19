@@ -218,10 +218,25 @@ def sync_github(cfg: Any, store: Any, gh_client: Any) -> list[Any]:
         if ref in known:
             continue
         known.add(ref)
-        fresh.append(
-            store.create_ticket("github", ref, _issue_field(issue, "title") or "", _issue_field(issue, "body") or "")
+        ticket = store.create_ticket(
+            "github", ref, _issue_field(issue, "title") or "", _issue_field(issue, "body") or ""
         )
+        labels = issue_labels(issue)
+        if labels:
+            # JEV facts (design 6.2) read the requester's labels from this event; they are untrusted
+            store.event(ticket.id, "source.labels", {"labels": labels})
+        fresh.append(ticket)
     return fresh
+
+
+def issue_labels(issue: Any) -> list[str]:
+    """Label names of an issue as `gh issue list --json labels` returns them (objects with a name, or strings)."""
+    names = []
+    for label in _issue_field(issue, "labels") or []:
+        name = label.get("name") if isinstance(label, dict) else label
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return sorted(set(names))
 
 
 def _store(root: Path) -> Any:

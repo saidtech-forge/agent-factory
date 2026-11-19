@@ -149,6 +149,7 @@ class DecisionTable:
 
 @dataclass(frozen=True)
 class JevSettings:
+    enabled: bool = False  # true when the config has a [jev] table: forge then routes and decides through JEV
     default_template: str = "standard"
     on_ambiguous: str = "strictest"
     classifier: bool = False
@@ -205,6 +206,7 @@ class BudgetSettings:
     daily_usd: float = 50.0
     reserve_per_attempt_usd: float = 0.25
     unknown_attempt_usd: float | None = None
+    configured: bool = False  # true when the config has a [budget] table
 
 
 @dataclass(frozen=True)
@@ -435,6 +437,7 @@ def _budget(reader: Reader, data: dict) -> BudgetSettings:
         daily_usd=_number(reader, raw, "daily_usd", "budget", defaults.daily_usd, positive=True),
         reserve_per_attempt_usd=_number(reader, raw, "reserve_per_attempt_usd", "budget", 0.25),
         unknown_attempt_usd=_number(reader, raw, "unknown_attempt_usd", "budget", None),
+        configured="budget" in data,
     )
 
 
@@ -845,6 +848,7 @@ def _jev(reader: Reader, data: dict, ctx: _Context) -> JevSettings:
         for decision, table in _table(reader, raw, "decisions", "[jev.decisions]").items()
     }
     return JevSettings(
+        enabled="jev" in data,
         default_template=str(default_template),
         on_ambiguous=_choice(reader, raw, "on_ambiguous", "jev", ("strictest", "classifier"), "strictest"),
         classifier=reader.boolean(raw, "classifier", "jev", False),
