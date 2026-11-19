@@ -446,6 +446,37 @@ def routed_store(tmp_path, cfg, template: str):
     return store, store.get(t.id)
 
 
+def walk(store, ticket_id, *phases):
+    for phase in phases:
+        store.move(ticket_id, phase)
+
+
+def test_rerouting_past_review_reopens_review_and_signoff(cfg, tmp_path):
+    store, t = routed_store(tmp_path, cfg, "lean")
+    with store:
+        walk(store, t.id, "plan", "implement", "verify", "review", "signoff", "land")
+        joined = jev.reroute(cfg, store, store.get(t.id), "critical")
+        current = store.get(t.id)
+        assert current.phase == "review" and joined["effective"]["signoff"] == "council"
+        moves = [(e["data"]["from"], e["data"]["to"]) for e in store.events(t.id, "move")][-2:]
+        assert moves == [("land", "needs-owner"), ("needs-owner", "review")]
+        assert "rerouted to critical: review and signoff run again" in current.note
+        jev.reroute(cfg, store, current, "critical")  # same gates: nothing to reopen
+        assert store.get(t.id).phase == "review"
+        walk(store, t.id, "signoff", "land", "landed")
+        with pytest.raises(ValueError, match="cannot be rerouted"):
+            jev.reroute(cfg, store, store.get(t.id), "critical")
+
+
+def test_rerouting_a_ticket_waiting_to_land_reopens_review(cfg, tmp_path):
+    store, t = routed_store(tmp_path, cfg, "lean")
+    with store:
+        walk(store, t.id, "plan", "implement", "verify", "review", "signoff")
+        store.move(t.id, "needs-owner", "merge conflict", resume_phase="land")
+        jev.reroute(cfg, store, store.get(t.id), "standard")
+        assert store.get(t.id).phase == "review"
+
+
 def test_reroute_refuses_a_looser_template_without_force(cfg, tmp_path):
     store, t = routed_store(tmp_path, cfg, "standard")
     with store:

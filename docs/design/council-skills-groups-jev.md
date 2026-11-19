@@ -641,8 +641,10 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
   `override`), upgrade marker, budget bar (USD and attempts, with `estimated` share shaded).
 - CLI: `forge route <ticket> [--explain]` (facts, candidates, rule that fired), `forge reroute <ticket> --template T`
   (owner override: without `--force` only to a lower-order template, applied as a join (6.6); `--force` replaces the
-  route; event `route.override`), `forge budget [<ticket>]
-  [--add USD]`.
+  route; event `route.override`; a ticket in `signoff` or `land`, or waiting in `needs-owner` to resume one of them,
+  goes back to `review` when the new route changes its panel, signoff or reviewer and signer weights, because
+  approvals given under the old route do not count for the new one; a landed or declined ticket cannot be
+  rerouted), `forge budget [<ticket>] [--add USD]`.
 - Data model: `tickets.route TEXT` (JSON resolved route snapshot, 6.4 rule 8), `tickets.budget TEXT` (JSON limits), both added to
   `UPDATE_FIELDS`. Artifact `route.md`: `VERDICT: ROUTE template=lean source=rules` + facts, per-role weights and the
   matching rule. Events `route.decided`,
