@@ -371,6 +371,22 @@ def test_running_attempts_hold_a_reservation(tmp_path):
         assert budget.ticket_meter(store, t.id).running == 2
 
 
+def test_a_run_hold_latches_for_the_rest_of_the_run(tmp_path):
+    cfg = parse_config(tmp_path, "[budget]\nrun_usd = 0.3\nreserve_per_attempt_usd = 0.25\n")
+    with Store(tmp_path, max_cycles=3) as store:
+        assert store.acquire_run_lock("test")
+        a, b = (store.create_ticket("adhoc", str(n), "t", "b") for n in (1, 2))
+        assert budget.preflight(cfg, store, a) is None
+        running = store.start_attempt(a.id, "implementer", "fake", None)
+        assert budget.preflight(cfg, store, b).scope == "run"  # A's reservation holds the run
+        store.finish_attempt(running, 0, "invalid", None, cost_usd=0.01, cost_source="reported")
+        held = budget.preflight(cfg, store, a)  # A's retry: the reservation is released, the hold is not
+        assert held is not None and held.scope == "run"
+        store.release_run_lock()
+        assert store.acquire_run_lock("next run")
+        assert budget.preflight(cfg, store, a) is None  # a new run starts unheld
+
+
 def test_attempt_cost_sources(tmp_path):
     cfg = parse_config(tmp_path, "")
     priced = SimpleNamespace(price={"input_per_mtok": 2.0, "output_per_mtok": 8.0})

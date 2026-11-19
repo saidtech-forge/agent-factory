@@ -28,6 +28,9 @@ MAY_BE_UNPRICED = ("codex", "command", "hermes")
 # Preflight and start_attempt run under this lock, so parallel reviewers and tickets of one `forge run` (the run lock
 # allows one runner per project) are admitted one at a time and each sees the attempts admitted before it.
 ADMISSION = threading.Lock()
+# A run or daily hold latches for the rest of the run (keyed by database, run owner and start): an attempt that finishes
+# cheaply releases its reservation, and that must not reopen admissions for retries or fallbacks of a held run.
+LATCHED: dict[tuple[str, str, str], Block] = {}
 
 
 @dataclass(frozen=True)
@@ -140,7 +143,19 @@ def preflight(cfg: Any, store: Any, ticket: Any, now: datetime | None = None) ->
     held = meter.usd + meter.running * reserve
     if held + reserve > limits.usd:
         return Block("ticket", f"budget exhausted: ${held:.2f} of ${limits.usd:.2f}")
-    run_spent = spent_since(store, run_started_at(store), reserve)
+    started = run_started_at(store)
+    lock = store.lock_info() or {}
+    key = (str(store.db_path), str(lock.get("owner")), str(lock.get("acquired_at"))) if started else None
+    if key in LATCHED:
+        return LATCHED[key]
+    block = _run_block(store, caps, started, now, reserve)
+    if block is not None and key is not None:
+        LATCHED[key] = block
+    return block
+
+
+def _run_block(store: Any, caps: Any, started: datetime | None, now: datetime, reserve: float) -> Block | None:
+    run_spent = spent_since(store, started, reserve)
     if run_spent + reserve > caps.run_usd:
         return Block("run", f"run budget exhausted: ${run_spent:.2f} of ${caps.run_usd:.2f} this run")
     day_spent = spent_since(store, now - timedelta(hours=24), reserve)
