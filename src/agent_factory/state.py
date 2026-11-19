@@ -716,6 +716,53 @@ class Store:
             ).fetchone()
         return row["last_member"] if row else None
 
+    # -- skill search -----------------------------------------------------------------------------------------
+
+    _SKILL_COLUMNS = (
+        "name", "source", "path", "description", "tags", "related", "sha256", "size", "mtime", "shadowed_by",
+    )  # fmt: skip
+
+    def replace_skills_index(self, rows: Iterable[dict[str, Any]], data: dict[str, Any]) -> None:
+        """Replace the whole skill index in one transaction; logs `skills.indexed` with `data` (counts, digest)."""
+        stamp = to_iso(utcnow())
+        with self._tx() as db:
+            db.execute("DELETE FROM skills_index")
+            db.executemany(
+                "INSERT INTO skills_index (name, source, path, description, tags, related, sha256, size, mtime,"
+                " shadowed_by, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [tuple(row.get(c) for c in self._SKILL_COLUMNS) + (stamp,) for row in rows],
+            )
+            self._log(db, None, "skills.indexed", data)
+
+    def skills_index(self) -> list[dict[str, Any]]:
+        with self._mutex:
+            rows = self._db.execute("SELECT * FROM skills_index ORDER BY name, source").fetchall()
+        return [dict(row) for row in rows]
+
+    def record_attempt_skills(self, attempt_id: int, rows: Iterable[dict[str, Any]]) -> None:
+        """The skills one attempt received (name, source, sha256, delivery, rank, score)."""
+        with self._tx() as db:
+            db.executemany(
+                "INSERT INTO attempt_skills (attempt_id, name, source, sha256, delivery, rank, score)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (attempt_id, r["name"], r["source"], r["sha256"], r["delivery"], r.get("rank"), r.get("score"))
+                    for r in rows
+                ],
+            )
+
+    def attempt_skills(self, ticket_id: str | None = None) -> list[dict[str, Any]]:
+        """Skill rows joined with their attempt (role, runtime, outcome), oldest attempt first."""
+        query = (
+            "SELECT s.*, a.ticket_id, a.role, a.runtime, a.model, a.member, a.outcome FROM attempt_skills s"
+            " JOIN attempts a ON a.id = s.attempt_id WHERE (?1 IS NULL OR a.ticket_id = ?1)"
+            " ORDER BY s.attempt_id, s.rank, s.name"
+        )
+        wanted = self.normalize_id(ticket_id) if ticket_id is not None else None
+        with self._mutex:
+            rows = self._db.execute(query, (wanted,)).fetchall()
+        return [dict(row) for row in rows]
+
     # -- run lock ---------------------------------------------------------------------------------------------
 
     def _lock_is_stale(self, row: sqlite3.Row, now: datetime) -> bool:

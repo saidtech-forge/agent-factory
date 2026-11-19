@@ -6,7 +6,8 @@ Two verified headless forms exist:
 - `hermes [-p PROFILE] chat --oneshot -Q --query-file F --in DIR`: prompt from a file, no usage report.
 The adapter uses the one-shot form when the prompt can travel safely as argv (real executable, not a cmd.exe shim,
 and under the Windows command-line limit), otherwise the query-file form. Hermes has no read-only switch, so
-read-only roles rely on the before/after snapshot check in agent.py.
+read-only roles rely on the before/after snapshot check in agent.py. With `[runtimes.hermes] native_skills = true`
+skills from the `hermes` source are preloaded with `--skills` instead of being copied into the prompt.
 """
 
 from __future__ import annotations
@@ -62,6 +63,9 @@ class HermesRuntime(Adapter):
         tail = [*self.capability_args(capability)]
         if model:
             tail += ["-m", model]
+        if self.native_skills:
+            # verified 2026-11-19: `--skills a,b` preloads them; an unknown name exits 1 with `unknown_skill`
+            tail += ["--skills", ",".join(self.native_skills)]
         if self.use_argv_prompt(exe, prompt):
             usage_path = prompt_path.with_name(prompt_path.name.replace(".prompt.md", ".usage.json"))
             usage_path.unlink(missing_ok=True)

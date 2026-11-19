@@ -276,9 +276,10 @@ class Runtime(Protocol):
     name: str
     def available(self) -> tuple[bool, str]        # binary found + version string
     def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
-            timeout_s: int, log_path: Path) -> AgentResult
+            timeout_s: int, log_path: Path, *, native_skills=(), skills_text=None) -> AgentResult
 def get_runtime(cfg, name) -> Runtime
-# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle, settings=None, *, member=None, skills=None, seat=None)
+# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle, settings=None, *, member=None, skills=None, seat=None,
+#                          verdict_context=None, data_sections=())   # skills=None: skill search selects
 #                          -> tuple[str, str]   # (outcome ok|invalid|violation|timeout, verdict)
 # orchestrator.py [runtime]  def run(cfg, once=False, ticket=None, concurrency=None) -> int   # exit codes per §8
 
