@@ -219,7 +219,12 @@ class Orchestrator:
             self.say(f"[{ticket_id}] stopped pid {pid} ({marker.name}) left running by an earlier run")
         for attempt in self.main_store.attempts():
             if attempt.get("ended_at") is None:
-                self.main_store.finish_attempt(attempt["id"], None, "interrupted", None)
+                # Its usage died with the runner: price it like any attempt without usage (6.7), so the
+                # configured `unknown_attempt_usd` still counts and an unpriced one is reported as such.
+                cost_usd, cost_source = budget.attempt_cost(self.cfg, None)
+                self.main_store.finish_attempt(
+                    attempt["id"], None, "interrupted", None, cost_usd=cost_usd, cost_source=cost_source
+                )
                 self.say(
                     f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "
                     "earlier run; its step is redone"
