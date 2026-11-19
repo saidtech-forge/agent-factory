@@ -401,7 +401,10 @@ class Orchestrator:
             risk, surfaces = roles.triage_fields(text)
             ticket = store.update(ticket.id, risk=risk, surfaces=surfaces)
             if jev.enabled(self.cfg):
-                route = jev.decide_route(self.cfg, store, ticket, text)
+                try:
+                    route = jev.decide_route(self.cfg, store, ticket, text)
+                except jev.RoleFailed as failed:
+                    return self.failed_role(store, ticket, failed.role, failed.outcome, failed.detail)
                 self.say(f"[{ticket.id}] JEV route {route['template']} ({route['source']})")
             return self.advance_to(store, ticket, "plan", note=f"accepted, risk {risk}")
         self.notify(ticket, text)

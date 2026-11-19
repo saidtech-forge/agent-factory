@@ -325,6 +325,24 @@ def test_property_upgrades_stop_within_the_bound_and_never_lower_scrutiny(tmp_pa
         assert orders == sorted(orders, reverse=True)  # every hop goes stricter: no downgrade path
 
 
+def test_inherited_limits_are_frozen_in_the_snapshot(tmp_path):
+    text = "[jev]\ndefault_template = 'a'\n[jev.templates.a]\norder = 5\nupgrade_if = { lines_changed = 1 }\n"
+    text += "upgrade_to = 'b'\n[jev.templates.b]\norder = 1\n"
+    before = parse_config(tmp_path, text)
+    snap = jev.build_snapshot(before, jev.Choice("a", "rules"), facts())
+    assert (
+        snap["templates"]["b"]["budget"] == {"usd": 3.0, "attempts": 60} and snap["templates"]["b"]["max_cycles"] == 3
+    )
+    edited = parse_config(
+        tmp_path, "[defaults]\nmax_cycles = 1\n[budget]\nticket_usd = 0.5\nticket_attempts = 5\n" + text
+    )
+    _, effective, hops = jev.upgrade_hops(snap, Diffstat(5, 1, ("x",)))
+    assert hops and jev.ticket_fields(edited, SimpleNamespace(budget=None), effective) == {
+        "budget": {"usd": 3.0, "attempts": 60},
+        "max_cycles": 3,
+    }
+
+
 # ---------------------------------------------------------------- J5 cost and limits
 
 
@@ -339,6 +357,18 @@ def test_budget_defaults_and_overrides(tmp_path):
     assert budget.ticket_limits(project, plain) == budget.Limits(1.5, 60)
     routed = SimpleNamespace(budget={"usd": 1.0, "attempts": 12, "added_usd": 0.5})
     assert budget.ticket_limits(project, routed) == budget.Limits(1.5, 12)
+
+
+def test_running_attempts_hold_a_reservation(tmp_path):
+    cfg = parse_config(tmp_path, "[budget]\nticket_usd = 0.6\nreserve_per_attempt_usd = 0.25\n")
+    with Store(tmp_path, max_cycles=3) as store:
+        t = store.create_ticket("adhoc", "1", "t", "b")
+        for _ in range(2):
+            assert budget.preflight(cfg, store, t) is None
+            store.start_attempt(t.id, "reviewer-tests", "fake", None)  # still running: its cost is unknown
+        block = budget.preflight(cfg, store, t)
+        assert block == budget.Block("ticket", "budget exhausted: $0.50 of $0.60")
+        assert budget.ticket_meter(store, t.id).running == 2
 
 
 def test_attempt_cost_sources(tmp_path):

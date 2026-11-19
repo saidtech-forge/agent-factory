@@ -242,13 +242,14 @@ def _attempt_slot(
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
     while used[0] < call.max_attempts:
-        if enforce:
-            block = budget.preflight(cfg, store, ticket)
-            if block is not None:
-                store.event(ticket.id, "budget.blocked", {"role": role, "scope": block.scope, "reason": block.reason})
-                return ("budget" if block.scope == "ticket" else "budget-hold"), block.reason, None, attempt_id
         before = _snapshots(watched)
-        attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
+        with budget.ADMISSION:  # preflight and start are one step: parallel attempts see each other's reservation
+            block = budget.preflight(cfg, store, ticket) if enforce else None
+            if block is None:
+                attempt_id = store.start_attempt(ticket.id, role, runtime.name, settings.model, **recorded)
+        if block is not None:
+            store.event(ticket.id, "budget.blocked", {"role": role, "scope": block.scope, "reason": block.reason})
+            return ("budget" if block.scope == "ticket" else "budget-hold"), block.reason, None, attempt_id
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
         try:
             result = runtime.run(

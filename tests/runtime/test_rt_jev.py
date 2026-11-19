@@ -239,6 +239,35 @@ def test_a_budget_hold_ends_a_waiting_run_instead_of_spinning(project):
     assert result == [EXIT_WAITING] and store.attempts(due.id) == []
 
 
+def test_parallel_reviewers_are_admitted_one_at_a_time_against_the_attempt_limit(project):
+    extra = GROUPS.replace("[council]\n", "") + (
+        "[jev]\ndefault_template = 'wide'\n[jev.templates.wide]\norder = 1\n"
+        "panel_extra = ['reviewer-tests', 'reviewer-security', 'reviewer-experience']\n"
+        "budget = { attempts = 4 }\n"
+    )
+    code, store, ticket, _ = run(project, {"implementer": [GOOD]}, extra, title="Add feature")
+    assert ticket.phase == "needs-owner" and "budget exhausted: 4 of 4 attempts" in ticket.note
+    assert len(store.attempts(ticket.id)) == 4  # triage, plan, implement and exactly one of four reviewers
+    blocked = [e["data"]["role"] for e in store.events(ticket.id, "budget.blocked")]
+    assert len(blocked) == 3
+
+
+def test_a_router_violation_is_not_swallowed(project):
+    text = config_text(project, {"router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}, TIED)
+    cfg = parse_config(project, text)
+    deps = make_deps(3)
+    store = deps.Store(project)
+    ticket = store.create_ticket("adhoc", "1", "Something", "body")
+    (project.parent / "fake-agent" / "scenario.json").write_text(
+        json.dumps({"triager": [LOW], "router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}),
+        encoding="utf-8",
+    )
+    Orchestrator(cfg, deps, 1, None).run(once=True)
+    current = store.get(ticket.id)
+    assert current.phase == "needs-owner" and current.route is None
+    assert "router attempt failed (violation)" in current.note
+
+
 def test_a_daily_cap_counts_earlier_runs(project):
     extra = "[jev]\n[budget]\ndaily_usd = 2.0\nunknown_attempt_usd = 1.0\n"
     store = make_deps(3).Store(project)

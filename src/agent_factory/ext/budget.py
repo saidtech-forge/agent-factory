@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,9 @@ COST_KEYS = ("cost_usd", "total_cost_usd", "cost")
 # Adapters whose CLI may finish without a reported cost (design 2: Codex reports tokens only, a command template
 # reports what its `usage` parser finds, Hermes `--query-file` reports nothing).
 MAY_BE_UNPRICED = ("codex", "command", "hermes")
+# Preflight and start_attempt run under this lock, so parallel reviewers and tickets of one `forge run` (the run lock
+# allows one runner per project) are admitted one at a time and each sees the attempts admitted before it.
+ADMISSION = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,7 @@ class Meter:
     usd: float
     unpriced: int = 0
     estimated_usd: float = 0.0
+    running: int = 0  # started, not finished: each holds `reserve_per_attempt_usd` until its cost is known
 
 
 @dataclass(frozen=True)
@@ -90,6 +95,7 @@ def ticket_meter(store: Any, ticket_id: str) -> Meter:
         estimated_usd=round(
             sum(row.get("cost_usd") or 0.0 for row in rows if row.get("cost_source") == "estimated"), 6
         ),
+        running=sum(1 for row in rows if row.get("ended_at") is None),
     )
 
 
@@ -108,19 +114,21 @@ def run_started_at(store: Any) -> datetime | None:
     return from_iso(lock["acquired_at"]) if lock else None
 
 
-def spent_since(store: Any, since: datetime | None) -> float:
+def spent_since(store: Any, since: datetime | None, reserve: float = 0.0) -> float:
+    """USD of the attempts since `since`; attempts still running count at `reserve` each (released on finish)."""
     if since is None:
         return 0.0
     total = 0.0
     for row in store.attempts():
         stamp = row.get("ended_at") or row.get("started_at")
         if stamp and from_iso(stamp) >= since:
-            total += row.get("cost_usd") or 0.0
+            total += reserve if row.get("ended_at") is None else (row.get("cost_usd") or 0.0)
     return round(total, 6)
 
 
 def preflight(cfg: Any, store: Any, ticket: Any, now: datetime | None = None) -> Block | None:
-    """Refuse an attempt that would cross a limit (checked before every attempt, retries and fallbacks included)."""
+    """Refuse an attempt that would cross a limit (checked before every attempt, retries and fallbacks included).
+    Call it under `ADMISSION` together with `start_attempt`; running attempts hold a reservation each."""
     now = now or utcnow()
     caps = cfg.budget
     ticket = store.get(ticket.id)
@@ -129,12 +137,13 @@ def preflight(cfg: Any, store: Any, ticket: Any, now: datetime | None = None) ->
     if meter.attempts >= limits.attempts:
         return Block("ticket", f"budget exhausted: {meter.attempts} of {limits.attempts} attempts")
     reserve = caps.reserve_per_attempt_usd
-    if meter.usd + reserve > limits.usd:
-        return Block("ticket", f"budget exhausted: ${meter.usd:.2f} of ${limits.usd:.2f}")
-    run_spent = spent_since(store, run_started_at(store))
+    held = meter.usd + meter.running * reserve
+    if held + reserve > limits.usd:
+        return Block("ticket", f"budget exhausted: ${held:.2f} of ${limits.usd:.2f}")
+    run_spent = spent_since(store, run_started_at(store), reserve)
     if run_spent + reserve > caps.run_usd:
         return Block("run", f"run budget exhausted: ${run_spent:.2f} of ${caps.run_usd:.2f} this run")
-    day_spent = spent_since(store, now - timedelta(hours=24))
+    day_spent = spent_since(store, now - timedelta(hours=24), reserve)
     if day_spent + reserve > caps.daily_usd:
         return Block("day", f"daily budget exhausted: ${day_spent:.2f} of ${caps.daily_usd:.2f} in 24 h")
     return None

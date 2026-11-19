@@ -21,7 +21,7 @@ from typing import Any
 
 from agent_factory import roles
 from agent_factory.ext import groups, vocab
-from agent_factory.ext.settings import GroupSettings, JevSettings, Template
+from agent_factory.ext.settings import BudgetSettings, GroupSettings, JevSettings, Template
 
 OUTSIDE_ROUTE = ("triager", "router", "skill-ranker")  # run before or outside the route: always [jev.weight]
 FLOOR_HEAVY = ("planner", "signer", "council")
@@ -42,6 +42,15 @@ PREFIX_TYPES = {
     "perf": "perf",
 }
 ROUTE_ARTIFACT = "route.md"
+DEFAULT_MAX_CYCLES = 3
+
+
+class RoleFailed(RuntimeError):
+    """An optional JEV agent call broke a rule that must not be swallowed (a read-only violation)."""
+
+    def __init__(self, role: str, outcome: str, detail: str) -> None:
+        super().__init__(f"{role} attempt failed ({outcome}): {detail}")
+        self.role, self.outcome, self.detail = role, outcome, detail
 
 
 class MissingGroup(LookupError):
@@ -222,9 +231,18 @@ def role_weight(jev: JevSettings, template: Template, role: str, facts: Facts) -
     return weight
 
 
-def template_entry(jev: JevSettings, template: Template, facts: Facts) -> dict[str, Any]:
-    """Everything later steps read from a template, resolved for this ticket (one entry of the route snapshot)."""
+def template_entry(
+    jev: JevSettings, template: Template, facts: Facts, caps: Any = None, max_cycles: int | None = None
+) -> dict[str, Any]:
+    """Everything later steps read from a template, resolved for this ticket (one entry of the route snapshot).
+    Limits a template leaves out are resolved here from `caps` (`[budget]`) and `max_cycles` (`[defaults]`), so a
+    later config edit cannot change them for an in-flight ticket."""
     upgrade_if = {key: list(value) if isinstance(value, tuple) else value for key, value in template.upgrade_if.items()}
+    caps = caps or BudgetSettings()
+    budget = {
+        "usd": float(template.budget.get("usd", caps.ticket_usd)),
+        "attempts": int(template.budget.get("attempts", caps.ticket_attempts)),
+    }
     return {
         "order": template.order,
         "groups": dict(template.groups),
@@ -232,8 +250,9 @@ def template_entry(jev: JevSettings, template: Template, facts: Facts) -> dict[s
         "signoff": template.signoff,
         "weights": {role: role_weight(jev, template, role, facts) for role in roles.ROLES},
         "skills_max": template.skills_max,
-        "budget": dict(template.budget),
-        "max_cycles": template.max_cycles,
+        "budget": budget,
+        "max_cycles": template.max_cycles or max_cycles or DEFAULT_MAX_CYCLES,
+        "budget_source": "template" if template.budget else "caps",
         "upgrade_if": upgrade_if,
         "upgrade_to": template.upgrade_to,
     }
@@ -273,7 +292,8 @@ def build_snapshot(cfg: Any, choice: Choice, facts: Facts) -> dict[str, Any]:
     while name is not None and name not in chain:
         chain.append(name)
         name = template_of(jev, name).upgrade_to
-    templates = {item: template_entry(jev, template_of(jev, item), facts) for item in chain}
+    caps, cycles = getattr(cfg, "budget", None), getattr(cfg, "max_cycles", None)
+    templates = {item: template_entry(jev, template_of(jev, item), facts, caps, cycles) for item in chain}
     snapshot: dict[str, Any] = {
         "version": 1,
         "template": choice.template,
@@ -291,7 +311,8 @@ def build_snapshot(cfg: Any, choice: Choice, facts: Facts) -> dict[str, Any]:
 
 
 def ticket_fields(cfg: Any, ticket: Any, effective: Mapping[str, Any]) -> dict[str, Any]:
-    """`tickets.budget` and `tickets.max_cycles` for a route; an owner's `forge budget --add` is kept."""
+    """`tickets.budget` and `tickets.max_cycles` from a route's resolved limits; an owner's `forge budget --add` is
+    kept. (The config is read only for snapshots recorded before limits were resolved.)"""
     caps = cfg.budget
     limits = effective.get("budget") or {}
     previous = getattr(ticket, "budget", None) or {}
@@ -516,6 +537,8 @@ def classify(cfg: Any, store: Any, ticket: Any, facts: Facts, choice: Choice) ->
         context={"templates": list(choice.tied)},
         max_attempts=1,
     )
+    if outcome == "violation":  # the checkout is no longer trustworthy: never route on as if nothing happened
+        raise RoleFailed("router", outcome, verdict)
     if outcome == "ok" and verdict == "ROUTE":
         text = (Path(store.artifact_dir(ticket.id)) / roles.artifact_name("router", cycle)).read_text(encoding="utf-8")
         _, fields = roles.parse_verdict(text)
