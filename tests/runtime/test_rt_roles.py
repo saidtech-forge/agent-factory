@@ -21,6 +21,9 @@ GOOD = {
     "reviewer-security": "VERDICT: PASS\n\nNo issues.",
     "reviewer-experience": "VERDICT: PASS\n\nNo visual evidence available; judged from code.",
     "signer": "VERDICT: ESCALATE\n\nNeeds a product decision.",
+    "council": "VERDICT: APPROVE persona=qa-lead\n\nEvery AC has a test.",
+    "router": "VERDICT: DECIDE value=proceed\n\nThe request is complete.",
+    "skill-ranker": "VERDICT: SKILLS picks=none\n\nNo candidate helps.",
 }
 
 
@@ -68,7 +71,7 @@ def test_triage_fields():
 
 
 def test_artifact_names():
-    assert [roles.artifact_name(r, 2) for r in roles.ROLES] == [
+    assert [roles.artifact_name(r, 2) for r in roles.LIFECYCLE_ROLES] == [
         "triage.md",
         "plan.md",
         "build-2.md",
@@ -78,6 +81,10 @@ def test_artifact_names():
         "review-2-experience.md",
         "signoff.md",
     ]
+    assert [roles.artifact_name(r, 2) for r in ("router", "skill-ranker")] == ["router-2.md", "skill-ranker-2.md"]
+    assert roles.artifact_name("council", 2, seat="qa-lead") == "council-2-qa-lead.md"
+    with pytest.raises(ValueError, match="seat"):
+        roles.artifact_name("council", 2)
 
 
 class T:
