@@ -95,6 +95,10 @@ _READS = {
     "jev_decisions": "SELECT * FROM jev_decisions ORDER BY id",
     "attempt_skills": "SELECT * FROM attempt_skills ORDER BY attempt_id, rank, name",
     "verdict_events": "SELECT data FROM events WHERE kind = 'attempt.ok' ORDER BY id",
+    "connector_events": (
+        "SELECT ticket_id, ts, kind, data FROM events"
+        " WHERE kind LIKE 'connector.%' OR kind IN ('owner.remote-decision', 'route.connector') ORDER BY id"
+    ),
 }
 JEV_WINDOWS = (7, 30)
 GROUP_WINDOW = timedelta(days=7)
@@ -272,8 +276,49 @@ def _skills(attempts: list[dict[str, Any]], skill_rows: list[dict[str, Any]], ev
     return sorted(out.values(), key=lambda e: (-e["attempts"], e["name"]))
 
 
+def _connector(cfg: Any, events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Connector panel (design 9, task M6): fallbacks per use, the circuit, the outbox and remote decisions."""
+    found = (getattr(cfg, "connectors", None) or {}).get("mahmoud-os") if cfg is not None else None
+    rows = [{**e, "data": _usage(e.get("data"))} for e in events]
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_kind.setdefault(row["kind"], []).append(row)
+    fallbacks: dict[str, int] = {}
+    for row in by_kind.get("connector.fallback", []):
+        fallbacks[str(row["data"].get("use"))] = fallbacks.get(str(row["data"].get("use")), 0) + 1
+    ids = {kind: {str(r["data"].get("id")) for r in by_kind.get(f"connector.{kind}", [])} for kind in
+           ("queued", "delivered", "abandoned")}  # fmt: skip
+    last = (by_kind.get("connector.fallback") or [None])[-1]
+    circuit = (by_kind.get("connector.circuit") or [None])[-1]
+    skills = (by_kind.get("connector.skills") or [None])[-1]
+    routes = [r["data"] for r in by_kind.get("route.connector", [])]
+    return {
+        "configured": found is not None,
+        "enabled": bool(found and found.enabled),
+        "base_url": found.base_url if found is not None else None,
+        "use": list(found.use) if found is not None else [],
+        "fallbacks": fallbacks,
+        "last_fallback": {"ts": last["ts"], "ticket": last["ticket_id"], **last["data"]} if last else None,
+        "circuit_opened": {"ts": circuit["ts"], **circuit["data"]} if circuit else None,
+        "outbox": {
+            "pending": len(ids["queued"] - ids["delivered"] - ids["abandoned"]),
+            "delivered": len(ids["delivered"]),
+            "abandoned": len(ids["abandoned"]),
+        },
+        "routes": {
+            "accepted": sum(1 for r in routes if r.get("accepted")),
+            "ignored": sum(1 for r in routes if not r.get("accepted")),
+        },
+        "skills": skills["data"].get("count") if skills else None,
+        "remote_decisions": [
+            {"ts": r["ts"], "ticket": r["ticket_id"], "status": r["data"].get("status"), "to": r["data"].get("to")}
+            for r in by_kind.get("owner.remote-decision", [])
+        ],
+    }
+
+
 def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
-    name = "events" if table == "verdict_events" else table
+    name = "events" if table in ("verdict_events", "connector_events") else table
     exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
     return [dict(r) for r in conn.execute(_READS[table])] if exists else []
 
@@ -288,6 +333,7 @@ def snapshot(root: Path) -> dict[str, Any]:
     decisions: list[dict[str, Any]] = []
     skill_rows: list[dict[str, Any]] = []
     verdict_events: list[dict[str, Any]] = []
+    connector_events: list[dict[str, Any]] = []
     if db.is_file():
         conn = open_db_readonly(db)
         try:
@@ -295,6 +341,7 @@ def snapshot(root: Path) -> dict[str, Any]:
             health = _rows(conn, "member_health")
             decisions = _rows(conn, "jev_decisions")
             skill_rows, verdict_events = _rows(conn, "attempt_skills"), _rows(conn, "verdict_events")
+            connector_events = _rows(conn, "connector_events")
         finally:
             conn.close()
     cfg = _config(Path(root))
@@ -368,6 +415,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "groups": _groups(Path(root), health, [_attempt(row) for row in attempts], datetime.now(UTC)),
         "jev": _jev_panel(decisions, datetime.now(UTC)),
         "skills": _skills(attempts, skill_rows, verdict_events),
+        "connector": _connector(cfg, connector_events),
         "totals": {
             "tickets": len(cards),
             "attempts": len(all_runs),

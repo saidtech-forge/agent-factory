@@ -314,6 +314,42 @@ def check_skills(cfg: Any) -> list[Check]:
     return checks
 
 
+def check_connector(cfg: Any) -> list[Check]:
+    """The optional Mahmoud OS connector (design 9.2), checked offline. Only WARNs: a connector problem makes forge
+    fall back to its built-ins, it never blocks a run. `forge connector test` probes the API itself."""
+    found = (getattr(cfg, "connectors", None) or {}).get("mahmoud-os")
+    if found is None or not found.enabled:
+        return []
+    from urllib.parse import urlsplit
+
+    from agent_factory.connectors.base import read_token
+
+    name = "mahmoud-os"
+    where = f"${found.token_env}" + (f" or keyring service {found.token_keyring!r}" if found.token_keyring else "")
+    checks = []
+    if read_token(found.token_env, found.token_keyring) is None:
+        checks.append(_warn(name, f"no token in {where}: every connector call falls back to the built-ins"))
+    else:
+        checks.append(_ok(name, f"enabled ({found.base_url}); token from {where}; use {', '.join(found.use)}"))
+    parts = urlsplit(found.base_url or "")
+    if parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+        checks.append(_warn(name, f"{found.base_url} is plain http: the token would travel unencrypted"))
+    if found.token_keyring:
+        try:
+            import keyring  # noqa: F401
+        except ImportError:
+            checks.append(_warn(name, "token_keyring is set but the `keyring` package is not installed"))
+    skill_sources = getattr(getattr(cfg, "skills", None), "sources", ()) or ()
+    if "skills" in found.use and "mahmoud-os" not in skill_sources:
+        checks.append(_warn(name, 'use has "skills" but [skills] sources does not list "mahmoud-os"'))
+    if "allowance" in found.use and not found.ledger_id:
+        checks.append(_warn(name, 'use has "allowance" but [connectors.mahmoud-os.allowance] ledger_id is not set'))
+    jev_on = bool(getattr(getattr(cfg, "jev", None), "enabled", False))
+    if "jev" in found.use and found.workflow_template and not jev_on:
+        checks.append(_warn(name, "workflow_template is set but JEV routing is off, so it is never used"))
+    return checks
+
+
 def check_shell(cfg: Any) -> Check:
     shell = resolve_shell(getattr(cfg, "shell", None))
     if shell:
@@ -489,6 +525,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_budget(cfg)
         checks += check_jev(cfg)
         checks += check_skills(cfg)
+        checks += check_connector(cfg)
         checks.append(check_shell(cfg))
         if run_checks:
             checks += run_verify_checks(cfg)
