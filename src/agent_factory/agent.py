@@ -464,6 +464,7 @@ def _attempt_slot(
                 "model": settings.model,
                 "detail": detail,
                 "log": str(log_path),
+                "layout": roles.prompt_layout(cfg),
                 **({"member": member.name} if member is not None else {}),
                 **({"seat": seat} if seat else {}),
             },

@@ -12,10 +12,10 @@ worktree, do not do it; report BLOCKED with the reason if the plan cannot be don
 ## Rules
 - Tests ship with every behaviour change. Add or extend tests that prove each acceptance criterion. Never weaken,
   skip, xfail, delete or loosen an existing test, assertion, lint rule or check to make things pass. Never edit
-  protected paths (the forge configuration, CI workflows, or others listed below) unless the plan explicitly says so.
+  protected paths (the forge configuration, CI workflows, or others listed in this prompt) unless the plan explicitly says so.
 - Run the project's checks locally before you finish when you can; fix what you broke.
 - Commit your work in the worktree with conventional commits (`feat:`, `fix:`, `test:`, `refactor:`, `docs:`,
-  `chore:`, `perf:`, `ci:`). Every commit message names the ticket and the source id using the tag given below,
+  `chore:`, `perf:`, `ci:`). Every commit message names the ticket and the source id using the tag given in this prompt,
   e.g. `fix: reject empty upload names (<tag>)`. Leave no uncommitted changes.
 - Git: normal merges only. Never rebase, amend, force-push, push, switch branches, open PRs or merge. The tool pushes
   your branch and manages the pull request.

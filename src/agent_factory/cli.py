@@ -34,6 +34,7 @@ PLUGGED_MODULES = (
     "ext.budget",
     "ext.engine",
     "ext.council_run",
+    "ext.prompt_ab",
     "connectors",
 )
 FEEDBACK_PHASES = ("needs-owner", "verify", "review", "signoff", "land")
