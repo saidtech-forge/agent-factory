@@ -102,6 +102,21 @@ runtime = "hermes"
 profile = "solution-architect"
 ```
 
+Prompt layout (`[prompts] layout`, owner decision W8). Every prompt fences requester text, artifacts, the diff and
+reference skills between `<<<BEGIN <LABEL>-<nonce>>>>` / `<<<END <LABEL>-<nonce>>>>` markers. The nonce is
+HMAC-SHA256 over the ticket id and cycle with a local secret (`.forge/state/prompt-nonce.key`, created on first use),
+so it is the same for every call of one cycle and unknown to requesters; every copy of it inside fenced data is
+redacted. `persona-first` (default) puts the role template, a council seat's persona and the skills before the data.
+`shared-prefix` puts a fixed preamble, the project rules and the ticket pack first and the role, persona, skills and a
+restated output format last, so the reviewers of a cycle and the seats of a council round send a byte-identical
+prefix that the runtimes' prompt caches can reuse; council round 2 then reads ballot summaries. Measure both on your
+runtime with `forge ab prompts` before switching:
+
+```toml
+[prompts]
+layout = "shared-prefix"   # default "persona-first"
+```
+
 ## 6. Verify
 
 `[verify] commands = [...]` in config: lint, type-check, tests, build — non-interactive, no auto-fix flags.

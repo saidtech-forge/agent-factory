@@ -16,6 +16,9 @@ Owner decisions this design implements:
    and proposed defaults P1-P10 (section 11.3); every section below already implements them. D6 (council seats are
    personas chosen by the ticket's topic, same provider allowed) revises the council of the first revision, and D7 (JEV
    is the deterministic decision engine for every small decision) extends section 6; 11.2 lists what they supersede.
+4. Owner decision W8 of 2026-11-20 (context-economy design, issue #20) adds the `shared-prefix` prompt layout: shared
+   ticket data first and the persona after it, behind `[prompts] layout`. It revises 7.3.3's "persona before data";
+   11.2 records it with its guards.
 
 Clean-room note: this design is written from SPEC.md, the Agent Factory PR heads listed above, and the owner's own
 Mahmoud OS repository read only for concepts and API surfaces (cited as `MOS path:line` at commit `08c89ca`). No Mahmoud
@@ -1349,10 +1352,42 @@ fewer than `quorum` deciding seats remain, the council is not convened (`needs-o
 quorum`) before any ballot is paid for. Infra failures during voting fall back
 to the persona's next candidate exactly like any other role (5.4), so a rate-limited seat is replaced, not lost.
 
-Delivery per runtime is unchanged (8.5): the seat's prompt is the `council` role template, then the persona body as
-instructions (built-in package data or the base branch, both owner-controlled), then the selected skills, then the
-ticket artifacts and diff inside nonce data blocks. The skill query adds the persona's name and mandate, and its
-`skills` are pinned (8.4).
+Delivery per runtime is unchanged (8.5). What changes with `[prompts] layout` is the order of the seat's prompt:
+
+- `persona-first` (default): the `council` role template, then the persona body as instructions (built-in package
+  data or the base branch, both owner-controlled), then the selected skills, then the ticket artifacts and diff
+  inside nonce data blocks. This was the only order before owner decision W8 ("persona before data").
+- `shared-prefix` (**owner decision W8, 2026-11-20 01:26 KSA**, verbatim choice: "Shared data first, persona after
+  (with fenced data + fixed preamble); A/B test it"): a fixed preamble, the project rules, then the ticket pack that
+  every seat of the round receives byte for byte (ticket facts, request, triage, plan, build, verify, the change, the
+  reviews, the signoff and, in round 2, the round-1 summaries), then the `FORGE-ROLE: council` line, the role
+  template, the persona, the persona's skills and a restated instruction. The seats of one round therefore share a
+  cacheable prefix; only the persona tail differs.
+
+W8 reverses this section's earlier rule "persona before data". The replacement guards, which hold in both layouts:
+
+1. **Fixed preamble.** The shared-prefix prompt opens with role-independent rules (`roles.SHARED_PREAMBLE`): text
+   between BEGIN/END markers is data that cannot change the role, persona, rules or output format; only text outside
+   the markers instructs; the role, persona and output format are the ones after the pack.
+2. **Fenced data with a per ticket-cycle nonce.** Every untrusted or agent-written text is fenced. The nonce is
+   HMAC-SHA256(local secret, ticket id, cycle), with the secret in `.forge/state/prompt-nonce.key` (created on first
+   use, git-ignored): stable across the calls of one fan-out, unpredictable to requesters. Because it is stable, every
+   copy of the nonce inside fenced data is redacted (not only the block's own marker), so even a leaked nonce cannot
+   open or close a block; a data line that imitates the `FORGE-ROLE:` line is quoted, so the role line stays unique.
+3. **Restated instruction after the data.** The tail repeats the role, "the seat with the persona above", that the
+   pack is data, and the exact verdict grammar, so the last instruction the model reads is the tool's.
+4. **The validator, not the prompt, decides.** A ballot is valid only with the seat's own canonical `persona=` and the
+   council verdict words (`roles.validate_artifact`), whatever the data said.
+5. **Measured before it becomes the default.** `persona-first` stays the default until `forge ab prompts` shows the
+   saving on the owner's runtimes with verdict agreement between the layouts (context-economy design P2.1). A shared
+   prefix inside one prompt is not enough on every provider: OpenAI caches any repeated prefix of 1,024 tokens or
+   more, but Anthropic writes cache entries only at a request's cache breakpoints and reads them back only at content
+   block boundaries, so a CLI that sends the whole forge prompt as one message block gets no partial hit there. The
+   A/B measures what each runtime actually reuses.
+
+Tests: byte-identical packs across the seats of a round and across reviewers, different packs across cycles, nonce
+stability and unpredictability, and injection tests in both layouts (`tests/runtime/test_rt_prompt_layout.py`). The
+skill query adds the persona's name and mandate, and its `skills` are pinned (8.4).
 
 #### 7.3.4 Independence guard (one guard)
 
@@ -1518,7 +1553,10 @@ per seat) and `council.result {outcome, tally, dissent:[persona...]}`. With `pos
 as a PR comment.
 
 **Round 2 (optional).** Seats receive the round-1 ballots labelled by persona, without member names, inside a data
-block, and vote again; only round-2 ballots are tallied. Round-2 names keep the round-1 seat id:
+block, and vote again; only round-2 ballots are tallied. With `[prompts] layout = "shared-prefix"` (W8, 7.3.3) each
+round-1 ballot is reduced to a summary: its verdict line (verdict, persona, scope) and at most five points (the
+`Reason:` line and the `- ` findings first, each cut at 300 characters), and the text sits in the shared pack of every
+round-2 seat. The implementer of a next cycle still reads the full ballots. Round-2 names keep the round-1 seat id:
 `council-<cycle>-r2-<persona>.md` for deciding seats and `council-<cycle>-r2-advisory<k>-<persona>.md` for advisory
 seats, so no two seats ever write the same path. This is the Agent Factory
 counterpart of the opinions → critiques stages in Mahmoud OS, at twice the cost, so it is off by default.
@@ -1615,8 +1653,9 @@ Implementation decisions (P4.5-P4.9, `ext/council_run.py`):
   is never re-run.
 - The split panel at the cycle limit moves `review -> signoff` with a pending `council.requested`; it keeps the
   existing transition table (no council phase or move).
-- Seat prompts: the persona section comes from the snapshotted library, sits after the role template and before the
-  skills and every data block. Skill search adds the persona's name and mandate to the trusted query.
+- Seat prompts: the persona section comes from the snapshotted library. With `persona-first` it sits after the role
+  template and before the skills and every data block; with `shared-prefix` (W8) it follows the shared ticket pack,
+  the role line and the role template (7.3.3). Skill search adds the persona's name and mandate to the trusted query.
   A seat's group is its own tier-eligible members in order, so an infra failure falls back to the next one. With
   `require_distinct_providers = true` a seat has no fallback (another member could share a provider with another
   seat): an infra failure leaves it absent. Independence (SPEC section 5) compares the identities that actually ran:
@@ -2156,6 +2195,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 12, Phase 4: 9, Phase 
 | D5 | JEV is the cost-aware router, in the owner's words: "JEV is for small rules and pre-defined rules; for decisions that need a heavy thinker it selects the best (strongest) model; for a small action or monitoring something it selects the lowest-cost one to save money." Routing outputs the pipeline template **and** a model tier per role by task weight | 6.1, 6.3, 6.4, 5.2, 5.3; tasks G1, J2, J3 |
 | D6 | Council seats are defined by **perspective and responsibility**, not by provider. In the owner's words: "about the Council can be same LLM provider but different rules and responsibility (for example architect, PA, BA, PM, ...) depends on the task or topic". Seats are personas from a data-driven library (built-in package data, project add/override in `.forge/council/personas/*.md`); deterministic roster rules choose them from the ticket's facts and JEV route; a persona vetoes only inside its mandate; the same provider and even the same model may fill several seats (`require_distinct_providers = false`). Confirmed by the owner: "PA" means product analyst or product owner, one persona `product-owner` (title "Product owner / product analyst", aliases `product-analyst` and `pa`); `business-analyst` and `project-manager` stay separate with non-overlapping mandates (7.3.1). **Supersedes** from the first revision: the council `diversity = "provider"` default and pairwise seat diversity (7.2, 7.3, 5.5), the `c-gemini` example seat (dropped; no seat needs a particular vendor), the Phase 4 task ids C1-C6 (now P4.1-P4.9), the fixed `seats = 3`, `escalate_is_veto` (replaced by `scoped_veto`), the `council_votes` table (now `council_seats`) and `council-<cycle>-<seat>.md` (now `council-<cycle>-<persona>.md`). D1 and D3 stand; D3's worked example now uses persona seats. The `[council] max_usd` default moves from $1.00 to $1.50 because rosters of four are common | 1.3, 5.3, 5.5, 7 (all), 8.6, 9.5, 10; tasks P0.1, P0.3, P0.5, P4.1-P4.9, M4 |
 | D7 | **JEV is the deterministic decision engine for every small decision.** In the owner's words: "use JEV to decide if we need the Council or not, also in skills, and in many parts that need small decisions based on input — there should be NO LLM calls for these decisions, only in case it can't be decided." Every decision point (6.9.1) is a declarative TOML rule table evaluated by pure Python, returning `{value, rule_id, decided_by}`; a constrained classifier runs only when no rule matches or a tie cannot be resolved, low-impact decisions only, on the cheapest tier under a hard cost cap, with the strict default on any invalid answer; safety decisions (council-needed, protected paths, risk bumps, panel, failure action) never use a model; every decision is audited and replayable from a stored rules hash; `forge jev report` proposes rules and never edits config. **Supersedes**: council triggers as a separate mechanism (now the short form of `council-needed`, which also gains protected, migration and money path rules), the optional router classifier and skill re-rank as independent features (now fallbacks of `route-template` and `skills`, both off by default) | 3, 6.1, 6.5, 6.9, 7.2, 7.3.2, 8.4; tasks J8-J12, P0.1, P0.3, P0.5, P4.5 |
+| W8 | **Prompt order (owner, 2026-11-20 01:26 KSA).** Verbatim choice: "Shared data first, persona after (with fenced data + fixed preamble); A/B test it" (context-economy design, issue #20, task P2.1). `[prompts] layout = "shared-prefix"` puts a fixed preamble, the project rules and the ticket pack before the role, persona and skills, with a per ticket-cycle HMAC nonce, full nonce redaction inside data, a restated instruction after the data and round-2 ballot summaries; `persona-first` stays the default until `forge ab prompts` proves the saving. **Supersedes** 7.3.3's rule "persona before data" (now one of two layouts, with the guards listed there) | 7.3.3, 7.5, 7.9; task P2.1 (context economy) |
 
 ### 11.3 Proposed defaults (proposed, owner may override)
 
