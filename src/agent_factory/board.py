@@ -53,7 +53,10 @@ def _attempt(row: dict[str, Any]) -> dict[str, Any]:
     usage = _usage(_pick(row, "usage", "usage_json"))
     started = parse_time(_pick(row, "started_at", "start", "start_time", "started"))
     ended = parse_time(_pick(row, "ended_at", "finished_at", "end", "end_time", "ended", "finished"))
-    cost = _number(_pick({**usage, **row}, "cost_usd", "total_cost_usd", "cost"))
+    # The attempts.cost_usd column (schema v2) is NULL until a cost is normalised; then the CLI-reported usage counts.
+    cost = _number(_pick(row, "cost_usd"))
+    if cost is None:
+        cost = _number(_pick({**row, **usage}, "cost_usd", "total_cost_usd", "cost"))
     tokens = _number(usage.get("total_tokens"))
     if tokens is None and any(k in usage for k in ("input_tokens", "output_tokens")):
         tokens = (_number(usage.get("input_tokens")) or 0) + (_number(usage.get("output_tokens")) or 0)
