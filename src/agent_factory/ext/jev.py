@@ -407,13 +407,15 @@ def decide_facts(cfg: Any, store: Any, ticket: Any, triage_text: str) -> Facts:
 
 
 def _trusted(cfg: Any, store: Any, ticket: Any, decision: str, extras: Mapping[str, str]) -> str:
-    """The decision on the triager's field alone, without labels or the title prefix: what templates without
-    `trust_labels` match on (6.2). The same tables decide it, so project rules apply; no rule gives the default."""
+    """The decision on the triager's field, without labels or the title prefix: what templates without
+    `trust_labels` match on (6.2). The same tables and the same other inputs (risk, surfaces, ...) decide it, so
+    project rules apply; no rule gives the default."""
     from agent_factory.ext import engine
 
     table = engine.tables_for(cfg, store.get(ticket.id))[0][decision]
     key = decision.removeprefix("ticket-")
-    outcome = engine.evaluate(table, {key: extras.get(key)}, cfg.jev.engine.text_rules_max)
+    inputs = engine.with_context(cfg, store, ticket, table, {key: extras.get(key), "labels": []})
+    outcome = engine.evaluate(table, inputs, inputs.get("text_rules_max", cfg.jev.engine.text_rules_max))
     return str(outcome.value) if outcome is not None else str(table.default)
 
 

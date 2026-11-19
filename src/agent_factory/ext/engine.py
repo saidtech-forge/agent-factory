@@ -467,7 +467,7 @@ def decide(
     """Evaluate a table-driven decision, fall back only when no rule decides, record it, and return it."""
     tables, rules, sha = tables_for(cfg, store.get(ticket.id))
     table = tables[decision]
-    inputs = _with_context(cfg, store, ticket, table, inputs)
+    inputs = with_context(cfg, store, ticket, table, inputs)
     if decision in MONOTONE:
         previous = _previous(store, ticket.id, decision)
         inputs["previous"] = previous
@@ -497,7 +497,24 @@ CONTEXT: dict[str, Any] = {
     "size": lambda cfg, store, ticket, table, inputs: _route_fact(ticket, table, "size"),
     "cost_usd": lambda cfg, store, ticket, table, inputs: _spend(cfg, store, ticket)[0],
     "budget_used": lambda cfg, store, ticket, table, inputs: _spend(cfg, store, ticket)[1],
+    "paths": lambda cfg, store, ticket, table, inputs: _diff(cfg, ticket, "paths"),
+    "lines_changed": lambda cfg, store, ticket, table, inputs: _diff(cfg, ticket, "lines"),
+    "files_changed": lambda cfg, store, ticket, table, inputs: _diff(cfg, ticket, "files"),
+    "body_chars": lambda cfg, store, ticket, table, inputs: len(request_text(store, ticket)),
+    "template_missing": lambda cfg, store, ticket, table, inputs: missing_headings(
+        cfg, ticket, request_text(store, ticket)
+    ),
 }
+
+
+def _diff(cfg: Any, ticket: Any, field: str) -> Any:
+    """The ticket's diff against its base (J4 diffstat), once a worktree exists."""
+    from agent_factory.ext import jev
+
+    if not ticket.worktree or not Path(ticket.worktree).is_dir():
+        return None
+    value = getattr(jev.diffstat(cfg, ticket), field)
+    return list(value) if isinstance(value, tuple) else value
 
 
 def _source_labels(store: Any, ticket_id: str) -> tuple[str, ...]:
@@ -521,7 +538,7 @@ def _spend(cfg: Any, store: Any, ticket: Any) -> tuple[float, float]:
     return spent, round(spent / limit, 6) if limit else 1.0
 
 
-def _with_context(cfg: Any, store: Any, ticket: Any, table: DecisionTable, given: Mapping[str, Any]) -> dict[str, Any]:
+def with_context(cfg: Any, store: Any, ticket: Any, table: DecisionTable, given: Mapping[str, Any]) -> dict[str, Any]:
     inputs = dict(given)
     used = {key for rule in table.rules for key in rule.when}
     current = store.get(ticket.id)

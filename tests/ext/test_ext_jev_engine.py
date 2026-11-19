@@ -555,7 +555,7 @@ def test_ticket_level_inputs_are_filled_for_the_keys_a_table_tests(tmp_path, tru
         store.update(ticket.id, risk="low", surfaces=[], route={"template": "lean", "facts": facts})
         attempt = store.start_attempt(ticket.id, "implementer", "fake", None)
         store.finish_attempt(attempt, 0, "ok", None, cost_usd=1.0, cost_source="reported")
-        inputs = engine._with_context(cfg, store, ticket, t, {"risk": "high"})
+        inputs = engine.with_context(cfg, store, ticket, t, {"risk": "high"})
     assert inputs == {
         "risk": "high",  # a caller's value wins
         "type": "docs" if trust_labels else "feature",  # label/title-derived only where labels are trusted
@@ -587,6 +587,36 @@ def test_a_router_fallback_makes_one_call_even_after_an_infra_failure(tmp_path, 
         out = engine.decide(cfg, store, ticket, "ask-or-proceed", {"body_chars": 99})
     assert len(calls) == 1  # the next member is not tried: one paid call at most (6.9.4)
     assert (out.value, out.decided_by) == ("ask", "default") and "infra" in out.reason
+
+
+def test_diff_size_rules_see_the_ticket_diffstat(tmp_path, monkeypatch):
+    rule = (
+        '[jev.decisions.review-panel]\nsemantics = "union"\nvalues = ["reviewer-correctness", "reviewer-tests",'
+        ' "reviewer-security", "reviewer-experience"]\ndefault = []\n[[jev.decisions.review-panel.rules]]\n'
+        'id = "panel.big-diff"\nwhen = { lines_changed = { gt = 500 }, files_changed = { ge = 3 } }\n'
+        'then = ["reviewer-security"]\n'
+    )
+    cfg = parse_config(tmp_path, "[jev]\n" + rule)
+    monkeypatch.setattr(jev, "diffstat", lambda cfg, ticket: jev.Diffstat(600, 3, ("a.py", "b.py", "c.py")))
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "t", "b")
+        store.update(ticket.id, risk="medium", surfaces=[])
+        Path(ticket.worktree).mkdir(parents=True)  # the diff counts once the worktree exists
+        assert "reviewer-security" in engine.review_panel(cfg, store, ticket, ["a.py"])
+        recorded = store.decisions(ticket.id, "review-panel")[-1]["inputs"]
+        assert (recorded["lines_changed"], recorded["files_changed"]) == (600, 3)  # replayable
+
+
+def test_trusted_facts_keep_the_non_label_context(tmp_path):
+    size_by_risk = SIZE_S.replace(
+        'id = "size.always-s"\nwhen = {}', 'id = "size.medium-s"\nwhen = { risk = ["medium"] }'
+    )
+    cfg = parse_config(tmp_path, "[jev]\n" + size_by_risk.replace('default = "l"', 'default = "xl"'))
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Add a page", "x" * 50)
+        store.event(ticket.id, "source.labels", {"labels": ["unrelated"]})
+        facts = jev.decide_facts(cfg, store, ticket, "VERDICT: ACCEPT risk=medium surfaces=none\n\nok")
+    assert (facts.size, facts.trusted_size) == ("s", "s")  # an unrelated label changes nothing
 
 
 def test_protected_rules_glob_over_the_touched_paths(tmp_path):
