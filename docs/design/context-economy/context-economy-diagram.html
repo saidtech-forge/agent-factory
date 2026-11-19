@@ -1,0 +1,411 @@
+<!-- Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Context Economy layer: Agent Factory + Mahmoud OS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  html { background: #020617; font-family: "JetBrains Mono", Consolas, "Courier New", monospace; color: #e2e8f0; }
+  body { margin: 0; padding: 24px 28px 40px; background: #020617; }
+  #wrap { width: 1760px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+  h1 { font-size: 20px; margin: 0; color: #f8fafc; letter-spacing: .3px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #34d399; display: inline-block; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  .sub { color: #94a3b8; font-size: 12px; margin: 0 0 14px 24px; }
+  .card { background: #0b1220; border: 1px solid #1e293b; border-radius: 10px; padding: 10px; }
+  h2 { font-size: 14px; color: #f1f5f9; margin: 22px 0 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 11px; }
+  th, td { border: 1px solid #1e293b; padding: 5px 7px; vertical-align: top; text-align: left; }
+  th { background: #0f172a; color: #cbd5e1; font-weight: 600; }
+  td { color: #cbd5e1; }
+  .chip { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 9px; margin-right: 5px; }
+  .ok { background: rgba(6,78,59,.55); color: #6ee7b7; border: 1px solid #34d399; }
+  .part { background: rgba(120,53,15,.45); color: #fcd34d; border: 1px solid #fbbf24; }
+  .miss { background: rgba(136,19,55,.45); color: #fda4af; border: 1px solid #fb7185; }
+  .na { background: rgba(30,41,59,.6); color: #94a3b8; border: 1px solid #64748b; }
+  .ref { color: #64748b; font-size: 10px; }
+  .af { color: #22d3ee; } .mos { color: #a78bfa; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+  .grid3 .card h3 { font-size: 12px; margin: 2px 0 8px; display: flex; align-items: center; gap: 7px; color: #f1f5f9; }
+  .grid3 .card ul { margin: 0; padding-left: 16px; font-size: 11px; color: #cbd5e1; line-height: 1.55; }
+  .cd { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  footer { color: #475569; font-size: 10px; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+<header><span class="dot"></span><h1>Context Economy layer: everything before (and after) the LLM call</h1></header>
+<p class="sub">Agent Factory (forge, origin/main 2602d42 + PR #18/#19) and Mahmoud OS (origin/main c5fb60e). Request flows left to right; exits answer without a provider call. Box text: <span class="af">AF</span> / <span class="mos">MOS</span> owner + today's status dot.</p>
+
+<div class="card">
+<svg width="1740" height="800" viewBox="0 0 1740 800" xmlns="http://www.w3.org/2000/svg" font-family="JetBrains Mono, Consolas, monospace">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/></pattern>
+    <marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#94a3b8"/></marker>
+    <marker id="arg" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#34d399"/></marker>
+    <marker id="ara" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#fbbf24"/></marker>
+    <marker id="aro" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#fb923c"/></marker>
+    <marker id="arw" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#e2e8f0"/></marker>
+  </defs>
+  <rect width="1740" height="800" fill="#020617"/>
+  <rect width="1740" height="800" fill="url(#grid)"/>
+
+  <!-- ========== connectors (drawn first, behind boxes) ========== -->
+  <!-- main flow -->
+  <line x1="100" y1="218" x2="116" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="260" y1="218" x2="274" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="418" y1="218" x2="432" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="576" y1="218" x2="590" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="734" y1="218" x2="748" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="892" y1="218" x2="906" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="1050" y1="218" x2="1064" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="1208" y1="218" x2="1222" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="1366" y1="218" x2="1380" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="1524" y1="218" x2="1538" y2="218" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <!-- exits to the no-LLM lane -->
+  <line x1="347" y1="150" x2="347" y2="88" stroke="#34d399" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arg)"/>
+  <line x1="505" y1="150" x2="505" y2="88" stroke="#34d399" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arg)"/>
+  <line x1="663" y1="150" x2="663" y2="88" stroke="#34d399" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arg)"/>
+  <text x="353" y="128" fill="#6ee7b7" font-size="8">rule hit</text>
+  <text x="511" y="128" fill="#6ee7b7" font-size="8">exact hit</text>
+  <text x="669" y="122" fill="#6ee7b7" font-size="8">semantic hit</text>
+  <text x="669" y="133" fill="#6ee7b7" font-size="8">read-only only</text>
+
+  <!-- stores to layers -->
+  <line x1="505" y1="430" x2="505" y2="290" stroke="#fb923c" stroke-width="1.4" marker-end="url(#aro)"/>
+  <line x1="663" y1="430" x2="663" y2="290" stroke="#fb923c" stroke-width="1.4" marker-end="url(#aro)"/>
+  <line x1="1611" y1="290" x2="1611" y2="428" stroke="#fb923c" stroke-width="1.4" marker-end="url(#aro)"/>
+  <!-- memory tiers feed the context compiler (prefetch = speed path) -->
+  <line x1="821" y1="418" x2="821" y2="290" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6,3" marker-end="url(#ara)"/>
+  <rect x="828" y="336" width="122" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="836" y="350" fill="#fcd34d" font-size="8" font-weight="700">SPEED prefetch</text>
+  <text x="836" y="362" fill="#fcd34d" font-size="8">pack built during a-d</text>
+
+  <!-- budget guard to batch lane -->
+  <path d="M 1295 290 L 1295 344 L 1380 344" fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="6,3" marker-end="url(#ara)"/>
+  <!-- precompute to memory -->
+  <line x1="962" y1="548" x2="962" y2="530" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="6,3" marker-end="url(#ara)"/>
+
+  <!-- k flywheel loop: telemetry -> rules -->
+  <path d="M 1611 512 L 1611 650 L 347 650 L 347 290" fill="none" stroke="#e2e8f0" stroke-width="1.5" stroke-dasharray="7,4" marker-end="url(#arw)"/>
+
+  <!-- ========== exit lane ========== -->
+  <rect x="262" y="40" width="500" height="46" rx="8" fill="#0f172a"/>
+  <rect x="262" y="40" width="500" height="46" rx="8" fill="rgba(6,78,59,0.35)" stroke="#34d399" stroke-width="1.5" stroke-dasharray="8,4"/>
+  <text x="276" y="59" fill="#6ee7b7" font-size="12" font-weight="700">EXIT: answered without an LLM call</text>
+  <text x="276" y="75" fill="#a7f3d0" font-size="9">returned to caller with rule id / cache key; 0 provider tokens, ms latency</text>
+
+  <!-- ========== speed pills above non-exit layers ========== -->
+  <g font-size="8">
+    <rect x="908" y="104" width="142" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-dasharray="4,3"/>
+    <text x="915" y="118" fill="#fcd34d" font-weight="700">SPEED warm prefix</text>
+    <text x="915" y="130" fill="#fcd34d">fan-out inside 5-min TTL</text>
+    <rect x="1066" y="104" width="142" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-dasharray="4,3"/>
+    <text x="1073" y="118" fill="#fcd34d" font-weight="700">SPEED small model</text>
+    <text x="1073" y="130" fill="#fcd34d">classify/extract local</text>
+    <rect x="1224" y="104" width="142" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-dasharray="4,3"/>
+    <text x="1231" y="118" fill="#fcd34d" font-weight="700">SPEED parallel fan-out</text>
+    <text x="1231" y="130" fill="#fcd34d">seats/reviewers; hedge</text>
+    <rect x="1382" y="104" width="142" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-dasharray="4,3"/>
+    <text x="1389" y="118" fill="#fcd34d" font-weight="700">SPEED stream</text>
+    <text x="1389" y="130" fill="#fcd34d">tokens to UI (MOS)</text>
+    <rect x="1540" y="104" width="142" height="34" rx="5" fill="#0f172a" stroke="#fbbf24" stroke-dasharray="4,3"/>
+    <text x="1547" y="118" fill="#fcd34d" font-weight="700">SPEED incremental</text>
+    <text x="1547" y="130" fill="#fcd34d">regen + test-impact CI</text>
+  </g>
+
+  <!-- ========== entry ========== -->
+  <rect x="20" y="176" width="80" height="84" rx="6" fill="#0f172a"/>
+  <rect x="20" y="176" width="80" height="84" rx="6" fill="rgba(30,41,59,0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="28" y="196" fill="#f1f5f9" font-size="11" font-weight="700">Request</text>
+  <text x="28" y="212" fill="#94a3b8" font-size="8">JEV chat</text>
+  <text x="28" y="224" fill="#94a3b8" font-size="8">ticket step</text>
+  <text x="28" y="236" fill="#94a3b8" font-size="8">council</text>
+  <text x="28" y="248" fill="#94a3b8" font-size="8">run node</text>
+
+  <!-- ========== layer boxes (shared = emerald border) ========== -->
+  <!-- helper layout: x, title, 3 lines, AF status, MOS status -->
+  <!-- a -->
+  <g>
+    <rect x="118" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="118" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="126" y="168" fill="#f8fafc" font-size="12" font-weight="700">a Intake</text>
+    <text x="126" y="183" fill="#cbd5e1" font-size="9">normalise + hash</text>
+    <text x="126" y="197" fill="#94a3b8" font-size="8">strip ids/dates/space;</text>
+    <text x="126" y="208" fill="#94a3b8" font-size="8">key=sha256(input,</text>
+    <text x="126" y="219" fill="#94a3b8" font-size="8">ctx-version)</text>
+    <circle cx="130" cy="246" r="4" fill="#fbbf24"/><text x="138" y="249" fill="#22d3ee" font-size="8">AF route_hash only</text>
+    <circle cx="130" cy="262" r="4" fill="#fb7185"/><text x="138" y="265" fill="#a78bfa" font-size="8">MOS raw_input only</text>
+  </g>
+  <!-- b -->
+  <g>
+    <rect x="276" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="276" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="284" y="168" fill="#f8fafc" font-size="12" font-weight="700">b Rules first</text>
+    <text x="284" y="183" fill="#cbd5e1" font-size="9">JEV tables, templates</text>
+    <text x="284" y="197" fill="#94a3b8" font-size="8">no LLM unless no rule</text>
+    <text x="284" y="208" fill="#94a3b8" font-size="8">decides; safety never</text>
+    <text x="284" y="219" fill="#94a3b8" font-size="8">goes to a model</text>
+    <circle cx="288" cy="246" r="4" fill="#34d399"/><text x="296" y="249" fill="#22d3ee" font-size="8">AF ext/engine.py</text>
+    <circle cx="288" cy="262" r="4" fill="#fbbf24"/><text x="296" y="265" fill="#a78bfa" font-size="8">MOS rules in browser</text>
+  </g>
+  <!-- c -->
+  <g>
+    <rect x="434" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="434" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="442" y="168" fill="#f8fafc" font-size="12" font-weight="700">c Exact cache</text>
+    <text x="442" y="183" fill="#cbd5e1" font-size="9">idempotent steps only</text>
+    <text x="442" y="197" fill="#94a3b8" font-size="8">key: input + ctx-ver</text>
+    <text x="442" y="208" fill="#94a3b8" font-size="8">+ model + tool set</text>
+    <text x="442" y="219" fill="#94a3b8" font-size="8">never write/actions</text>
+    <circle cx="446" cy="246" r="4" fill="#fb7185"/><text x="454" y="249" fill="#22d3ee" font-size="8">AF none (verify/head)</text>
+    <circle cx="446" cy="262" r="4" fill="#fb7185"/><text x="454" y="265" fill="#a78bfa" font-size="8">MOS none; Redis=queue</text>
+  </g>
+  <!-- d (MOS-owned: violet border) -->
+  <g>
+    <rect x="592" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="592" y="150" width="142" height="136" rx="6" fill="rgba(76,29,149,0.35)" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5,3"/>
+    <text x="600" y="168" fill="#f8fafc" font-size="12" font-weight="700">d Semantic cache</text>
+    <text x="600" y="183" fill="#cbd5e1" font-size="9">local embeddings</text>
+    <text x="600" y="197" fill="#94a3b8" font-size="8">per project, sim>=0.92</text>
+    <text x="600" y="208" fill="#94a3b8" font-size="8">read-only answers;</text>
+    <text x="600" y="219" fill="#94a3b8" font-size="8">not actions/safety</text>
+    <circle cx="604" cy="246" r="4" fill="#64748b"/><text x="612" y="249" fill="#22d3ee" font-size="8">AF not planned (v1)</text>
+    <circle cx="604" cy="262" r="4" fill="#fb7185"/><text x="612" y="265" fill="#a78bfa" font-size="8">MOS none</text>
+  </g>
+  <!-- f -->
+  <g>
+    <rect x="750" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="750" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="758" y="168" fill="#f8fafc" font-size="12" font-weight="700">f Context comp.</text>
+    <text x="758" y="183" fill="#cbd5e1" font-size="9">token budget per step</text>
+    <text x="758" y="197" fill="#94a3b8" font-size="8">rank, dedupe, hunks,</text>
+    <text x="758" y="208" fill="#94a3b8" font-size="8">summaries, ids not</text>
+    <text x="758" y="219" fill="#94a3b8" font-size="8">pasted text; compact</text>
+    <circle cx="762" cy="246" r="4" fill="#fbbf24"/><text x="770" y="249" fill="#22d3ee" font-size="8">AF char caps only</text>
+    <circle cx="762" cy="262" r="4" fill="#fb7185"/><text x="770" y="265" fill="#a78bfa" font-size="8">MOS raw concat</text>
+  </g>
+  <!-- g -->
+  <g>
+    <rect x="908" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="908" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="916" y="168" fill="#f8fafc" font-size="12" font-weight="700">g Prompt layout</text>
+    <text x="916" y="183" fill="#cbd5e1" font-size="9">static>slow>dynamic</text>
+    <text x="916" y="197" fill="#94a3b8" font-size="8">cache breakpoints;</text>
+    <text x="916" y="208" fill="#94a3b8" font-size="8">council: 1 shared pack</text>
+    <text x="916" y="219" fill="#94a3b8" font-size="8">+ small role delta</text>
+    <circle cx="920" cy="246" r="4" fill="#fbbf24"/><text x="928" y="249" fill="#22d3ee" font-size="8">AF nonce breaks prefix</text>
+    <circle cx="920" cy="262" r="4" fill="#fb7185"/><text x="928" y="265" fill="#a78bfa" font-size="8">MOS no cache_control</text>
+  </g>
+  <!-- h -->
+  <g>
+    <rect x="1066" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="1066" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1074" y="168" fill="#f8fafc" font-size="12" font-weight="700">h Model router</text>
+    <text x="1074" y="183" fill="#cbd5e1" font-size="9">smallest capable model</text>
+    <text x="1074" y="197" fill="#94a3b8" font-size="8">escalate on low conf.</text>
+    <text x="1074" y="208" fill="#94a3b8" font-size="8">or invalid output;</text>
+    <text x="1074" y="219" fill="#94a3b8" font-size="8">cap max_tokens, JSON</text>
+    <circle cx="1078" cy="246" r="4" fill="#fbbf24"/><text x="1086" y="249" fill="#22d3ee" font-size="8">AF tier by role weight</text>
+    <circle cx="1078" cy="262" r="4" fill="#fbbf24"/><text x="1086" y="265" fill="#a78bfa" font-size="8">MOS 1st provider; cap</text>
+  </g>
+  <!-- i -->
+  <g>
+    <rect x="1224" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="1224" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1232" y="168" fill="#f8fafc" font-size="12" font-weight="700">i Budget guard</text>
+    <text x="1232" y="183" fill="#cbd5e1" font-size="9">reserve before call</text>
+    <text x="1232" y="197" fill="#94a3b8" font-size="8">consume / release;</text>
+    <text x="1232" y="208" fill="#94a3b8" font-size="8">refuse to owner;</text>
+    <text x="1232" y="219" fill="#94a3b8" font-size="8">personal for JEV/council</text>
+    <circle cx="1236" cy="246" r="4" fill="#34d399"/><text x="1244" y="249" fill="#22d3ee" font-size="8">AF budget.py preflight</text>
+    <circle cx="1236" cy="262" r="4" fill="#34d399"/><text x="1244" y="265" fill="#a78bfa" font-size="8">MOS allowance ledger</text>
+  </g>
+  <!-- LLM provider (external) -->
+  <g>
+    <rect x="1382" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="1382" y="150" width="142" height="136" rx="6" fill="rgba(30,41,59,0.6)" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="1390" y="168" fill="#f8fafc" font-size="12" font-weight="700">LLM provider</text>
+    <text x="1390" y="183" fill="#cbd5e1" font-size="9">API / CLI runtimes</text>
+    <text x="1390" y="197" fill="#94a3b8" font-size="8">Anthropic, OpenAI,</text>
+    <text x="1390" y="208" fill="#94a3b8" font-size="8">Ollama; claude/codex/</text>
+    <text x="1390" y="219" fill="#94a3b8" font-size="8">hermes/opencode CLIs</text>
+    <text x="1390" y="249" fill="#cbd5e1" font-size="8">cache read = 0.1x in</text>
+    <text x="1390" y="265" fill="#cbd5e1" font-size="8">5-min TTL; batch -50%</text>
+  </g>
+  <!-- j -->
+  <g>
+    <rect x="1540" y="150" width="142" height="136" rx="6" fill="#0f172a"/>
+    <rect x="1540" y="150" width="142" height="136" rx="6" fill="rgba(6,78,59,0.28)" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1548" y="168" fill="#f8fafc" font-size="12" font-weight="700">j Post-call</text>
+    <text x="1548" y="183" fill="#cbd5e1" font-size="9">output cache by hash</text>
+    <text x="1548" y="197" fill="#94a3b8" font-size="8">incremental regen;</text>
+    <text x="1548" y="208" fill="#94a3b8" font-size="8">tokens, cost, cache</text>
+    <text x="1548" y="219" fill="#94a3b8" font-size="8">hit, latency per step</text>
+    <circle cx="1552" cy="246" r="4" fill="#fbbf24"/><text x="1560" y="249" fill="#22d3ee" font-size="8">AF usage per attempt</text>
+    <circle cx="1552" cy="262" r="4" fill="#fbbf24"/><text x="1560" y="265" fill="#a78bfa" font-size="8">MOS usage, no metrics</text>
+  </g>
+
+  <!-- ========== batch lane ========== -->
+  <rect x="1382" y="318" width="142" height="54" rx="6" fill="#0f172a"/>
+  <rect x="1382" y="318" width="142" height="54" rx="6" fill="rgba(30,41,59,0.6)" stroke="#fbbf24" stroke-width="1.3" stroke-dasharray="5,3"/>
+  <text x="1390" y="334" fill="#fcd34d" font-size="9" font-weight="700">SPEED/COST Batch API</text>
+  <text x="1390" y="347" fill="#cbd5e1" font-size="8">non-urgent: reports,</text>
+  <text x="1390" y="359" fill="#cbd5e1" font-size="8">file summaries, digests</text>
+  <text x="1230" y="338" fill="#fcd34d" font-size="8">not urgent?</text>
+
+  <!-- ========== stores row ========== -->
+  <text x="434" y="420" fill="#fdba74" font-size="9" font-weight="700">CACHES</text>
+  <!-- exact cache store -->
+  <g>
+    <path d="M 434 440 a 71 10 0 0 0 142 0 L 576 506 a 71 10 0 0 1 -142 0 Z" fill="#0f172a"/>
+    <path d="M 434 440 a 71 10 0 0 0 142 0 L 576 506 a 71 10 0 0 1 -142 0 Z" fill="rgba(251,146,60,0.18)" stroke="#fb923c" stroke-width="1.4"/>
+    <ellipse cx="505" cy="440" rx="71" ry="10" fill="#1c1917" stroke="#fb923c" stroke-width="1.4"/>
+    <text x="444" y="466" fill="#fed7aa" font-size="9" font-weight="700">Exact cache</text>
+    <text x="444" y="479" fill="#22d3ee" font-size="8">AF SQLite step_cache</text>
+    <text x="444" y="491" fill="#a78bfa" font-size="8">MOS Redis TTL + PG</text>
+    <text x="444" y="503" fill="#94a3b8" font-size="8">inval: ctx-ver change</text>
+  </g>
+  <!-- semantic cache store -->
+  <g>
+    <path d="M 592 440 a 71 10 0 0 0 142 0 L 734 506 a 71 10 0 0 1 -142 0 Z" fill="#0f172a"/>
+    <path d="M 592 440 a 71 10 0 0 0 142 0 L 734 506 a 71 10 0 0 1 -142 0 Z" fill="rgba(251,146,60,0.18)" stroke="#fb923c" stroke-width="1.4"/>
+    <ellipse cx="663" cy="440" rx="71" ry="10" fill="#1c1917" stroke="#fb923c" stroke-width="1.4"/>
+    <text x="602" y="466" fill="#fed7aa" font-size="9" font-weight="700">Semantic cache</text>
+    <text x="602" y="479" fill="#a78bfa" font-size="8">MOS pgvector, project</text>
+    <text x="602" y="491" fill="#94a3b8" font-size="8">local embed model</text>
+    <text x="602" y="503" fill="#94a3b8" font-size="8">inval: source version</text>
+  </g>
+
+  <!-- memory tiers group -->
+  <rect x="750" y="418" width="616" height="112" rx="10" fill="none" stroke="#fb923c" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <text x="760" y="412" fill="#fdba74" font-size="9" font-weight="700">e MEMORY TIERS (feed f; never raw transcripts)</text>
+  <g font-size="8">
+    <path d="M 762 446 a 66 9 0 0 0 132 0 L 894 516 a 66 9 0 0 1 -132 0 Z" fill="rgba(251,146,60,0.14)" stroke="#fb923c" stroke-width="1.2"/>
+    <ellipse cx="828" cy="446" rx="66" ry="9" fill="#1c1917" stroke="#fb923c" stroke-width="1.2"/>
+    <text x="770" y="470" fill="#fed7aa" font-size="9" font-weight="700">Working</text>
+    <text x="770" y="482" fill="#cbd5e1">task state JSON</text>
+    <text x="770" y="494" fill="#22d3ee">AF tickets/artifacts</text>
+    <text x="770" y="506" fill="#a78bfa">MOS conv. state</text>
+
+    <path d="M 914 446 a 66 9 0 0 0 132 0 L 1046 516 a 66 9 0 0 1 -132 0 Z" fill="rgba(251,146,60,0.14)" stroke="#fb923c" stroke-width="1.2"/>
+    <ellipse cx="980" cy="446" rx="66" ry="9" fill="#1c1917" stroke="#fb923c" stroke-width="1.2"/>
+    <text x="922" y="470" fill="#fed7aa" font-size="9" font-weight="700">Episodic</text>
+    <text x="922" y="482" fill="#cbd5e1">run + decision rows</text>
+    <text x="922" y="494" fill="#22d3ee">AF jev_decisions</text>
+    <text x="922" y="506" fill="#a78bfa">MOS runs, council</text>
+
+    <path d="M 1066 446 a 66 9 0 0 0 132 0 L 1198 516 a 66 9 0 0 1 -132 0 Z" fill="rgba(251,146,60,0.14)" stroke="#fb923c" stroke-width="1.2"/>
+    <ellipse cx="1132" cy="446" rx="66" ry="9" fill="#1c1917" stroke="#fb923c" stroke-width="1.2"/>
+    <text x="1074" y="470" fill="#fed7aa" font-size="9" font-weight="700">Semantic know.</text>
+    <text x="1074" y="482" fill="#cbd5e1">facts; symbol index;</text>
+    <text x="1074" y="494" fill="#cbd5e1">file summary @hash</text>
+    <text x="1074" y="506" fill="#a78bfa">MOS notes, code_maps</text>
+
+    <path d="M 1218 446 a 66 9 0 0 0 132 0 L 1350 516 a 66 9 0 0 1 -132 0 Z" fill="rgba(251,146,60,0.14)" stroke="#fb923c" stroke-width="1.2"/>
+    <ellipse cx="1284" cy="446" rx="66" ry="9" fill="#1c1917" stroke="#fb923c" stroke-width="1.2"/>
+    <text x="1226" y="470" fill="#fed7aa" font-size="9" font-weight="700">Procedural</text>
+    <text x="1226" y="482" fill="#cbd5e1">skills, templates</text>
+    <text x="1226" y="494" fill="#22d3ee">AF skills_index</text>
+    <text x="1226" y="506" fill="#a78bfa">MOS catalog skills</text>
+  </g>
+
+  <!-- output cache + telemetry store -->
+  <g>
+    <path d="M 1540 440 a 71 10 0 0 0 142 0 L 1682 506 a 71 10 0 0 1 -142 0 Z" fill="#0f172a"/>
+    <path d="M 1540 440 a 71 10 0 0 0 142 0 L 1682 506 a 71 10 0 0 1 -142 0 Z" fill="rgba(251,146,60,0.18)" stroke="#fb923c" stroke-width="1.4"/>
+    <ellipse cx="1611" cy="440" rx="71" ry="10" fill="#1c1917" stroke="#fb923c" stroke-width="1.4"/>
+    <text x="1550" y="466" fill="#fed7aa" font-size="9" font-weight="700">Outputs + telemetry</text>
+    <text x="1550" y="479" fill="#cbd5e1" font-size="8">artifact @ input hash</text>
+    <text x="1550" y="491" fill="#22d3ee" font-size="8">AF attempts.usage</text>
+    <text x="1550" y="503" fill="#a78bfa" font-size="8">MOS Prometheus (new)</text>
+  </g>
+
+  <!-- precompute on push -->
+  <rect x="750" y="548" width="616" height="54" rx="6" fill="#0f172a"/>
+  <rect x="750" y="548" width="616" height="54" rx="6" fill="rgba(120,53,15,0.25)" stroke="#fbbf24" stroke-width="1.3" stroke-dasharray="6,3"/>
+  <text x="762" y="565" fill="#fcd34d" font-size="9" font-weight="700">SPEED precomputed on push / merge (background, Batch API)</text>
+  <text x="762" y="579" fill="#cbd5e1" font-size="8">symbol index + per-file summaries keyed by content sha; only changed files re-summarised;</text>
+  <text x="762" y="592" fill="#cbd5e1" font-size="8">warms the exact cache for hot read-only questions; nothing here blocks a request</text>
+
+  <!-- flywheel label on loop -->
+  <rect x="700" y="632" width="520" height="38" rx="6" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="712" y="648" fill="#f8fafc" font-size="10" font-weight="700">k Learning flywheel (AF exists: forge jev report; MOS missing)</text>
+  <text x="712" y="662" fill="#cbd5e1" font-size="8">repeated LLM/fallback decisions -> proposed rule -> owner adopts by PR -> b answers it next time</text>
+
+  <!-- ========== legend ========== -->
+  <rect x="20" y="694" width="1700" height="94" rx="8" fill="#0b1220" stroke="#1e293b"/>
+  <text x="34" y="714" fill="#f1f5f9" font-size="11" font-weight="700">Legend</text>
+  <g font-size="9">
+    <rect x="34" y="726" width="26" height="14" rx="3" fill="rgba(6,78,59,0.28)" stroke="#34d399"/><text x="66" y="737" fill="#cbd5e1">layer owned by both (AF + MOS)</text>
+    <rect x="34" y="748" width="26" height="14" rx="3" fill="rgba(76,29,149,0.35)" stroke="#a78bfa" stroke-dasharray="4,2"/><text x="66" y="759" fill="#cbd5e1">MOS-only layer (designed)</text>
+    <text x="34" y="780" fill="#22d3ee">AF text</text><text x="90" y="780" fill="#cbd5e1">= Agent Factory today</text>
+    <text x="250" y="780" fill="#a78bfa">MOS text</text><text x="312" y="780" fill="#cbd5e1">= Mahmoud OS today</text>
+
+    <circle cx="330" cy="733" r="4" fill="#34d399"/><text x="340" y="737" fill="#cbd5e1">exists</text>
+    <circle cx="400" cy="733" r="4" fill="#fbbf24"/><text x="410" y="737" fill="#cbd5e1">partial</text>
+    <circle cx="476" cy="733" r="4" fill="#fb7185"/><text x="486" y="737" fill="#cbd5e1">missing</text>
+    <circle cx="552" cy="733" r="4" fill="#64748b"/><text x="562" y="737" fill="#cbd5e1">not planned</text>
+    <path d="M 330 752 a 14 4 0 0 0 28 0 L 358 764 a 14 4 0 0 1 -28 0 Z" fill="rgba(251,146,60,0.18)" stroke="#fb923c"/><text x="366" y="761" fill="#cbd5e1">store (cache / memory tier)</text>
+
+    <line x1="640" y1="733" x2="676" y2="733" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#ar)"/><text x="684" y="737" fill="#cbd5e1">request flow</text>
+    <line x1="640" y1="755" x2="676" y2="755" stroke="#34d399" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arg)"/><text x="684" y="759" fill="#cbd5e1">exit without LLM</text>
+    <line x1="640" y1="777" x2="676" y2="777" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="6,3" marker-end="url(#ara)"/><text x="684" y="781" fill="#cbd5e1">speed path (SPEED)</text>
+    <line x1="860" y1="733" x2="896" y2="733" stroke="#fb923c" stroke-width="1.4" marker-end="url(#aro)"/><text x="904" y="737" fill="#cbd5e1">store read / write</text>
+    <line x1="860" y1="755" x2="896" y2="755" stroke="#e2e8f0" stroke-width="1.5" stroke-dasharray="7,4" marker-end="url(#arw)"/><text x="904" y="759" fill="#cbd5e1">learning loop (k)</text>
+    <rect x="860" y="769" width="36" height="14" rx="3" fill="rgba(30,41,59,0.6)" stroke="#94a3b8"/><text x="904" y="780" fill="#cbd5e1">external provider</text>
+
+    <text x="1100" y="737" fill="#94a3b8">Quality guards on every layer: caches only for read-only steps,</text>
+    <text x="1100" y="751" fill="#94a3b8">keys include context version + model + tool set; safety decisions</text>
+    <text x="1100" y="765" fill="#94a3b8">never reach a model or a semantic cache; budget refuses to owner.</text>
+    <text x="1100" y="779" fill="#94a3b8">Statuses cite file:line in DESIGN.md gap table.</text>
+  </g>
+</svg>
+</div>
+
+<h2>Today vs target (per layer)</h2>
+<div class="card">
+<table>
+  <tr><th style="width:15%">Layer</th><th style="width:28%"><span class="af">Agent Factory today</span></th><th style="width:28%"><span class="mos">Mahmoud OS today</span></th><th>Target (phase)</th></tr>
+  <tr><td>a Intake normalise + hash</td><td><span class="chip part">partial</span>route snapshot sha <span class="ref">ext/jev.py:294-296</span>; fallback prompt sha <span class="ref">ext/engine.py:636</span></td><td><span class="chip miss">missing</span>bridge stores raw text <span class="ref">bridge/models.py:28</span></td><td>one normaliser + key builder per system; context-version hash (P2)</td></tr>
+  <tr><td>b Deterministic first</td><td><span class="chip ok">exists</span>8 rule tables, zero-model decisions <span class="ref">ext/engine.py:2-12, 458-481</span></td><td><span class="chip part">partial</span>keyword routing in the browser <span class="ref">web src/engage-model.ts:20-26</span>; bridge keywords then Ollama <span class="ref">bridge/classifier.py:84-117</span></td><td>MOS server-side rule table with recorded rule ids (P2)</td></tr>
+  <tr><td>c Exact result cache</td><td><span class="chip miss">missing</span>only verify cached per head <span class="ref">land.py:98-106</span></td><td><span class="chip miss">missing</span>Redis is queue + rate limiter only <span class="ref">redis_client.py:1-6</span></td><td>read-only steps: AF step_cache, MOS Redis (P2)</td></tr>
+  <tr><td>d Semantic cache</td><td><span class="chip na">not planned</span>"No embeddings in v1" <span class="ref">design council-skills-groups-jev.md:52</span></td><td><span class="chip miss">missing</span></td><td>MOS only, read-only answers, threshold, per project (P3)</td></tr>
+  <tr><td>e Memory tiers</td><td><span class="chip part">partial</span>working + episodic in SQLite <span class="ref">state.py:57-206</span>; skills <span class="ref">state.py:138</span>; no code index</td><td><span class="chip part">partial</span>notes literal search <span class="ref">knowledge/routes.py:132</span>; code_maps unused by prompts <span class="ref">library/models.py:56-66</span>; JEV single-turn <span class="ref">jev/routes.py:134-141</span></td><td>4 tiers; codebase index keyed by content sha (P3)</td></tr>
+  <tr><td>f Context compiler</td><td><span class="chip part">partial</span>role-scoped artifacts <span class="ref">roles.py:434-468</span>; 60k-char diff cap <span class="ref">roles.py:59, 419-421</span></td><td><span class="chip miss">missing</span>upstream outputs appended raw <span class="ref">workflows/engine/nodes.py:114-121</span>; council passes full peers <span class="ref">workspace/execution.py:329-361</span></td><td>per-step token budget, hunks, summaries (P2)</td></tr>
+  <tr><td>g Prompt layout / caching</td><td><span class="chip part">partial</span>CLIs cache their prefix (80% cache-read share measured); per-call nonce <span class="ref">roles.py:517</span> + persona before data (PR #19) break cross-call reuse</td><td><span class="chip miss">missing</span>no cache_control <span class="ref">providers/client.py:277-292</span>; cache usage not parsed <span class="ref">client.py:301-304</span></td><td>stable shared pack first, role delta last (P2)</td></tr>
+  <tr><td>h Model router / output caps</td><td><span class="chip part">partial</span>tier by role weight, light = cheapest <span class="ref">ext/groups.py:169-200</span>; VERDICT line validation <span class="ref">agent.py:422</span></td><td><span class="chip part">partial</span>first provider by name <span class="ref">jev/routes.py:71-76</span>; max_tokens capped <span class="ref">jev/routes.py:93-95</span>; truncation detected <span class="ref">client.py:26-29</span></td><td>step-type router + escalation, JSON schema (P3)</td></tr>
+  <tr><td>i Budget guard</td><td><span class="chip ok">exists</span>preflight + reservation <span class="ref">ext/budget.py:156-194</span>; priced path ignores cache tokens <span class="ref">budget.py:78-85</span></td><td><span class="chip ok">exists</span>reserve/consume/release <span class="ref">allowance/service.py:105-205</span>; units = calls <span class="ref">allowance/models.py:24-26</span></td><td>token-accurate meters (P1); weighted units (P3)</td></tr>
+  <tr><td>j Post-call + telemetry</td><td><span class="chip part">partial</span>usage + cost_source per attempt <span class="ref">ext/budget.py:71-89</span>; input_tokens means different things per CLI</td><td><span class="chip part">partial</span>usage stored per call <span class="ref">runs/engine.py:70-80</span>; metrics HTTP/runs only <span class="ref">metrics.py:23-50</span></td><td>normalised usage + per-step cost/cache/latency (P1)</td></tr>
+  <tr><td>k Learning flywheel</td><td><span class="chip ok">exists</span>forge jev report <span class="ref">ext/engine.py:905-961</span></td><td><span class="chip miss">missing</span>routing not recorded with rule ids</td><td>MOS decision log + report (P4)</td></tr>
+  <tr><td>Speed: parallel / stream</td><td><span class="chip part">partial</span>reviewers parallel <span class="ref">orchestrator.py:567</span>; tickets concurrency 1 <span class="ref">config.py:359</span>; land poll 5 min <span class="ref">land.py:30</span></td><td><span class="chip miss">missing</span>council sequential <span class="ref">execution.py:320-363</span>; client lock spans HTTP <span class="ref">client.py:190</span>; no streaming <span class="ref">client.py:186</span></td><td>fan-out, narrow lock, stream, event-driven land (P1-P2)</td></tr>
+</table>
+</div>
+
+<div class="grid3">
+  <div class="card"><h3><span class="cd" style="background:#34d399"></span>Bottom line</h3><ul>
+    <li>AF input dominates: output is 1.1% of prompt tokens (sandbox, 39 attempts). Context, not output caps, is the lever.</li>
+    <li>36.5% of AF prompt tokens and 71% of agent time went to attempts that failed for environment reasons.</li>
+    <li>MOS prompts are 72-448 tokens today: below provider cache minimums, so caching pays only once context packs exist; parallel council pays now.</li>
+  </ul></div>
+  <div class="card"><h3><span class="cd" style="background:#fbbf24"></span>Top quick wins (P1)</h3><ul>
+    <li>AF deterministic preflight + fast-fail before paid attempts.</li>
+    <li>AF route light read-only steps to the lowest-floor runtime (13k vs 87k tokens measured).</li>
+    <li>AF + MOS normalised usage incl. cache tokens; MOS token metrics.</li>
+    <li>MOS council parallel rounds + narrow provider lock.</li>
+    <li>AF event-driven / adaptive land check instead of 5-min poll.</li>
+  </ul></div>
+  <div class="card"><h3><span class="cd" style="background:#a78bfa"></span>Data used</h3><ul>
+    <li>AF: agent-factory-sandbox/.forge/state/forge.db, 8 tickets, 41 attempts, 2026-11-18 (read-only).</li>
+    <li>MOS production DB: 0 runs, 0 providers, 0 reservations: no usage to measure.</li>
+    <li>MOS local preview DB (QA data): 7 council calls, 4 LLM node attempts, 9 bridge requests.</li>
+  </ul></div>
+</div>
+<footer>Generated 2026-11-19 by a read-only scan; no repository was modified. Details, citations and estimates with their basis: DESIGN.md in the same folder.</footer>
+</div>
+</body>
+</html>
