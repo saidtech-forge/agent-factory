@@ -93,6 +93,8 @@ _READS = {
     "attempts": "SELECT * FROM attempts ORDER BY rowid",
     "member_health": "SELECT * FROM member_health ORDER BY member",
     "jev_decisions": "SELECT * FROM jev_decisions ORDER BY id",
+    "attempt_skills": "SELECT * FROM attempt_skills ORDER BY attempt_id, rank, name",
+    "verdict_events": "SELECT data FROM events WHERE kind = 'attempt.ok' ORDER BY id",
 }
 JEV_WINDOWS = (7, 30)
 GROUP_WINDOW = timedelta(days=7)
@@ -248,8 +250,31 @@ def _jev_panel(decisions: list[dict[str, Any]], now: datetime) -> dict[str, Any]
     return out
 
 
+def _skills(attempts: list[dict[str, Any]], skill_rows: list[dict[str, Any]], events: list[dict]) -> list[dict]:
+    """Skills panel (design 8.6): per skill, the attempts that received it, their outcomes and their verdicts."""
+    verdicts: dict[Any, str] = {}
+    for row in events:
+        data = _usage(row.get("data"))
+        if data.get("attempt_id") is not None:
+            verdicts[data["attempt_id"]] = str(data.get("detail") or "")
+    outcome = {_pick(a, "id"): _pick(a, "outcome") for a in attempts}
+    out: dict[str, dict[str, Any]] = {}
+    for row in skill_rows:
+        entry = out.setdefault(
+            row["name"], {"name": row["name"], "source": row["source"], "attempts": 0, "outcomes": {}, "verdicts": {}}
+        )
+        entry["attempts"] += 1
+        state = outcome.get(row["attempt_id"]) or "running"
+        entry["outcomes"][state] = entry["outcomes"].get(state, 0) + 1
+        if row["attempt_id"] in verdicts:
+            word = verdicts[row["attempt_id"]]
+            entry["verdicts"][word] = entry["verdicts"].get(word, 0) + 1
+    return sorted(out.values(), key=lambda e: (-e["attempts"], e["name"]))
+
+
 def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
-    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    name = "events" if table == "verdict_events" else table
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
     return [dict(r) for r in conn.execute(_READS[table])] if exists else []
 
 
@@ -261,12 +286,15 @@ def snapshot(root: Path) -> dict[str, Any]:
     attempts: list[dict[str, Any]] = []
     health: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
+    skill_rows: list[dict[str, Any]] = []
+    verdict_events: list[dict[str, Any]] = []
     if db.is_file():
         conn = open_db_readonly(db)
         try:
             tickets, attempts = _rows(conn, "tickets"), _rows(conn, "attempts")
             health = _rows(conn, "member_health")
             decisions = _rows(conn, "jev_decisions")
+            skill_rows, verdict_events = _rows(conn, "attempt_skills"), _rows(conn, "verdict_events")
         finally:
             conn.close()
     cfg = _config(Path(root))
@@ -278,9 +306,15 @@ def snapshot(root: Path) -> dict[str, Any]:
         decided.setdefault(str(d.get("ticket_id")), []).append(
             {"decision": d["decision"], "value": d["value"], "rule_id": d.get("rule_id"), "by": d.get("decided_by")}
         )
+    skills_by_attempt: dict[Any, list[dict[str, Any]]] = {}
+    for row in skill_rows:
+        skills_by_attempt.setdefault(row["attempt_id"], []).append(
+            {k: row[k] for k in ("name", "source", "delivery", "rank", "score")}
+        )
     by_ticket: dict[str, list[dict[str, Any]]] = {}
     for row in attempts:
-        by_ticket.setdefault(str(_pick(row, "ticket_id", "ticket")), []).append(_attempt(row))
+        run = _attempt(row) | {"skills": skills_by_attempt.get(_pick(row, "id", "attempt_id"), [])}
+        by_ticket.setdefault(str(_pick(row, "ticket_id", "ticket")), []).append(run)
     cards = []
     for row in tickets:
         tid = str(row.get("id"))
@@ -333,6 +367,7 @@ def snapshot(root: Path) -> dict[str, Any]:
         "phases": [{"phase": p, "tickets": [c for c in cards if c["phase"] == p]} for p in phases],
         "groups": _groups(Path(root), health, [_attempt(row) for row in attempts], datetime.now(UTC)),
         "jev": _jev_panel(decisions, datetime.now(UTC)),
+        "skills": _skills(attempts, skill_rows, verdict_events),
         "totals": {
             "tickets": len(cards),
             "attempts": len(all_runs),

@@ -178,12 +178,15 @@ RUNTIME_LIST_KEYS = frozenset(
     {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv", "add_dirs"}
 )
 RUNTIME_INT_KEYS = frozenset({"max_turns"})
+# Native skill delivery (design 8.5), off by default: Hermes `--skills`, Claude `--disable-slash-commands`.
+RUNTIME_BOOL_KEYS = frozenset({"native_skills", "exclusive_skills"})
 RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
 
 
 def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> None:
     where = f"runtimes.{name}"
-    reader.only_keys(overrides, set(RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | {"env"}), f"[{where}]")
+    allowed = RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | RUNTIME_BOOL_KEYS | {"env"}
+    reader.only_keys(overrides, set(allowed), f"[{where}]")
     for key in overrides:
         if key in RUNTIME_STRING_KEYS:
             reader.string(overrides, key, where, None)
@@ -191,6 +194,8 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
             reader.string_list(overrides, key, where, [])
         elif key in RUNTIME_INT_KEYS:
             reader.integer(overrides, key, where, 1, 1)
+        elif key in RUNTIME_BOOL_KEYS:
+            reader.boolean(overrides, key, where, False)
     env = overrides.get("env", {})
     if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
         raise reader.fail(f"{where}.env must be a table of strings")

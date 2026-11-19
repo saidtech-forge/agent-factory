@@ -541,8 +541,9 @@ def fallback(
         "router",
         step,
         weight=engine.fallback_weight,
+        skills=(),
         extra_prompt=prompt,
-        context={"allowed": list(table.values), "set_valued": table.semantics == "union"},
+        verdict_context={"allowed": list(table.values), "set_valued": table.semantics == "union"},
         max_attempts=1,
     )
     attempts = [row for row in store.attempts(ticket.id) if row["id"] not in before and row["role"] == "router"]

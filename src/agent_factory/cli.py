@@ -29,6 +29,7 @@ PLUGGED_MODULES = (
     "board",
     "orchestrator",
     "ext.groups",
+    "ext.skills",
     "ext.jev",
     "ext.budget",
     "ext.engine",

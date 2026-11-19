@@ -395,7 +395,8 @@ def test_llm_fallback_failures_give_the_strict_default_without_a_second_call(tmp
         out = engine.decide(cfg, store, ticket, "ask-or-proceed", {"body_chars": 99})
     assert (out.value, out.decided_by) == ("ask", "default") and len(calls) == 1
     assert calls[0]["max_attempts"] == 1 and calls[0]["weight"] == "light"
-    assert calls[0]["context"] == {"allowed": ["proceed", "ask"], "set_valued": False}
+    assert calls[0]["verdict_context"] == {"allowed": ["proceed", "ask"], "set_valued": False}
+    assert calls[0]["skills"] == ()  # a decision call never runs skill search
 
 
 def test_safety_decisions_never_reach_a_model(tmp_path, monkeypatch):
@@ -505,3 +506,25 @@ def test_since_parsing():
     assert engine._since_days("30d") == 30 and engine._since_days("7") == 7
     with pytest.raises(ValueError):
         engine._since_days("a month")
+
+
+def test_skill_selection_is_recorded_as_a_decision(tmp_path):
+    from types import SimpleNamespace
+
+    from agent_factory import agent
+
+    chosen = (SimpleNamespace(name="security-review", score=9), SimpleNamespace(name="tdd", score=4))
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "t", "b")
+        rules = ("deterministic", "deterministic (skill-ranker answer invalid)", "skill-ranker re-rank")
+        for rule in rules:
+            ranking = SimpleNamespace(rule=rule, excluded=(("old", "below min_score"),))
+            selection = SimpleNamespace(ranking=ranking, chosen=chosen, dropped=())
+            agent._record_skills(store, ticket, "reviewer-security", 1, None, selection)
+        rows = store.decisions(ticket.id, "skills")
+    assert [(r["value"], r["rule_id"], r["decided_by"]) for r in rows] == [
+        ("security-review,tdd", "skills.deterministic", "rule"),
+        ("security-review,tdd", None, "default"),
+        ("security-review,tdd", None, "fallback"),  # the skill-ranker's model (S5, off by default)
+    ]
+    assert rows[0]["inputs"]["scores"] == {"security-review": 9, "tdd": 4}

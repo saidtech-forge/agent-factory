@@ -74,7 +74,7 @@ title = "Skill search: index, ranker, delivery"
 short = "skills"
 paths = ["src/agent_factory/ext/skills.py"]
 plan_tasks = ["S1", "S2", "S3", "S4", "S5", "S6"]
-done_tasks = []
+done_tasks = ["S1", "S2", "S3", "S4", "S5", "S6"]
 
 [[part]]
 id = "E-state"

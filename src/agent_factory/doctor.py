@@ -280,6 +280,40 @@ def check_jev(cfg: Any) -> list[Check]:
     return [_warn("jev rules", "can fall back: " + "; ".join(gaps))]
 
 
+def check_skills(cfg: Any) -> list[Check]:
+    """Skill search (design 8.3, 8.6): files the index skips, and locked skills whose content changed."""
+    from agent_factory.ext import skills as ext_skills
+
+    settings = ext_skills.settings_of(cfg)
+    if not settings.enabled:
+        return []
+    result = ext_skills.scan(cfg)
+    active = [s for s in result.skills if not s.shadowed_by]
+    sources = sorted({s.source for s in active})
+    checks = [_ok("skills", f"{len(active)} skill(s) from {len(sources)} source(s): {', '.join(sources) or 'none'}")]
+    for name in settings.sources:
+        configured = settings.source[name]
+        root = ext_skills.source_root(cfg, name)
+        if configured.path and root is not None and not root.is_dir():
+            checks.append(_warn("skills", f"source {name}: {root} is not a directory"))
+    checks += [_warn("skills", warning) for warning in result.warnings]
+    lock = ext_skills.read_lock(cfg)
+    if lock.error:
+        checks.append(_warn("skills lock", f"{lock.error}; every skill is excluded"))
+    elif settings.lock and not lock.present:
+        checks.append(_warn("skills lock", "[skills] lock = true but .forge/skills.lock is missing; no skill is used"))
+    locked = lock.entries if lock.present else {}
+    changed = sorted(s.name for s in active if s.name in locked and locked[s.name] != s.sha256)
+    if changed:
+        checks.append(
+            _warn("skills lock", f"changed since locking, excluded until `forge skills lock`: {', '.join(changed)}")
+        )
+    unlisted = sorted(s.name for s in active if settings.lock and lock.present and s.name not in lock.entries)
+    if unlisted:
+        checks.append(_warn("skills lock", f"not in .forge/skills.lock, excluded: {', '.join(unlisted)}"))
+    return checks
+
+
 def check_shell(cfg: Any) -> Check:
     shell = resolve_shell(getattr(cfg, "shell", None))
     if shell:
@@ -454,6 +488,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_groups(cfg)
         checks += check_budget(cfg)
         checks += check_jev(cfg)
+        checks += check_skills(cfg)
         checks.append(check_shell(cfg))
         if run_checks:
             checks += run_verify_checks(cfg)

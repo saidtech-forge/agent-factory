@@ -10,9 +10,10 @@ output = "stdout"               # stdout | file | json:<dotted.field>
 usage = "json:usage"            # optional dotted field in the stdout JSON
 version_argv = ["mytool", "--version"]
 
-Placeholders: {prompt_file} {cwd} {model} {profile} {output_file} {prompt}. An argv element made only of a
-placeholder whose value is empty (e.g. no model configured) is dropped together with the option right before it when
-that option starts with '-'.
+Placeholders: {prompt_file} {cwd} {model} {profile} {output_file} {prompt} {skills_file} (the selected skills as
+markdown, written next to the prompt file outside the worktree; empty when no skill was selected). An argv element
+made only of a placeholder whose value is empty (e.g. no model configured) is dropped together with the option right
+before it when that option starts with '-'.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from agent_factory.runtimes.base import (
     resolve_binary,
 )
 
-PLACEHOLDER = re.compile(r"\{(prompt_file|cwd|model|profile|output_file|prompt)\}")
+PLACEHOLDER = re.compile(r"\{(prompt_file|cwd|model|profile|output_file|prompt|skills_file)\}")
 
 
 def dotted(data: Any, path: str) -> Any:
@@ -75,6 +76,9 @@ class CommandRuntime(Adapter):
         key = "argv_read_only" if capability == READ_ONLY else "argv_write"
         return list(self.overrides.get(key) or self.overrides.get("argv") or [])
 
+    def wants_skills_file(self, capability: str) -> bool:
+        return any("{skills_file}" in str(item) for item in self.template(capability))
+
     def executable(self, capability: str = READ_ONLY) -> str | None:
         """The binary of the template for `capability` (read-only and write templates may differ)."""
         return resolve_binary(self.template(capability)[0])
@@ -103,7 +107,12 @@ class CommandRuntime(Adapter):
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         output_path = prompt_path.with_name(prompt_path.name.replace(".prompt.md", ".out.md"))
         output_path.unlink(missing_ok=True)
+        skills_path = prompt_path.with_name(prompt_path.name.replace(".prompt.md", ".skills.md"))
+        skills_path.unlink(missing_ok=True)
+        if self.skills_text:
+            skills_path.write_text(self.skills_text, encoding="utf-8", newline="\n")
         values = {
+            "skills_file": str(skills_path) if self.skills_text else "",
             "prompt_file": str(prompt_path),
             "cwd": str(cwd),
             "model": model or "",

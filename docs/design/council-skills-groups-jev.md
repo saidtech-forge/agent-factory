@@ -171,6 +171,7 @@ stateDiagram-v2
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
     class declined available
+    class implement available
     class land available
     class landed available
     class needs_input available
@@ -179,7 +180,6 @@ stateDiagram-v2
     class review available
     class triage available
     class verify available
-    class implement progress
     class signoff designed
     %% factory-status:end
 ```
@@ -1686,7 +1686,9 @@ wrapped in `data_block("SKILL", ...)` (AF pr5:roles.py:202-205).
 Native mechanisms: `docs/RUNTIMES-facts.md` (PR #5) records no skill facts, so the table below comes from each CLI's
 `--help`, read on this host on 2026-11-18 at the same versions as AF pr5:docs/RUNTIMES-facts.md:11-16. None of these
 is yet exercised through an adapter; each must be verified with a real headless call and recorded in
-`docs/RUNTIMES-facts.md` before it is enabled (task S3).
+`docs/RUNTIMES-facts.md` before it is enabled (task S3). Done on 2026-11-19: both mechanisms were verified with real
+calls (Hermes also exits 1 on an unknown skill name, so `--skills` carries only default-home Hermes skills and never
+runs with a profile) and both stay opt-in (`native_skills`, `exclusive_skills`).
 
 | Runtime | Native mechanism seen in `--help` | Read-only role | Write role (implementer) |
 |---|---|---|---|
@@ -1917,8 +1919,8 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,ORCH,PROTO,ROLES,RT,STATE available
-    class MOS,P4_1,P4_2,P4_3,P4_4,SKILLS designed
+    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,ORCH,PROTO,ROLES,RT,SKILLS,STATE available
+    class MOS,P4_1,P4_2,P4_3,P4_4 designed
     %% factory-status:end
 ```
 
