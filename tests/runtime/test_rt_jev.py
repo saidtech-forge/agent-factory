@@ -8,7 +8,8 @@ import json
 from pathlib import Path
 
 import pytest
-from rt_harness import agent_calls, make_config, make_deps, moves
+from jev_support import BODY, GOOD, config_text, run, selected
+from rt_harness import agent_calls, make_deps, moves
 from rt_support import make_project
 
 from agent_factory import cli, sources
@@ -17,7 +18,6 @@ from agent_factory.ext import jev
 from agent_factory.orchestrator import EXIT_DONE, EXIT_WAITING, Orchestrator
 from agent_factory.state import Store
 
-GOOD = {"commit": {"path": "feature.txt", "content": "good"}}
 DOCS_XS = "VERDICT: ACCEPT risk=low surfaces=none type=docs size=xs\n\nA docs fix."
 GROUPS = """
 [groups.coders]
@@ -70,43 +70,6 @@ budget = { usd = 3.00, attempts = 60 }
 @pytest.fixture
 def project(tmp_path):
     return make_project(tmp_path)
-
-
-def lit(text: str) -> str:
-    return "'" + text + "'"
-
-
-def config_text(project: Path, scenario: dict, extra: str) -> str:
-    """A complete config file: every role on the scripted fake agent, real verify and landing, plus `extra`."""
-    base = make_config(project, scenario)
-    fake = base.runtimes["fake"]
-    argv = ", ".join(lit(a) for a in fake["argv"])
-    return (
-        '[defaults]\nruntime = "fake"\ntimeout_minutes = 2\nmax_cycles = 3\n'
-        f"[verify]\ncommands = [{lit(base.verify_commands[0])}]\n"
-        '[land]\nauto = true\nrequired_checks = "all"\n'
-        f"[runtimes.fake]\nargv = [{argv}]\n"
-        f"env = {{ FORGE_FAKE_SCENARIO = {lit(fake['env']['FORGE_FAKE_SCENARIO'])} }}\n" + extra
-    )
-
-
-def run(project: Path, scenario: dict, extra: str, *, title="docs: update the guide", write=False, store=None):
-    text = config_text(project, scenario, extra)
-    if write:
-        (project / ".forge").mkdir(exist_ok=True)
-        (project / ".forge" / "config.toml").write_text(text, encoding="utf-8")
-    cfg = parse_config(project, text)
-    deps = make_deps(3)
-    store = store or deps.Store(project)
-    ticket = store.create_ticket("adhoc", "1", title, "Please make feature.txt say good.")
-    code = Orchestrator(cfg, deps, 1, None).run(once=False)
-    return code, store, store.get(ticket.id), cfg
-
-
-def selected(store: Store, ticket_id: str) -> list[tuple[str, str, str]]:
-    return [
-        (e["data"]["role"], e["data"]["weight"], e["data"]["member"]) for e in store.events(ticket_id, "group.selected")
-    ]
 
 
 # ---------------------------------------------------------------- J2/J3: a lean ticket end to end
@@ -272,7 +235,7 @@ def test_a_router_violation_is_not_swallowed(project):
     cfg = parse_config(project, text)
     deps = make_deps(3)
     store = deps.Store(project)
-    ticket = store.create_ticket("adhoc", "1", "Something", "body")
+    ticket = store.create_ticket("adhoc", "1", "Something", BODY)
     (project.parent / "fake-agent" / "scenario.json").write_text(
         json.dumps({"triager": [LOW], "router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}),
         encoding="utf-8",

@@ -56,11 +56,13 @@ start = time.time()
 if step.get("sleep"):
     time.sleep(float(step["sleep"]))
 if step.get("edit"):
+    (cwd / step["edit"]["path"]).parent.mkdir(parents=True, exist_ok=True)
     (cwd / step["edit"]["path"]).write_text(step["edit"]["content"] + chr(10), encoding="utf-8")
 if step.get("write"):
     (cwd / step["write"]).write_text("unexpected\n", encoding="utf-8")
 if step.get("commit"):
     target = cwd / step["commit"]["path"]
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(step["commit"]["content"].replace("{n}", str(count + 1)) + "\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(cwd), "add", "-A"], check=True)
     message = f"feat: update {step['commit']['path']} ({tag.group(1) if tag else 'no tag'})"
