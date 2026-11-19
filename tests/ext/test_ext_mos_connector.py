@@ -283,6 +283,11 @@ def test_project_skills_land_in_the_cache_and_a_failed_sync_empties_it(project, 
     assert sorted(p.name for p in cache.iterdir()) == ["deploy-checklist", "no-body"]
     text = (cache / "deploy-checklist" / "SKILL.md").read_text(encoding="utf-8")
     assert text == "---\nname: deploy-checklist\ndescription: How we deploy safely\n---\n# Deploy\nStep 1"
+    from agent_factory.ext.skills import split_frontmatter
+
+    # delivery sends the body only: a description-only skill delivers its description
+    _, body = split_frontmatter((cache / "no-body" / "SKILL.md").read_text(encoding="utf-8"))
+    assert body.strip() == "Only a description"
     assert store.events(None, "connector.skills")[-1]["data"]["skipped"] == ["Bad Name", "deploy-checklist"]
     stub.overrides["skills.list"] = (500, {"detail": "down"})
     assert connector.sync_skills(store) is None and not cache.exists()

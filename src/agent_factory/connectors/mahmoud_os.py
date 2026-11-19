@@ -264,8 +264,10 @@ class MahmoudOS:
                 skipped.append(_one_line(name, 60))
                 continue
             body = (item.get("config") or {}).get("body")
-            text = f"---\nname: {name}\ndescription: {_one_line(item.get('description'), 1000)}\n---\n"
-            files[name] = text + (body if isinstance(body, str) else "")
+            description = _one_line(item.get("description"), 1000)
+            text = f"---\nname: {name}\ndescription: {description}\n---\n"
+            # a description-only skill delivers its description: delivery sends the body, never the frontmatter
+            files[name] = text + (body if isinstance(body, str) else description)
         cache.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix="skills-", dir=cache.parent))
         for name, text in files.items():

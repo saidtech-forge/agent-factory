@@ -1825,7 +1825,7 @@ units_per_usd = 100
 
 `GET /api/v1/skills?project_id=<uuid>` (MOS catalog/routes.py:156-163; read schema MOS catalog/schemas.py:35-46) →
 records with `name`, `description`, `config`. The skill body is taken from `config.body` when it is a string, else the
-skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
+skill is description-only (its description is then also its delivered body). Source id `mahmoud-os`, trust `reference` by default.
 
 ### 9.5 Council and escalation mirror (Mirror)
 
