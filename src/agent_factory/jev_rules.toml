@@ -31,6 +31,11 @@ when = { template_missing = ["Acceptance criteria"] }
 then = "ask"
 
 [[jev.decisions.ask-or-proceed.rules]]
+id = "ask.missing-heading"
+when = { template_missing = ["*"] }        # any heading the source requires
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
 id = "ask.proceed"
 when = {}
 then = "proceed"

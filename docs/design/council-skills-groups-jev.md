@@ -752,6 +752,11 @@ when = { template_missing = ["Acceptance criteria"] }
 then = "ask"
 
 [[jev.decisions.ask-or-proceed.rules]]
+id = "ask.missing-heading"
+when = { template_missing = ["*"] }        # any heading the source requires
+then = "ask"
+
+[[jev.decisions.ask-or-proceed.rules]]
 id = "ask.proceed"
 when = {}
 then = "proceed"
@@ -803,6 +808,8 @@ Semantics, stated per decision in the inventory and fixed by `semantics`:
 paths), `lines_changed`, `files_changed`, `failure_class`, `outcome`, `attempt`, `cycle`, `phase`, `role`,
 `cost_usd`, `budget_used` (fraction of the ticket's USD limit), `healthy_members`, `signer_verdict`, `review`,
 `signoff`, `template`, `body_chars`, `template_missing` and `text_any` (6.9.5). Numbers take `{ lt | le | gt | ge = n }`.
+`template_missing` lists required headings (case-insensitive); `"*"` matches when any heading the source requires is
+missing.
 An empty `when` is a catch-all. Validation: unknown keys, values outside `values`, a `then` outside `values`, duplicate
 rule ids, or a safety table whose `fallback = "llm"` raise `ConfigError`.
 

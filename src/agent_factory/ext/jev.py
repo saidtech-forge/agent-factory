@@ -393,16 +393,28 @@ def decide_facts(cfg: Any, store: Any, ticket: Any, triage_text: str) -> Facts:
     )
     size = engine.decide(cfg, store, ticket, "ticket-size", {"labels": list(labels), "size": extras.get("size")})
     sources = {**facts.sources, "type": kind.rule_id or kind.decided_by, "size": size.rule_id or size.decided_by}
+    title = title_type(ticket.title)
     return Facts(
         risk=facts.risk,
         surfaces=facts.surfaces,
         type=kind.value,
         size=size.value,
-        trusted_type=facts.trusted_type,
-        trusted_size=facts.trusted_size,
+        trusted_type=kind.value if not labels and not title else _trusted(cfg, store, ticket, "ticket-type", extras),
+        trusted_size=size.value if not labels else _trusted(cfg, store, ticket, "ticket-size", extras),
         labels=facts.labels,
         sources=sources,
     )
+
+
+def _trusted(cfg: Any, store: Any, ticket: Any, decision: str, extras: Mapping[str, str]) -> str:
+    """The decision on the triager's field alone, without labels or the title prefix: what templates without
+    `trust_labels` match on (6.2). The same tables decide it, so project rules apply; no rule gives the default."""
+    from agent_factory.ext import engine
+
+    table = engine.tables_for(cfg, store.get(ticket.id))[0][decision]
+    key = decision.removeprefix("ticket-")
+    outcome = engine.evaluate(table, {key: extras.get(key)}, cfg.jev.engine.text_rules_max)
+    return str(outcome.value) if outcome is not None else str(table.default)
 
 
 def record_route(cfg: Any, store: Any, ticket: Any, snapshot: Mapping[str, Any]) -> None:

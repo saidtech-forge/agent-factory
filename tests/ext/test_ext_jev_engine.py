@@ -332,6 +332,57 @@ def test_risk_bump_rules_see_the_source_labels(tmp_path):
         assert store.decisions(ticket.id, "risk-bump")[-1]["inputs"]["labels"] == ["sensitive"]
 
 
+def test_plan_paths_keep_leading_dots_and_feed_the_infra_bump(env):
+    cfg, store, ticket = env
+    plan = "Edit `.github/workflows/ci.yml` and ./src/app.py, then .forge/config.toml."
+    paths = engine.plan_paths(plan)
+    assert paths == [".forge/config.toml", ".github/workflows/ci.yml", "src/app.py"]
+    out = decide(env, "risk-bump", {"paths": paths, "phase": "plan"})
+    assert "risk.infra" in out.rule_id and "infra" in out.value
+
+
+def test_any_missing_required_heading_asks(tmp_path):
+    cfg = parse_config(tmp_path, "[jev]\n[sources.adhoc]\nrequired_headings = ['Expected behavior']\n")
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Fix the crash", "The app crashes when I open the settings page.")
+        inputs = engine.ask_inputs(cfg, store, ticket)
+        assert inputs["template_missing"] == ["Expected behavior"] and inputs["body_chars"] >= 40
+        out = engine.decide(cfg, store, ticket, "ask-or-proceed", inputs)
+        assert (out.value, out.rule_id) == ("ask", "ask.missing-heading")
+    assert not engine.holds({"template_missing": ("*",)}, {"template_missing": []})
+
+
+SIZE_S = """
+[jev.decisions.ticket-size]
+semantics = "first-match"
+values = ["xs", "s", "m", "l", "xl"]
+default = "l"
+fallback = "strict-default"
+[[jev.decisions.ticket-size.rules]]
+id = "size.always-s"
+when = {}
+then = "s"
+"""
+XS_LABEL = '[jev.labels]\n"size/XS" = { size = "xs" }\n'
+
+
+@pytest.mark.parametrize(
+    ("config", "labels", "size", "trusted"),
+    [
+        (SIZE_S, [], "s", "s"),  # a project rule decides the trusted size too, not the triager's raw field
+        (XS_LABEL, ["size/XS"], "xs", "m"),  # a label decides `size` only for trust_labels templates
+    ],
+)
+def test_trusted_facts_follow_the_decision_tables_but_not_labels(tmp_path, config, labels, size, trusted):
+    cfg = parse_config(tmp_path, "[jev]\n" + config)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Add a page", "x" * 50)
+        if labels:
+            store.event(ticket.id, "source.labels", {"labels": labels})
+        facts = jev.decide_facts(cfg, store, ticket, "VERDICT: ACCEPT risk=low surfaces=none size=m\n\nok")
+    assert (facts.size, facts.trusted_size) == (size, trusted)
+
+
 def test_a_risk_bump_after_routing_reapplies_the_weight_floor(tmp_path):
     cfg = parse_config(tmp_path, "[jev]\n")
     with Store(tmp_path, max_cycles=3) as store:

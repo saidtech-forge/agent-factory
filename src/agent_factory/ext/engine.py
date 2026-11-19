@@ -313,7 +313,9 @@ def holds(when: Mapping[str, Any], inputs: Mapping[str, Any]) -> bool:
             if not any(path_matches(str(path), list(condition)) for path in items):
                 return False
         elif key == "template_missing":
-            if not {str(item).lower() for item in items} & {str(item).lower() for item in condition}:
+            missing = {str(item).lower() for item in items}
+            wanted = {str(item).lower() for item in condition}
+            if not (missing & wanted or ("*" in wanted and missing)):  # "*": any required heading is missing
                 return False
         elif not set(map(str, items)) & set(condition):
             return False
@@ -608,12 +610,19 @@ def ask_inputs(cfg: Any, store: Any, ticket: Any) -> dict[str, Any]:
     }
 
 
+def _plain_path(path: str) -> str:
+    """A path as written, without a leading `./` or trailing punctuation; leading dots (`.github/`) stay."""
+    while path.startswith("./"):
+        path = path[2:]
+    return path.rstrip("./")
+
+
 def plan_paths(text: str) -> list[str]:
     """File paths named in plan.md: backticked tokens and words with a slash or a file extension."""
     found = re.findall(r"`([^`\s]+)`", text) + re.findall(
         r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+|[\w-]+\.[A-Za-z]\w*)", text
     )
-    return sorted({path.strip("./") for path in found if "/" in path or "." in path.strip(".")})
+    return sorted({_plain_path(path) for path in found if "/" in path or "." in path.strip(".")} - {""})
 
 
 def apply_risk_bump(store: Any, ticket: Any, value: Sequence[str]) -> Any:
