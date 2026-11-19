@@ -22,7 +22,7 @@ from agent_factory.github import GitHubError
 from agent_factory.gitops import GitError
 from agent_factory.state import IllegalTransition, Store, Ticket, UnknownTicket
 
-PLUGGED_MODULES = ("doctor", "init", "sources", "board", "orchestrator", "ext.groups")
+PLUGGED_MODULES = ("doctor", "init", "sources", "board", "orchestrator", "ext.groups", "ext.jev", "ext.budget")
 FEEDBACK_PHASES = ("needs-owner", "verify", "review", "signoff", "land")
 EXIT_OK, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
 

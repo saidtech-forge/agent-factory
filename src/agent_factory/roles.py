@@ -184,13 +184,19 @@ def validate_artifact(role: str, text: str, context: Mapping[str, Any] | None = 
         reason = _check_extension(role, word, fields, body, context or {})
         return (False, reason) if reason else (True, word)
     if role == "triager" and word == "ACCEPT":
-        if set(fields) != {"risk", "surfaces"}:
-            return False, "ACCEPT needs exactly risk=<low|medium|high> surfaces=<list|none>"
+        if not {"risk", "surfaces"} <= set(fields) <= {"risk", "surfaces", "type", "size"}:
+            return False, (
+                "ACCEPT needs risk=<low|medium|high> surfaces=<list|none> and optionally type=<type> size=<size>"
+            )
         if fields["risk"] not in RISKS:
             return False, f"risk must be one of {', '.join(RISKS)}"
         surfaces = fields["surfaces"].split(",")
         if surfaces != ["none"] and any(s not in SURFACES for s in surfaces):
             return False, f"surfaces must be 'none' or a comma list of {', '.join(SURFACES)}"
+        if "type" in fields and fields["type"] not in vocab.TICKET_TYPES:
+            return False, f"type must be one of {', '.join(vocab.TICKET_TYPES)}"
+        if "size" in fields and fields["size"] not in vocab.TICKET_SIZES:
+            return False, f"size must be one of {', '.join(vocab.TICKET_SIZES)}"
     elif fields:
         return False, f"{role} verdict line takes no key=value fields"
     if role == "planner" and word == "PLANNED" and not re.search(r"^\s*(?:[-*]\s*)?\**AC1\b", body, re.M):
@@ -207,6 +213,15 @@ def triage_fields(text: str) -> tuple[str | None, list[str]]:
     _, fields = parse_verdict(text)
     surfaces = [s for s in fields.get("surfaces", "none").split(",") if s and s != "none"]
     return fields.get("risk"), surfaces
+
+
+def triage_extras(text: str) -> dict[str, str]:
+    """The optional `type=` and `size=` fields of an ACCEPT triage artifact (design 6.2), when present."""
+    try:
+        word, fields = parse_verdict(text)
+    except VerdictError:
+        return {}
+    return {key: fields[key] for key in ("type", "size") if word == "ACCEPT" and key in fields}
 
 
 def seat_persona(seat: str) -> str:
@@ -449,7 +464,9 @@ def context_artifacts(adir: Path, role: str, cycle: int) -> list[tuple[str, str]
     return out
 
 
-def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_commits: bool = False) -> str:
+def build_prompt(
+    cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_commits: bool = False, extra: str | None = None
+) -> str:
     if role not in ROLES:
         raise ValueError(f"unknown role {role!r}")
     adir = Path(store.artifact_dir(ticket.id))
@@ -499,6 +516,8 @@ def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_
         summary = change_summary(cfg, ticket)
         if summary:
             lines += ["", "## Change under review (data)", data_block("CHANGE", summary, nonce)]
+    if extra:
+        lines += ["", extra.rstrip()]
     lines += [
         "",
         "## Reminder",
@@ -511,7 +530,7 @@ def build_prompt(cfg: Any, store: Any, ticket: Any, role: str, cycle: int, tool_
 
 
 _REMINDER_EXTRA = {
-    "triager": " (ACCEPT carries `risk=` and `surfaces=`)",
+    "triager": " (ACCEPT carries `risk=` and `surfaces=`, optionally `type=` and `size=`)",
     "council": " (each carries `persona=`; CHANGES and ESCALATE also carry `scope=`)",
     "router": " (ROUTE carries `template=`, ROSTER `picks=`, DECIDE `value=`)",
     "skill-ranker": " (with `picks=`)",

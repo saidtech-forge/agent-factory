@@ -239,6 +239,25 @@ def check_groups(cfg: Any) -> list[Check]:
     return [_ok("signer diversity", "every implementer member has an independent signer")]
 
 
+def check_budget(cfg: Any) -> list[Check]:
+    """Warn for every member or role that can produce unpriced attempts while budgets are enforced (6.7)."""
+    from agent_factory.ext import budget
+
+    if not budget.enforced(cfg) or cfg.budget.unknown_attempt_usd is not None:
+        return []
+    unpriced = budget.unpriced_sources(cfg)
+    if not unpriced:
+        return [_ok("budget pricing", "every member and role reports or prices its cost")]
+    return [
+        _warn(
+            "budget pricing",
+            f"may produce unpriced attempts (no reported cost, no price): {', '.join(unpriced)};"
+            " they add no USD and only the attempt limit bounds them (set a member price or [budget]"
+            " unknown_attempt_usd)",
+        )
+    ]
+
+
 def check_shell(cfg: Any) -> Check:
     shell = resolve_shell(getattr(cfg, "shell", None))
     if shell:
@@ -411,6 +430,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
     if cfg is not None:
         checks += check_runtimes(cfg)
         checks += check_groups(cfg)
+        checks += check_budget(cfg)
         checks.append(check_shell(cfg))
         if run_checks:
             checks += run_verify_checks(cfg)

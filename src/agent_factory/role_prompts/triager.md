@@ -25,15 +25,18 @@ put everything back, and does the change touch stored data, credentials, permiss
 
 Also list the surfaces the change touches: any of `ui`, `security`, `data`, `infra`, or `none`.
 
+Optionally add the kind of work and its size when you can tell: `type=` one of `feature`, `fix`, `docs`,
+`refactor`, `test`, `chore`, `ci`, `perf`, and `size=` one of `xs`, `s`, `m`, `l`, `xl`. Leave them out when unsure.
+
 ## Output format (strict)
 Your final message is the artifact. Its first line must be exactly one of:
 
 ```
-VERDICT: ACCEPT risk=<low|medium|high> surfaces=<comma-separated list or none>
+VERDICT: ACCEPT risk=<low|medium|high> surfaces=<comma-separated list or none> [type=<type>] [size=<size>]
 VERDICT: ASK
 VERDICT: DECLINE
 ```
 
-Example: `VERDICT: ACCEPT risk=medium surfaces=ui,data`. No text, quotes or code fences before that line.
+Examples: `VERDICT: ACCEPT risk=medium surfaces=ui,data`, `VERDICT: ACCEPT risk=low surfaces=none type=docs size=xs`. No text, quotes or code fences before that line.
 Then a blank line and a short human summary: the scope you accepted (or the numbered questions, or the decline
 reason) and the evidence you looked at.

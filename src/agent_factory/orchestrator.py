@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
-from agent_factory.ext import groups
+from agent_factory.ext import groups, jev
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -114,6 +114,7 @@ class Orchestrator:
         # serialise those across processes, so tickets take turns for them.
         self._repo_lock = threading.Lock()
         self.main_store: Any = None
+        self.held: str | None = None  # a run or daily budget limit: no new attempts this run (design 6.7)
 
     # -- per-thread collaborators: each worker thread owns its own Store/GitHub instance --------------------------
 
@@ -157,7 +158,8 @@ class Orchestrator:
                 self.pull_sources()
                 actionable = self.actionable()
                 if not actionable:
-                    if once or not self.wait_land or not self.sleep_until_land_check():
+                    # a budget hold ends the run: sleeping would only wake to tickets that may not start attempts
+                    if self.held or once or not self.wait_land or not self.sleep_until_land_check():
                         break
                     continue
                 self.advance_all(actionable)
@@ -271,6 +273,8 @@ class Orchestrator:
         return [t for t in self.main_store.list(phases) if self.wanted(t)]
 
     def actionable(self) -> list[str]:
+        if self.held:
+            return []
         due = []
         moment = now_utc()
         for ticket in self.tickets(ACTIVE_PHASES):
@@ -369,7 +373,17 @@ class Orchestrator:
             return self.wait_for_group(store, ticket, role, detail)
         if outcome == "no-member":
             return self.needs_owner(store, ticket, f"{role}: no agent-group member can run: {detail}")
+        if outcome == "budget":
+            return self.needs_owner(store, ticket, f"{role}: {detail}")
+        if outcome == "budget-hold":
+            return self.hold(ticket, detail)
         self.needs_owner(store, ticket, f"{role} attempt failed ({outcome}): {detail}")
+
+    def hold(self, ticket: Any, reason: str) -> None:
+        """A run or daily budget limit: the ticket stays where it is and this run starts no new attempts."""
+        with self._lock:
+            self.held = reason
+        self.say(f"[{ticket.id}] {ticket.phase}: {reason}; no new attempts this run")
 
     def wait_for_group(self, store: Any, ticket: Any, role: str, until: str) -> None:
         """Every member of the role's group is cooling down: stay in the phase until the earliest one is back."""
@@ -385,7 +399,10 @@ class Orchestrator:
         text = self.artifact(store, ticket, "triage.md")
         if verdict == "ACCEPT":
             risk, surfaces = roles.triage_fields(text)
-            store.update(ticket.id, risk=risk, surfaces=surfaces)
+            ticket = store.update(ticket.id, risk=risk, surfaces=surfaces)
+            if jev.enabled(self.cfg):
+                route = jev.decide_route(self.cfg, store, ticket, text)
+                self.say(f"[{ticket.id}] JEV route {route['template']} ({route['source']})")
             return self.advance_to(store, ticket, "plan", note=f"accepted, risk {risk}")
         self.notify(ticket, text)
         target = "needs-input" if verdict == "ASK" else "declined"
@@ -444,6 +461,8 @@ class Orchestrator:
         cycle = max(1, int(ticket.cycle or 0))
         ok, _report = self.deps.verify.run_verify(self.cfg, ticket, cycle)
         if ok:
+            for hop in jev.upgrade(self.cfg, store, store.get(ticket.id)):  # routed tickets only (6.4)
+                self.say(f"[{ticket.id}] JEV route upgraded {hop['from']} -> {hop['to']} ({hop['threshold']})")
             return self.advance_to(store, ticket, "review", note=f"verify {cycle} passed")
         self.back_to_implement(store, ticket, f"verify {cycle} failed (see verify-{cycle}.md)")
 
@@ -454,12 +473,18 @@ class Orchestrator:
 
     def step_review(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
-        panel = roles.panel_for(self.cfg, ticket)
+        panel = jev.panel_for(self.cfg, ticket)
         if not panel:
             return self.needs_owner(store, ticket, f"no reviewers configured for risk {ticket.risk or 'medium'}")
         with ThreadPoolExecutor(max_workers=len(panel), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
         store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
+        held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
+        if held:
+            return self.hold(ticket, held[0])
+        over = [f"{role}: {verdict}" for role, outcome, verdict in results if outcome == "budget"]
+        if over:
+            return self.needs_owner(store, ticket, over[0])
         failures = [
             f"{role} ({outcome}: {verdict})" for role, outcome, verdict in results if outcome not in ("ok", "wait")
         ]
@@ -477,8 +502,16 @@ class Orchestrator:
 
     def step_signoff(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
+        mode = jev.signoff_mode(ticket)
+        if mode == "council":
+            # the route asks for a council instead of the signer; the council is built in plan phase 4
+            return self.needs_owner(store, ticket, self._council_reason(ticket, mode))
         implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
-        if groups.role_group(self.cfg, "signer") is not None:
+        try:
+            signer_group = jev.route_group(self.cfg, ticket, "signer")
+        except jev.MissingGroup as missing:
+            return self.needs_owner(store, ticket, f"signer: group {missing} named by the ticket's route is gone")
+        if signer_group is not None:
             # the signer group picks a member that differs from the implementer that actually ran (design 5.5)
             diverse_from = implementer if (ticket.risk or "") == "high" else None
             outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, implementer=diverse_from)
@@ -496,7 +529,17 @@ class Orchestrator:
         if verdict == "ESCALATE":
             summary = self.artifact(store, ticket, "signoff.md").split("\n", 2)[-1].strip()[:500]
             return self.needs_owner(store, ticket, f"signer escalated: {summary}")
+        if mode == "signer+council":
+            return self.needs_owner(store, ticket, "signer approved; " + self._council_reason(ticket, mode))
         self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
+
+    @staticmethod
+    def _council_reason(ticket: Any, mode: str) -> str:
+        template = (ticket.route or {}).get("template", "?")
+        return (
+            f"route {template} requires {mode} signoff and the council is not built yet (plan P4.5-P4.6);"
+            " review the change and land it yourself, or send feedback"
+        )
 
     def step_land(self, store: Any, ticket: Any) -> None:
         """try_land checks every landing condition on the PR's current head and applies the outcome itself:
