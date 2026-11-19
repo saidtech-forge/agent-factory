@@ -58,6 +58,7 @@ on state.
 | `board` | ops | Read-only local HTML dashboard rendered from the database. |
 | `ext.settings` | ext | Validates the extension tables (`[groups]`, `[group_policy]`, `[skills]`, `[jev]`, `[council]`, `[budget]`, `[connectors]`) into frozen settings records; called by `config`. Every table is optional and has defaults. |
 | `ext.vocab` | ext | Fixed vocabularies shared by settings, verdict grammar and state: tiers, ticket types and sizes, council personas and scopes, JEV decision ids and rule keys. |
+| `ext.groups` | ext | Agent groups: member selection (priority, round-robin, cheapest, sticky implementer, task-weight tiers), failure classes of failed attempts, cooldowns in `member_health`, signer diversity from the implementer that actually ran, `forge groups list/health/reset`. `agent.run_role` falls back to the next healthy member inside the same step; when every member cools down the ticket WAITs in its phase (`next_check_at`, honoured in every phase). |
 | `ext.protocols` | ext | Extension points (`Router`, `SkillSource`, `MemberDirectory`, `BudgetLedger`, `Mirror`) and the built-in wiring; an optional connector may answer a point, and `None` always means "use the built-in". |
 
 The `ext` rows are phase 0 of [the extensions plan](../plans/council-skills-groups-jev-plan.md) (SPEC §14); groups,
