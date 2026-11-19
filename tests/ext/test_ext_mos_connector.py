@@ -22,6 +22,7 @@ from agent_factory.ext.protocols import Ballot, CouncilOutcome
 from agent_factory.state import Store
 
 TOKEN = "tok-SECRET-4711-do-not-leak"
+PID = "6f1c1a3e-2b6f-4b8e-9d55-0d6c1d1b9a10"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -201,8 +202,14 @@ def test_the_token_can_come_from_a_keyring_service(project, stub, monkeypatch):
     ],
 )
 def test_the_base_url_must_be_plain_http_or_https(project, line, message):
-    text = f'[connectors.mahmoud-os]\nenabled = true\nproject_id = "p"\n{line}\n'
+    text = f'[connectors.mahmoud-os]\nenabled = true\nproject_id = "{PID}"\n{line}\n'
     with pytest.raises(ConfigError, match=message):
+        parse_config(project, text)
+
+
+def test_an_enabled_connector_needs_the_project_uuid(project):
+    text = '[connectors.mahmoud-os]\nenabled = true\nproject_id = "demo"\nbase_url = "https://mos.example"\n'
+    with pytest.raises(ConfigError, match="project_id must be the Mahmoud OS project's UUID"):
         parse_config(project, text)
 
 
@@ -347,6 +354,29 @@ def test_an_outage_queues_the_escalation_and_a_later_run_delivers_it(project, st
         "connector.failed",
         "connector.delivered",
     ]
+
+
+def test_an_escalation_is_dropped_when_the_ticket_left_needs_owner_before_delivery(project, stub):
+    connector, store = make(project, stub)
+    ticket = _needs_owner(store)
+    stub.failures["decision.create"] = [503]
+    connector.sync(store)
+    store.move(ticket.id, "triage", "owner retried locally")
+    make(project, stub)[0].sync(store)
+    assert stub.decisions == {} and base.pending(store) == []
+    assert "left this needs-owner entry" in store.events(None, "connector.abandoned")[0]["data"]["reason"]
+
+
+def test_an_open_circuit_polls_nothing_and_logs_no_fallback_per_ticket(project, stub):
+    connector, store = make(project, stub)
+    _needs_owner(store, "fix: a")
+    _needs_owner(store, "fix: b")
+    connector.sync(store)  # escalates both and polls both (pending)
+    stub.overrides["decision.get"] = (503, {"detail": "down"})
+    for _ in range(4):
+        connector.sync(store)
+    assert connector.circuit.open and len(stub.calls("decision.get")) == 2 + 3
+    assert len(store.events(None, "connector.fallback")) == 3
 
 
 def test_a_queued_write_is_abandoned_after_five_failures(project, stub):

@@ -1887,7 +1887,9 @@ made while building, all within 9.2-9.7:
   {template, builtin, accepted}`, and joined (`ext/jev.py` `connector_route`); a mapped template is used only for
   `tier = "automated"`. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
   ticket is still in the same needs-owner entry (the move event that entered it, not a timestamp) with the same
-  `resume_phase`; anything malformed is no decision. No decision status is read without `accept_decisions`.
+  `resume_phase`; anything malformed is no decision. No decision status is read without `accept_decisions`. A queued
+  escalation whose ticket left that needs-owner entry before delivery is dropped, and an enabled connector needs the
+  Mahmoud OS project UUID as `project_id`.
 - **Offline-safe writes.** Escalations, council mirrors and allowance releases go through an outbox kept as
   append-only events (`connector.queued`, `.progress`, `.delivered`, `.failed`, `.abandoned`), flushed between run
   iterations. Retryable failures (connection refused, 429, 502-504) stay queued for at most 5 counted failures; an

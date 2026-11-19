@@ -344,10 +344,12 @@ class MahmoudOS:
     def remote_decisions(self, store: Any) -> list[RemoteDecision]:
         """Approved or denied decisions of tickets still in the needs-owner entry they were escalated from. Read
         only with `accept_decisions = true` (P5); anything malformed or failed is no decision (fail closed)."""
-        if not (self.uses("escalations") and self.settings.accept_decisions):
-            return []
+        if not (self.uses("escalations") and self.settings.accept_decisions) or self.circuit.open:
+            return []  # an open circuit means no answer this run: nothing to poll, nothing to log per ticket
         found = []
         for ticket in store.list(["needs-owner"]):
+            if self.circuit.open:
+                break
             entry = needs_owner_entry(store, ticket.id)
             result = delivered(store, ticket.id, f"escalation:{ticket.id}:{entry}") if entry else None
             if not result or not result.get("decision_id"):
@@ -499,6 +501,9 @@ class MahmoudOS:
 
     def _deliver(self, store: Any, job: Job) -> dict[str, Any]:
         if job.op == "decision.create":
+            ticket = store.get(job.ticket_id)
+            if ticket.phase != "needs-owner" or needs_owner_entry(store, ticket.id) != job.payload.get("entry"):
+                raise ConnectorError("rejected", "the ticket left this needs-owner entry before it was escalated")
             data = expect(
                 self.call(store, "decision.create", body=job.payload["body"]),
                 {"id": str, "status": str},

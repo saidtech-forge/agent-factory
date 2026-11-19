@@ -27,6 +27,7 @@ DEFAULT_WEIGHTS: dict[str, str] = {
     "signer": "heavy",
     "council": "heavy",
 }
+UUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 DEFAULT_SKILL_SOURCES = ("project", "project-claude", "claude", "hermes", "agents")
 DEFAULT_TRIGGERS = ("risk:high", "surface:security", "review:split-at-limit")
 
@@ -1098,6 +1099,9 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
         for key in ("base_url", "project_id"):
             if enabled and key not in raw:
                 raise reader.fail(f"{where}.{key} is required when the connector is enabled")
+        project_id = reader.string(raw, "project_id", where, None)
+        if enabled and not UUID.match(str(project_id)):
+            raise reader.fail(f"{where}.project_id must be the Mahmoud OS project's UUID")
         base_url = reader.string(raw, "base_url", where, None)
         if base_url is not None:
             parts = urllib.parse.urlsplit(base_url)
@@ -1111,7 +1115,7 @@ def _connectors(reader: Reader, data: dict, templates: dict[str, Template]) -> d
             base_url=base_url,
             token_env=str(reader.string(raw, "token_env", where, "FORGE_MOS_TOKEN")),
             token_keyring=reader.string(raw, "token_keyring", where, None),
-            project_id=reader.string(raw, "project_id", where, None),
+            project_id=project_id,
             timeout_seconds=reader.integer(raw, "timeout_seconds", where, 10, 1),
             use=tuple(uses),
             send_body=reader.boolean(raw, "send_body", where, False),
