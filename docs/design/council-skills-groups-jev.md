@@ -178,9 +178,9 @@ stateDiagram-v2
     class needs_owner available
     class plan available
     class review available
+    class signoff available
     class triage available
     class verify available
-    class signoff progress
     %% factory-status:end
 ```
 
@@ -1162,8 +1162,7 @@ flowchart TD
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class P4_1,P4_2,P4_3,P4_4 available
-    class P4_5,P4_6,P4_7,P4_8 designed
+    class P4_1,P4_2,P4_3,P4_4,P4_5,P4_6,P4_7,P4_8 available
     %% factory-status:end
 ```
 
@@ -1599,6 +1598,36 @@ most one opinion and one critique per seat, plus one synthesis" (MOS workspace/s
 - CLI: `forge council <ticket>` (show tallies; from `needs-owner` it moves the ticket to `signoff` with a forced
   council), `forge council <ticket> --json`, `forge council personas` (resolved library with source and SHA-256),
   `forge council roster <ticket>` (dry run of 7.3.2 and 7.6 for the current head, no model calls).
+
+Implementation decisions (P4.5-P4.9, `ext/council_run.py`):
+
+- Sittings. A council for one cycle is a sitting; a sitting is final for its head. Only the owner's
+  `forge council <ticket>` (event `council.requested {trigger, cycle}`) starts another one in the same cycle. Sitting
+  k > 1 uses seat ids `s<k>-<seat>` and artifacts `council-<cycle>-s<k>-...`, so earlier ballots stay on disk and in
+  `council_seats`. Each `council.roster` and `council.result` event records the request it was convened for
+  (`trigger, mode, spec_floor, signer_fallback, appeal`), so a resumed sitting keeps its original trigger and mode even
+  after a config edit. A sitting counts only while the gates it answered stand: a `forge reroute` that reopens the
+  gates (a second move into `review` in the same cycle) voids every earlier sitting of the cycle, and the next one is
+  numbered after them, so its seat ids and artifacts are new.
+- Crash safety. Order: roster (event, J9 `council-roster` decision, roster artifact), then `council.convened`, then
+  one `council_seats` row per ballot as each seat finishes, then the tally. A restart replays the recorded rows and asks
+  only the seats that have none. A signer verdict recorded since the ticket entered `signoff` is reused: the signer
+  is never re-run.
+- The split panel at the cycle limit moves `review -> signoff` with a pending `council.requested`; it keeps the
+  existing transition table (no council phase or move).
+- Seat prompts: the persona section comes from the snapshotted library, sits after the role template and before the
+  skills and every data block. Skill search adds the persona's name and mandate to the trusted query.
+  A seat's group is its own tier-eligible members in order, so an infra failure falls back to the next one. With
+  `require_distinct_providers = true` a seat has no fallback (another member could share a provider with another
+  seat): an infra failure leaves it absent. Independence (SPEC section 5) compares the identities that actually ran:
+  the model recorded at attempt start, else the one reported in usage, for both the seat and the implementer.
+- `on_unaffordable = "signer"` applies only to `replace-signer` councils that the rules route to; an unaffordable appeal
+  or split panel goes to the owner.
+- `forge council replay <ticket>` re-tallies every recorded sitting from its `council_seats` rows with the recorded
+  rule and reports any outcome that differs; `forge council <ticket>`, `roster` and `replay` make no model calls
+  and write nothing.
+- `forge doctor` lists the resolved persona library (source, SHA-256) and warns when a decisive persona has no
+  member that passes the independence guard on a high-risk ticket.
 
 ---
 

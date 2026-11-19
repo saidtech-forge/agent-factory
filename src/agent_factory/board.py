@@ -99,6 +99,8 @@ _READS = {
         "SELECT ticket_id, ts, kind, data FROM events"
         " WHERE kind LIKE 'connector.%' OR kind IN ('owner.remote-decision', 'route.connector') ORDER BY id"
     ),
+    "council_seats": "SELECT * FROM council_seats ORDER BY id",
+    "council_events": "SELECT ticket_id, kind, data FROM events WHERE kind LIKE 'council.%' ORDER BY id",
 }
 JEV_WINDOWS = (7, 30)
 GROUP_WINDOW = timedelta(days=7)
@@ -318,8 +320,19 @@ def _connector(cfg: Any, events: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _council(
+    ticket_id: str, events: list[dict[str, Any]], seats: list[dict[str, Any]], attempts: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Council card (design 7.9): rosters and the keys that fired, the seat grid, outcome, dissent and cost."""
+    from agent_factory.ext.council_run import board_card
+
+    mine = [{"kind": e["kind"], "data": _usage(e.get("data"))} for e in events if str(e.get("ticket_id")) == ticket_id]
+    rows = [row for row in seats if str(row.get("ticket_id")) == ticket_id]
+    return board_card(mine, rows, attempts)
+
+
 def _rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
-    name = "events" if table in ("verdict_events", "connector_events") else table
+    name = "events" if table in ("verdict_events", "council_events", "connector_events") else table
     exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
     return [dict(r) for r in conn.execute(_READS[table])] if exists else []
 
@@ -335,6 +348,8 @@ def snapshot(root: Path) -> dict[str, Any]:
     skill_rows: list[dict[str, Any]] = []
     verdict_events: list[dict[str, Any]] = []
     connector_events: list[dict[str, Any]] = []
+    seat_rows: list[dict[str, Any]] = []
+    council_events: list[dict[str, Any]] = []
     if db.is_file():
         conn = open_db_readonly(db)
         try:
@@ -343,6 +358,7 @@ def snapshot(root: Path) -> dict[str, Any]:
             decisions = _rows(conn, "jev_decisions")
             skill_rows, verdict_events = _rows(conn, "attempt_skills"), _rows(conn, "verdict_events")
             connector_events = _rows(conn, "connector_events")
+            seat_rows, council_events = _rows(conn, "council_seats"), _rows(conn, "council_events")
         finally:
             conn.close()
     cfg = _config(Path(root))
@@ -395,6 +411,7 @@ def snapshot(root: Path) -> dict[str, Any]:
                 "route": _route(row),
                 "budget": _budget(cfg, row, runs, raw_by_ticket.get(tid, [])),
                 "decisions": decided.get(tid, []),
+                "council": _council(tid, council_events, seat_rows, raw_by_ticket.get(tid, [])),
             }
         )
     phases = list(PHASE_ORDER) + sorted({c["phase"] for c in cards} - set(PHASE_ORDER))

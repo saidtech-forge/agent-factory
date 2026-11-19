@@ -489,6 +489,16 @@ def pick_for(tmp_path, ticket, extra=""):
     return council.select_roster(snap_for(tmp_path, extra), LIBRARY, ticket)
 
 
+def test_distinct_providers_give_a_seat_no_fallback_member(tmp_path):
+    group = [member(n, runtime=n, provider=n) for n in ("a", "b", "c")]
+    pick = pick_for(tmp_path, WORKED[0][0])
+    spread = seat(pick, "require_distinct_providers = true\n", group=group, tmp=tmp_path)
+    assert all(len(s.pool) == 1 for s in spread.seats)
+    assert len({s.member.provider for s in spread.seats}) == len(spread.seats) >= 2
+    shared = seat(pick, group=group, tmp=tmp_path)
+    assert all(len(s.pool) == 3 for s in shared.seats)  # fallbacks are free when providers may repeat
+
+
 def test_one_member_on_one_provider_can_fill_every_seat(tmp_path):
     only = member("solo", model="opus")
     seating = seat(pick_for(tmp_path, WORKED[0][0]), group=[only], tmp=tmp_path)

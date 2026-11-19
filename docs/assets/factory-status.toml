@@ -116,9 +116,12 @@ paths = [
   "src/agent_factory/council_personas/devops-sre.md",
   "src/agent_factory/council_personas/ux-designer.md",
   "src/agent_factory/council_personas/cost-finops.md",
+  "src/agent_factory/ext/council_run.py",
+  "tests/runtime/test_rt_council.py",
+  "tests/runtime/test_rt_council_e2e.py",
 ]
 plan_tasks = ["P4.1", "P4.2", "P4.3", "P4.4", "P4.5", "P4.6", "P4.7", "P4.8", "P4.9"]
-done_tasks = ["P4.1", "P4.2", "P4.3", "P4.4"]
+done_tasks = ["P4.1", "P4.2", "P4.3", "P4.4", "P4.5", "P4.6", "P4.7", "P4.8", "P4.9"]
 
 [[part]]
 id = "F-gates"

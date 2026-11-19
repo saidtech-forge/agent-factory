@@ -33,6 +33,7 @@ PLUGGED_MODULES = (
     "ext.jev",
     "ext.budget",
     "ext.engine",
+    "ext.council_run",
     "connectors",
 )
 FEEDBACK_PHASES = ("needs-owner", "verify", "review", "signoff", "land")

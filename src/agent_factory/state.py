@@ -754,6 +754,39 @@ class Store:
             out.append(item)
         return out
 
+    # -- council (design 7.9) ---------------------------------------------------------------------------------
+
+    _SEAT_COLUMNS = (
+        "cycle", "round", "seat", "persona", "mandate", "persona_source", "persona_sha256", "veto_scope", "required",
+        "decisive", "advisory", "independent", "member", "runtime", "model", "profile", "attempt_id", "verdict",
+        "scope", "veto", "outcome", "head_sha",
+    )  # fmt: skip
+
+    def record_council_seat(self, ticket_id: str, **row: Any) -> int:
+        """One council seat's ballot of one round (append-only in practice: a seat with a row is never asked
+        again in that round)."""
+        unknown = set(row) - set(self._SEAT_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown council_seats column(s): {', '.join(sorted(unknown))}")
+        values = [int(row[c]) if isinstance(row.get(c), bool) else row.get(c) for c in self._SEAT_COLUMNS]
+        with self._tx() as db:
+            ticket_id = self._row(db, ticket_id)["id"]
+            cursor = db.execute(
+                "INSERT INTO council_seats (ticket_id, cycle, round, seat, persona, mandate, persona_source,"
+                " persona_sha256, veto_scope, required, decisive, advisory, independent, member, runtime, model,"
+                " profile, attempt_id, verdict, scope, veto, outcome, head_sha, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ticket_id, *values, to_iso(utcnow())),
+            )
+            return int(cursor.lastrowid)
+
+    def council_seats(self, ticket_id: str) -> list[dict[str, Any]]:
+        with self._mutex:
+            rows = self._db.execute(
+                "SELECT * FROM council_seats WHERE ticket_id = ? ORDER BY id", (self.normalize_id(ticket_id),)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     # -- agent groups -----------------------------------------------------------------------------------------
 
     def member_health(self) -> dict[str, dict[str, Any]]:

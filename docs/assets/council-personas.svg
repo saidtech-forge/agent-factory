@@ -37,8 +37,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 </defs>
 <rect x="0" y="0" width="1200" height="1148" fill="#ffffff"/>
 <text x="20" y="26" class="h2">Agent Factory Council: seats are roles, picked by the ticket's topic</text>
-<rect x="1064" y="13" width="116" height="16" rx="8" fill="#0284c7"/>
-<text x="1122" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">in progress · 4/9 tasks</text>
+<rect x="1073" y="13" width="107" height="16" rx="8" fill="#10b981"/>
+<text x="1126.5" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">available · 9/9 tasks</text>
 <text x="20" y="45" class="sub">Same LLM provider allowed · each seat has its own mandate and veto scope · plain code picks the roster and counts the votes · example ticket: API + database schema change, high risk</text>
 <g transform="translate(0,56)">
 <text x="20" y="22" class="hd">1 · CHOOSE THE ROSTER (DETERMINISTIC FIRST)</text>
@@ -177,9 +177,9 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="1094" y="414" width="86" height="44" rx="8" class="wait"/>
 <text x="1102" y="432" class="t">ESCALATE</text>
 <text x="1102" y="447" class="xs">→ needs-owner</text>
-<circle cx="1173" cy="421" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.5</title></circle>
+<circle cx="1173" cy="421" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available · task P4.5</title></circle>
 <path d="M1049 400 L1049 412" class="ln" marker-end="url(#a)"/>
-<circle cx="922" cy="477" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.7</title></circle>
+<circle cx="922" cy="477" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available · task P4.7</title></circle>
 <text x="932" y="480" class="xs">Budget: roster cost estimated before seats run; over</text>
 <text x="932" y="492" class="xs">$1.50 or the ticket/run/day budget → drop advisory,</text>
 <text x="932" y="504" class="xs">label, optional seats; never below quorum.</text>
@@ -210,7 +210,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="598" y="616" width="280" height="40" rx="7" class="agent" style="stroke-width:2.4"/>
 <text x="610" y="633" class="t">sign-off</text>
 <text x="610" y="648" class="xs">one signer, or the Council when a JEV rule says so (no LLM)</text>
-<circle cx="869" cy="625" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.2"><title>in progress · 4/9 tasks</title></circle>
+<circle cx="869" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available · 9/9 tasks</title></circle>
 <path d="M116 636 L128 636" class="ln" marker-end="url(#a)"/>
 <path d="M226 636 L238 636" class="ln" marker-end="url(#a)"/>
 <path d="M350 636 L362 636" class="ln" marker-end="url(#a)"/>

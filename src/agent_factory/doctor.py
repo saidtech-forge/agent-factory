@@ -280,6 +280,15 @@ def check_jev(cfg: Any) -> list[Check]:
     return [_warn("jev rules", "can fall back: " + "; ".join(gaps))]
 
 
+def check_council(cfg: Any) -> list[Check]:
+    """Council (design 7.3, 7.9): the resolved persona library with source and SHA-256, and decisive personas that
+    no member can take on a high-risk ticket (the independence guard would send it to the owner)."""
+    from agent_factory.ext import council_run
+
+    makers = {"ok": _ok, "warn": _warn, "fail": _fail}
+    return [makers[level](name, detail) for level, name, detail in council_run.doctor_checks(cfg)]
+
+
 def check_skills(cfg: Any) -> list[Check]:
     """Skill search (design 8.3, 8.6): files the index skips, and locked skills whose content changed."""
     from agent_factory.ext import skills as ext_skills
@@ -524,6 +533,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_groups(cfg)
         checks += check_budget(cfg)
         checks += check_jev(cfg)
+        checks += check_council(cfg)
         checks += check_skills(cfg)
         checks += check_connector(cfg)
         checks.append(check_shell(cfg))

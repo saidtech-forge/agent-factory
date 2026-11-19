@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, connectors, roles
-from agent_factory.ext import budget, engine, groups, jev
+from agent_factory.ext import budget, council_run, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.runtimes.base import stop_orphan
 
@@ -623,15 +623,15 @@ class Orchestrator:
         # those reviewers run again on the next cycle's review anyway
         changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
         passes = passed | {role for role, outcome, verdict in results if outcome == "ok" and verdict == "PASS"}
-        if changes and passes and jev.enabled(self.cfg) and cycle >= store.get(ticket.id).max_cycles:
+        if changes and passes and self.decides_council() and cycle >= store.get(ticket.id).max_cycles:
             # a split panel at the cycle limit is a council trigger (7.4) when the rules say so
             split = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket), review="split-at-limit")
             if split.value != "signer":
-                return self.needs_owner(
-                    store,
-                    ticket,
-                    f"review split at the cycle limit; {self._council_reason(ticket, split.value, split)}",
-                )
+                if self.cfg.council is None:
+                    reason = f"review split at the cycle limit; {self._no_council(ticket, split.value, split)}"
+                    return self.needs_owner(store, ticket, reason)
+                council_run.request(store, ticket, "split-at-limit", changes=changes)
+                return self.advance_to(store, ticket, "signoff", note="council:review-split")
         if changes:
             return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
         if held:
@@ -644,22 +644,76 @@ class Orchestrator:
             return self.wait_for_group(store, ticket, "review panel", waits[-1])
         self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
 
+    def decides_council(self) -> bool:
+        """`council-needed` is decided by JEV whenever JEV or a council is configured (6.9.3)."""
+        return jev.enabled(self.cfg) or self.cfg.council is not None
+
     def step_signoff(self, store: Any, ticket: Any) -> None:
+        """7.4: the signer, the council or both, by the `council-needed` decision, the council `mode`, the appeal
+        flag and any pending council request (split panel at the cycle limit, or the owner's `forge council`). A
+        sitting already started in this cycle resumes (or its recorded result applies again) with the request it
+        was convened for."""
         cycle = max(1, int(ticket.cycle or 0))
-        council = None
-        if jev.enabled(self.cfg):
-            council = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket))
-            mode = council.value
+        decided = None
+        if self.decides_council():
+            decided = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket))
+            mode = decided.value
         else:
             mode = jev.signoff_mode(ticket)
-        if mode == "council":
-            # the route or a rule asks for a council instead of the signer; the council is built in plan phase 4
-            return self.needs_owner(store, ticket, self._council_reason(ticket, mode, council))
+        if self.cfg.council is None:
+            if mode != "signer":
+                return self.needs_owner(store, ticket, self._no_council(ticket, mode, decided))
+            return self.signoff_by_signer(store, ticket, cycle)
+        high = (ticket.risk or "") == "high"
+        council_mode = self.cfg.council.mode
+        why = (decided.rule_id if decided is not None and decided.rule_id else None) or f"route signoff {mode}"
+        pending = council_run.pending_request(store, ticket.id)
+        if mode == "signer+council":
+            # both approvals are required whatever the mode or trigger: signer first, never appealed (7.2)
+            signed = self.run_signer(store, ticket, cycle)
+            if signed is None:
+                return None
+            if signed != "APPROVE":
+                return self.signer_escalated(store, ticket)
+            trigger = pending["data"]["trigger"] if pending else why
+            return self.sit(store, ticket, council_run.Request(trigger, "in-addition", spec_floor=False))
+        if pending is not None:
+            trigger = pending["data"]["trigger"]
+            return self.sit(store, ticket, council_run.Request(trigger, council_mode, spec_floor=high))
+        started = council_run.sitting_request(store, ticket.id, cycle)
+        if started is not None:
+            return self.sit(store, ticket, started)
+        if mode == "council" and council_mode == "replace-signer":
+            request = council_run.Request(why, council_mode, spec_floor=high, signer_fallback=True)
+            return self.sit(store, ticket, request)
+        signed = self.run_signer(store, ticket, cycle)
+        if signed is None:
+            return None
+        if mode == "council" and council_mode == "in-addition":
+            if signed != "APPROVE":
+                return self.signer_escalated(store, ticket)
+            return self.sit(store, ticket, council_run.Request(why, council_mode, spec_floor=False))
+        if signed == "APPROVE":
+            return self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
+        if mode == "council":  # after-signer: the council after an escalating signer is the mode itself
+            return self.sit(store, ticket, council_run.Request(why, council_mode, spec_floor=high, appeal=True))
+        appeal = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket), signer_verdict="ESCALATE")
+        if appeal.value == "signer":
+            return self.signer_escalated(store, ticket)
+        return self.sit(store, ticket, council_run.Request("appeal", council_mode, spec_floor=high, appeal=True))
+
+    def run_signer(self, store: Any, ticket: Any, cycle: int) -> str | None:
+        """The signer's verdict: the one recorded since the ticket entered signoff, else a new signer step. None when
+        the step already moved or parked the ticket (no independent signer, failure, wait)."""
+        recorded = council_run.signer_verdict(store, ticket.id)
+        if recorded is not None:
+            return recorded
         implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
         try:
             signer_group = jev.route_group(self.cfg, ticket, "signer")
         except jev.MissingGroup as missing:
-            return self.needs_owner(store, ticket, f"signer: group {missing} named by the ticket's route is gone")
+            self.needs_owner(store, ticket, f"signer: group {missing} named by the ticket's route is gone")
+            return None
         if signer_group is not None:
             # the signer group picks a member that differs from the implementer that actually ran (design 5.5)
             diverse_from = implementer if (ticket.risk or "") == "high" else None
@@ -671,32 +725,70 @@ class Orchestrator:
                     "high-risk ticket needs a signer on a different runtime or model than the implementer; "
                     "set [roles.signer] or [roles.signer.alternate]"
                 )
-                return self.needs_owner(store, ticket, reason)
+                self.needs_owner(store, ticket, reason)
+                return None
             outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, settings=settings)
         if outcome != "ok":
-            return self.failed_role(store, ticket, "signer", outcome, verdict)
-        if verdict == "ESCALATE":
-            summary = self.artifact(store, ticket, "signoff.md").split("\n", 2)[-1].strip()[:500]
-            if jev.enabled(self.cfg):
-                appeal = engine.council_needed(
-                    self.cfg, store, ticket, self.changed_paths(ticket), signer_verdict="ESCALATE"
-                )
-                if appeal.rule_id and "council.appeal" in appeal.rule_id:
-                    summary += "; appeal not convened: the council is not built yet (plan P4.5-P4.6)"
-            return self.needs_owner(store, ticket, f"signer escalated: {summary}")
-        if mode == "signer+council":
-            return self.needs_owner(store, ticket, "signer approved; " + self._council_reason(ticket, mode, council))
-        self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
+            self.failed_role(store, ticket, "signer", outcome, verdict)
+            return None
+        return verdict
+
+    def signer_reason(self, store: Any, ticket: Any) -> str:
+        text = self.artifact(store, ticket, "signoff.md")
+        reason = next((ln.strip() for ln in text.splitlines() if ln.strip().startswith("Reason:")), "")
+        return reason or text.split("\n", 2)[-1].strip()[:500]
+
+    def signer_escalated(self, store: Any, ticket: Any) -> None:
+        return self.needs_owner(store, ticket, f"signer escalated: {self.signer_reason(store, ticket)}")
+
+    def signoff_by_signer(self, store: Any, ticket: Any, cycle: int) -> None:
+        signed = self.run_signer(store, ticket, cycle)
+        if signed is None:
+            return None
+        if signed == "APPROVE":
+            return self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
+        return self.signer_escalated(store, ticket)
+
+    def sit(self, store: Any, ticket: Any, request: Any) -> None:
+        """Convene (or resume) the council and apply its outcome through the existing transitions (7.4, 7.5)."""
+        result = council_run.convene(self.cfg, self.store, ticket, request, self.changed_paths(ticket))
+        appeal = request.appeal
+        before = f"signer ESCALATE ({self.signer_reason(store, ticket)}); " if appeal else ""
+        if result.status == "wait":
+            return self.wait_for_group(store, ticket, "council", result.until or "")
+        if result.status == "hold":
+            return self.hold(ticket, result.reason)
+        if result.status == "unaffordable" and request.signer_fallback and self.cfg.council.on_unaffordable == "signer":
+            self.say(f"[{ticket.id}] council unaffordable ({result.reason}); the signer runs instead")
+            return self.signoff_by_signer(store, ticket, max(1, int(ticket.cycle or 0)))
+        if result.status in (council_run.NOT_CONVENED, "unaffordable"):
+            what = "appeal not convened" if appeal else "council not convened"
+            return self.needs_owner(store, ticket, f"{before}{what}: {result.reason}")
+        if result.status == "violation":
+            return self.needs_owner(store, ticket, f"{before}council seat attempt failed (violation): {result.reason}")
+        if result.fresh and result.dissent and self.cfg.council.post_dissent and ticket.pr:
+            try:
+                self.gh().comment(int(ticket.pr), result.dissent)
+            except Exception as exc:  # noqa: BLE001 - a comment is informational; the outcome stands
+                store.event(ticket.id, "notify.failed", {"error": f"council dissent: {exc}"})
+        summary = f"council {result.outcome}: {result.reason} ({result.tally_line})"
+        if result.outcome == "APPROVE":
+            return self.advance_to(
+                store, ticket, "land", note=f"council approved ({request.trigger})", next_check_at=None
+            )
+        if result.outcome == "CHANGES" or (result.outcome == "TIE" and self.cfg.council.tie == "changes"):
+            return self.back_to_implement(store, ticket, f"{before}{summary}")
+        return self.needs_owner(store, ticket, f"{before}{summary}")
 
     @staticmethod
-    def _council_reason(ticket: Any, mode: str, council: Any = None) -> str:
+    def _no_council(ticket: Any, mode: str, council: Any = None) -> str:
         if council is not None and council.rule_id:
             why = f"JEV rule {council.rule_id}"
         else:
             why = f"route {(getattr(ticket, 'route', None) or {}).get('template', '?')}"
         return (
-            f"{why} requires {mode} signoff and the council is not built yet (plan P4.5-P4.6);"
-            " review the change and land it yourself, or send feedback"
+            f"{why} requires {mode} signoff and no [council] table is configured;"
+            " add one, or review the change and land it yourself, or send feedback"
         )
 
     def step_land(self, store: Any, ticket: Any) -> None:
