@@ -174,6 +174,8 @@ class Orchestrator:
                 self.advance_all(actionable)
                 self.main_store.heartbeat()
                 if once:
+                    # no further iteration: deliver what this pass finished (releases, escalations) before exiting
+                    self.sync_connector()
                     break
             return self.exit_code()
         finally:

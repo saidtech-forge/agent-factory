@@ -1892,13 +1892,14 @@ made while building, all within 9.2-9.7:
   Mahmoud OS project UUID as `project_id`.
 - **Offline-safe writes.** Escalations, council mirrors and allowance releases go through an outbox kept as
   append-only events (`connector.queued`, `.progress`, `.delivered`, `.failed`, `.abandoned`), flushed between run
-  iterations. Retryable failures (connection refused, 429, 502-504) stay queued for at most 5 counted failures; an
-  auth failure defers without counting; a create whose outcome is unknown (timeout after sending, other 5xx) is
+  iterations. Retryable failures (connection refused, 429, 503) stay queued for at most 5 counted failures; an
+  auth failure defers without counting; a create whose outcome is unknown (timeout after sending, 500, a gateway's 502 or 504) is
   abandoned, never repeated, because Mahmoud OS has no idempotency key on these routes. Council PATCH steps and
   releases are idempotent (409 and 404 count as done), and a mirror resumes after its last accepted step.
 - **When.** Each `forge run` iteration starts with one pass: queue an escalation for every needs-owner entry that has
-  none, queue a release for every landed or declined ticket that holds a reservation, flush, then poll decisions.
-  `forge connector sync` runs the same pass outside a run (refused while a live run holds the lock). Skills are
+  none, queue a release for every landed or declined ticket that holds a reservation, flush, then poll decisions;
+  `forge run --once` makes the pass again after its step, and applying a denial releases at once, so a run never
+  exits holding what it finished. `forge connector sync` runs the same pass outside a run, holding the run lock. Skills are
   synced into `.forge/state/connectors/mahmoud-os/skills/` before the index rescan; the `mahmoud-os` source reads
   that copy only while the connector is enabled with `skills` in `use` (list `mahmoud-os` in `[skills] sources`), and
   a failed sync empties it. The reservation is taken when triage accepts the ticket, for the route's `budget.usd`

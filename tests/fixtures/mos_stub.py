@@ -167,6 +167,7 @@ class MosStub:
         self.violations: list[str] = []
         self.overrides: dict[str, tuple[int, Any]] = {}  # op -> (status, body) answered instead
         self.failures: dict[str, list[int]] = {}  # op -> statuses answered first, one per call, then normal
+        self.lost: dict[str, list[int]] = {}  # op -> statuses answered AFTER the operation ran, one per call
         self.delays: dict[str, float] = {}  # op -> seconds to wait before answering (after the operation ran)
         self.tier = "automated"
         self.explanation = "Keyword match routed to workflow 'security-change-v1'."
@@ -256,6 +257,10 @@ class MosStub:
             return self._send(handler, op, failure, {"detail": "stub failure"})
         with self._lock:
             status, answer = getattr(self, "op_" + op.replace(".", "_"))(params, record["query"], body)
+            lost = self.lost.get(op)
+            replaced = lost.pop(0) if lost else None
+        if replaced is not None:  # the operation ran, but a gateway answers with an error
+            return self._send(handler, op, replaced, {"detail": "gateway error"})
         time.sleep(self.delays.get(op, 0))
         try:
             self._send(handler, op, status, answer)

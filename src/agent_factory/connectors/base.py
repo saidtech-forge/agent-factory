@@ -82,10 +82,10 @@ def _kind_of(status: int) -> str:
         return "auth"
     if status == 429:
         return "throttled"
-    if status in (502, 503, 504):
-        return "unavailable"
+    if status == 503:
+        return "unavailable"  # refused before processing: safe to send again
     if status >= 500:
-        return "server"
+        return "server"  # 500, and a gateway's 502/504 after the upstream may have committed: outcome unknown
     return "rejected"
 
 

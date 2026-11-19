@@ -199,6 +199,23 @@ def test_a_reservation_is_held_from_routing_and_released_when_the_ticket_lands(p
     ]
 
 
+def test_a_one_pass_run_that_lands_the_ticket_releases_before_it_exits(project, stub):
+    import jev_support
+
+    text = jev_support.config_text(
+        project, {"triager": [DOCS_XS], "implementer": [GOOD]}, TEMPLATES + connector(stub.url, stub)
+    )
+    cfg = parse_config(project, text)
+    store = make_deps(3).Store(project)
+    ticket = store.create_ticket("adhoc", "1", "docs: update the guide", BODY)
+    for _ in range(20):  # `forge run --once` advances one step per run
+        Orchestrator(cfg, make_deps(3), 1, None).run(once=True)
+        if store.get(ticket.id).phase == "landed":
+            break
+    assert store.get(ticket.id).phase == "landed"
+    assert [r["status"] for r in stub.reservations.values()] == ["released"]  # by the run that landed it
+
+
 def test_an_exhausted_allowance_sends_the_ticket_to_the_owner(project, stub):
     stub.allowance_units = 50
     code, store, ticket, _ = run(project, {"triager": [DOCS_XS]}, TEMPLATES + connector(stub.url, stub))

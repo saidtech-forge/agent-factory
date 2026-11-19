@@ -398,6 +398,17 @@ def test_an_open_circuit_polls_nothing_and_logs_no_fallback_per_ticket(project, 
     assert len(store.events(None, "connector.fallback")) == 3
 
 
+@pytest.mark.parametrize("status", [502, 504])
+def test_a_gateway_error_after_a_committed_create_is_not_repeated(project, stub, status):
+    connector, store = make(project, stub)
+    _needs_owner(store)
+    stub.lost["decision.create"] = [status]  # Mahmoud OS created the decision; the gateway answered with an error
+    connector.sync(store)
+    make(project, stub)[0].sync(store)
+    assert len(stub.decisions) == 1 and len(stub.calls("decision.create")) == 1
+    assert "not repeated" in store.events(None, "connector.abandoned")[0]["data"]["reason"]
+
+
 def test_a_queued_write_is_abandoned_after_five_failures(project, stub):
     _, store = make(project, stub)
     _needs_owner(store)
