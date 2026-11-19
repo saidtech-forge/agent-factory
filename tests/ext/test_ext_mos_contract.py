@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -75,6 +76,30 @@ def test_a_refresh_fails_when_mahmoud_os_drops_an_operation():
     del document["paths"]["/api/v1/governance/decisions"]
     with pytest.raises(SystemExit, match="POST /api/v1/governance/decisions"):
         _refresh_module().subset(document, "test")
+
+
+def test_a_refresh_from_a_url_never_follows_a_redirect_with_the_token(monkeypatch):
+    from mos_stub import MosStub
+
+    target, origin = MosStub(token="t"), MosStub(token="t")
+    target_url, origin_url = target.start(), origin.start()
+
+    def redirect(handler, op, status, body):
+        handler.send_response(302)
+        handler.send_header("Location", target_url + "/openapi.json")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    origin._send = redirect
+    monkeypatch.setenv("FORGE_MOS_TOKEN", "tok-refresh-SECRET")
+    try:
+        with pytest.raises(urllib.error.HTTPError) as raised:
+            _refresh_module()._from_source(origin_url + "/openapi.json")
+        assert raised.value.code == 302
+        assert origin.requests[0]["authorization"] == "Bearer tok-refresh-SECRET" and target.requests == []
+    finally:
+        origin.stop()
+        target.stop()
 
 
 def test_every_request_body_the_connector_builds_matches_the_request_schemas(connector):

@@ -74,7 +74,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # urllib then raises HTTPError for the 3xx status
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+NO_REDIRECTS = urllib.request.build_opener(_NoRedirect)  # every request that may carry the token uses this
 
 
 def _kind_of(status: int) -> str:
@@ -119,7 +119,7 @@ class Http:
         request = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310 - http(s) only
         status: int | str = "error"
         try:
-            with _OPENER.open(request, timeout=self.timeout) as response:  # nosec B310 - scheme checked in config
+            with NO_REDIRECTS.open(request, timeout=self.timeout) as response:  # nosec B310 - scheme checked in config
                 status = response.status
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:

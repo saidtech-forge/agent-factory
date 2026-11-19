@@ -150,14 +150,18 @@ class MahmoudOS:
         query: dict[str, str] | None = None,
         body: Any = None,
         answers: Iterable[int] = (),
+        check: Callable[[Any], Any] | None = None,
     ) -> Any:
-        """One call through the circuit. A status listed in `answers` is a valid answer, not a failure."""
+        """One call through the circuit. A status listed in `answers` is a valid answer, not a failure. `check`
+        validates the response inside the call, so an answer of the wrong shape counts as a failure too."""
         if self.circuit.open:
             raise ConnectorError("circuit", f"the connector is off for this run ({self.circuit.reason})")
         method, template = OPERATIONS[op]
         path = template.format(**{k: urllib.parse.quote(str(v), safe="") for k, v in (params or {}).items()})
         try:
             result = self.http.call(method, path, query=query, body=body)
+            if check is not None:
+                result = check(result)
         except ConnectorError as exc:
             if exc.status is not None and exc.status in set(answers):
                 self.circuit.success()
@@ -213,15 +217,18 @@ class MahmoudOS:
             return None
         body = store.get_body(ticket.id) if self.settings.send_body else None
         try:
-            created = expect(
-                self.call(store, "bridge.create", body=self.bridge_request(ticket, facts, body)),
-                {"id": str},
-                "bridge request",
+            created = self.call(
+                store,
+                "bridge.create",
+                body=self.bridge_request(ticket, facts, body),
+                check=lambda d: expect(d, {"id": str}, "bridge request"),
             )
-            classified = expect(
-                self.call(store, "bridge.classify", params={"request_id": created["id"]}),
-                {"id": str, "tier": (str, NONE), "explanation": (str, NONE), "planned_workflow_id": (str, NONE)},
-                "bridge classification",
+            shape = {"id": str, "tier": (str, NONE), "explanation": (str, NONE), "planned_workflow_id": (str, NONE)}
+            classified = self.call(
+                store,
+                "bridge.classify",
+                params={"request_id": created["id"]},
+                check=lambda d: expect(d, shape, "bridge classification"),
             )
         except ConnectorError as exc:
             self.fallback(store, ticket.id, "jev", exc)
@@ -242,8 +249,11 @@ class MahmoudOS:
         if not self.uses("skills"):
             return None
         try:
-            items = expect_list(
-                self.call(store, "skills.list", query={"project_id": str(self.settings.project_id)}), "skills"
+            items = self.call(
+                store,
+                "skills.list",
+                query={"project_id": str(self.settings.project_id)},
+                check=lambda d: expect_list(d, "skills"),
             )
         except ConnectorError as exc:
             shutil.rmtree(cache, ignore_errors=True)
@@ -359,10 +369,12 @@ class MahmoudOS:
                 continue
             decision_id = str(result["decision_id"])
             try:
-                data = expect(
-                    self.call(store, "decision.get", params={"decision_id": decision_id}),
-                    {"id": str, "status": str, "decision_reason": (str, NONE), "decided_by": (str, NONE)},
-                    "decision",
+                shape = {"id": str, "status": str, "decision_reason": (str, NONE), "decided_by": (str, NONE)}
+                data = self.call(
+                    store,
+                    "decision.get",
+                    params={"decision_id": decision_id},
+                    check=lambda d, shape=shape: expect(d, shape, "decision"),
                 )
             except ConnectorError as exc:
                 self.fallback(store, ticket.id, "escalations", exc)
@@ -430,16 +442,13 @@ class MahmoudOS:
         # timeout cannot be reconciled automatically; the tag lets the owner find and release it there.
         invocation = str(uuid.uuid4())
         try:
-            data = expect(
-                self.call(
-                    store,
-                    "allowance.reserve",
-                    params={"ledger_id": ledger},
-                    body={"ledger_id": str(ledger), "units": units, "invocation_id": invocation},
-                    answers=(422,),
-                ),
-                {"id": str, "units": int, "status": str},
-                "reservation",
+            data = self.call(
+                store,
+                "allowance.reserve",
+                params={"ledger_id": ledger},
+                body={"ledger_id": str(ledger), "units": units, "invocation_id": invocation},
+                answers=(422,),
+                check=lambda d: expect(d, {"id": str, "units": int, "status": str}, "reservation"),
             )
         except ConnectorError as exc:
             if exc.status == 422:
@@ -447,7 +456,7 @@ class MahmoudOS:
                 return "exhausted", (
                     f"budget exhausted: the Mahmoud OS allowance ledger refused {units} units for ${usd:.2f}"
                 )
-            if exc.kind in AMBIGUOUS:
+            if exc.kind in AMBIGUOUS or exc.kind == "schema":  # it may exist in Mahmoud OS without an id here
                 unknown = {
                     "ledger_id": ledger,
                     "units": units,
@@ -520,10 +529,11 @@ class MahmoudOS:
             ticket = store.get(job.ticket_id)
             if ticket.phase != "needs-owner" or needs_owner_entry(store, ticket.id) != job.payload.get("entry"):
                 raise ConnectorError("rejected", "the ticket left this needs-owner entry before it was escalated")
-            data = expect(
-                self.call(store, "decision.create", body=job.payload["body"]),
-                {"id": str, "status": str},
-                "decision",
+            data = self.call(
+                store,
+                "decision.create",
+                body=job.payload["body"],
+                check=lambda d: expect(d, {"id": str, "status": str}, "decision"),
             )
             return {"decision_id": data["id"], "resume_phase": job.payload.get("resume_phase")}
         if job.op == "allowance.release":
@@ -542,7 +552,9 @@ class MahmoudOS:
         """POST, then forward-only PATCHes: opinions, synthesis, complete. Progress is recorded per step, so a
         retry resumes after the last step that Mahmoud OS accepted."""
         if "council_id" not in job.progress:
-            data = expect(self.call(store, "council.create", body=job.payload["create"]), {"id": str}, "council")
+            data = self.call(
+                store, "council.create", body=job.payload["create"], check=lambda d: expect(d, {"id": str}, "council")
+            )
             job.progress["council_id"] = data["id"]
             store.event(job.ticket_id, PROGRESS, {"id": job.id, "state": {"council_id": data["id"], "step": "create"}})
         council = job.progress["council_id"]

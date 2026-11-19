@@ -40,6 +40,7 @@ DUMP = (
 
 sys.path.insert(0, str(ROOT / "src"))
 
+from agent_factory.connectors.base import NO_REDIRECTS  # noqa: E402
 from agent_factory.connectors.mahmoud_os import OPERATIONS  # noqa: E402
 
 
@@ -110,7 +111,8 @@ def _from_source(source: str) -> tuple[dict[str, Any], str]:
         if token:
             headers["Authorization"] = f"Bearer {token}"
         request = urllib.request.Request(source, headers=headers)  # noqa: S310 - explicit http(s) URL
-        with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310 - owner-given http(s) URL
+        # no redirects: urllib would forward the Authorization header to the new host
+        with NO_REDIRECTS.open(request, timeout=30) as response:  # nosec B310 - owner-given http(s) URL
             return json.loads(response.read().decode("utf-8")), source.split("?", 1)[0]
     return json.loads(Path(source).read_text(encoding="utf-8")), Path(source).name
 

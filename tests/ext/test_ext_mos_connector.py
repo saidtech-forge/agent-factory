@@ -199,6 +199,17 @@ def test_a_truncated_response_is_a_connector_failure_not_a_crash(project, stub):
     assert [e["data"]["reason"].split(":")[0] for e in store.events(None, "connector.fallback")] == ["network"] * 2
 
 
+def test_answers_of_the_wrong_shape_count_toward_the_circuit(project, stub):
+    connector, store = make(project, stub)
+    stub.overrides["skills.list"] = (200, {})  # valid JSON, not the list the schema promises
+    for _ in range(3):
+        assert connector.sync_skills(store) is None
+    assert connector.circuit.open and "schema" in connector.circuit.reason
+    calls = len(stub.calls("skills.list"))
+    assert connector.sync_skills(store) is None and len(stub.calls("skills.list")) == calls
+    stub.violations.clear()  # the stub reports the malformed answers it was told to send
+
+
 def test_the_token_can_come_from_a_keyring_service(project, stub, monkeypatch):
     seen = []
     fake = types.SimpleNamespace(get_password=lambda service, name: seen.append((service, name)) or TOKEN)
