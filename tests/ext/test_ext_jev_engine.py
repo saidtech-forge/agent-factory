@@ -564,6 +564,31 @@ def test_ticket_level_inputs_are_filled_for_the_keys_a_table_tests(tmp_path, tru
     }
 
 
+def test_a_router_fallback_makes_one_call_even_after_an_infra_failure(tmp_path, monkeypatch):
+    from agent_factory import agent
+    from agent_factory.ext import groups
+
+    text = NO_CATCH_ALL.format(mode="llm") + (
+        '[groups.g]\nmembers = [{ name = "one", runtime = "claude" }, { name = "two", runtime = "claude" }]\n'
+        '[roles.router]\ngroup = "g"\n'
+    )
+    cfg = parse_config(tmp_path, text)
+    calls: list[str] = []
+
+    def rate_limited(cfg, store, ticket, role, cycle, settings, member, used, classify, **kwargs):
+        calls.append(member.name)
+        attempt = store.start_attempt(ticket.id, role, "claude", None, member=member.name, group_name="g")
+        store.finish_attempt(attempt, 1, "infra", None, cost_usd=0.0, cost_source="reported")
+        return "infra", "claude failed: rate_limit", groups.Failure("rate_limit"), attempt
+
+    monkeypatch.setattr(agent, "_attempt_slot", rate_limited)
+    with Store(tmp_path, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "t", "b")
+        out = engine.decide(cfg, store, ticket, "ask-or-proceed", {"body_chars": 99})
+    assert len(calls) == 1  # the next member is not tried: one paid call at most (6.9.4)
+    assert (out.value, out.decided_by) == ("ask", "default") and "infra" in out.reason
+
+
 def test_protected_rules_glob_over_the_touched_paths(tmp_path):
     rule = (
         '[[jev.decisions.council-needed.rules]]\nid = "council.private"\nwhen = { protected = ["private/**"] }\n'

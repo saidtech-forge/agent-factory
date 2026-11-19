@@ -23,6 +23,7 @@ from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
 from agent_factory.state import from_iso, to_iso, utcnow
 
 MAX_ATTEMPTS = 2
+SINGLE_CALL = ("router",)  # a JEV fallback or classifier call: one invocation, no next group member (6.9.4)
 
 
 def _cwd_for(cfg: Any, ticket: Any) -> Path:
@@ -261,6 +262,8 @@ def _run_group(
             {"role": role, "group": group.name, "from": chosen.name, "failure_class": failure.failure_class},
         )
         tried.append(chosen.name)
+        if role in SINGLE_CALL:  # one paid call at most: no next member (6.9.4); the caller takes the strict default
+            return outcome, detail
         if decides:
             decided = _infra_action(cfg, store, ticket, role, cycle, group, weight, implementer, tried, used, failure)
             if decided is not None:
