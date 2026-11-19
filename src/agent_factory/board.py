@@ -108,16 +108,40 @@ def _groups(root: Path, health: list[dict[str, Any]], runs: list[dict[str, Any]]
         cfg = None
     for group in (getattr(cfg, "groups", None) or {}).values():
         for m in group.members:
-            members[m.name] = {"group": group.name, "member": m.name, "runtime": m.runtime, "model": m.model,
-                               "profile": m.profile, "tier": m.tier}
+            members[m.name] = {
+                "group": group.name,
+                "member": m.name,
+                "runtime": m.runtime,
+                "model": m.model,
+                "profile": m.profile,
+                "tier": m.tier,
+            }
     states = {row["member"]: row for row in health}
     recent = [a for a in runs if a["member"] and (parse_time(a["started_at"]) or now) >= now - GROUP_WINDOW]
     for a in recent:
-        members.setdefault(a["member"], {"group": a["group"], "member": a["member"], "runtime": a["runtime"],
-                                         "model": a["model"], "profile": None, "tier": None})
+        members.setdefault(
+            a["member"],
+            {
+                "group": a["group"],
+                "member": a["member"],
+                "runtime": a["runtime"],
+                "model": a["model"],
+                "profile": None,
+                "tier": None,
+            },
+        )
     for name, row in states.items():
-        members.setdefault(name, {"group": row.get("group_name"), "member": name, "runtime": None, "model": None,
-                                  "profile": None, "tier": None})
+        members.setdefault(
+            name,
+            {
+                "group": row.get("group_name"),
+                "member": name,
+                "runtime": None,
+                "model": None,
+                "profile": None,
+                "tier": None,
+            },
+        )
     out = []
     for name, info in members.items():
         row = states.get(name) or {}
@@ -125,14 +149,16 @@ def _groups(root: Path, health: list[dict[str, Any]], runs: list[dict[str, Any]]
         cooling = row.get("state") == "cooling" and (until is None or until > now)
         state = "blocked" if row.get("state") == "blocked" else "cooling" if cooling else "ok"
         mine = [a for a in recent if a["member"] == name]
-        out.append({
-            **info,
-            "state": state,
-            "failure_class": row.get("failure_class") if state != "ok" else None,
-            "until": row.get("until") if state == "cooling" else None,
-            "attempts_7d": len(mine),
-            "cost_usd_7d": round(sum(a["cost_usd"] or 0 for a in mine), 4),
-        })
+        out.append(
+            {
+                **info,
+                "state": state,
+                "failure_class": row.get("failure_class") if state != "ok" else None,
+                "until": row.get("until") if state == "cooling" else None,
+                "attempts_7d": len(mine),
+                "cost_usd_7d": round(sum(a["cost_usd"] or 0 for a in mine), 4),
+            }
+        )
     return sorted(out, key=lambda r: (r["group"] or "", r["member"]))
 
 

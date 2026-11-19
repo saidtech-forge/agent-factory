@@ -131,18 +131,28 @@ def _run_group(
         if selection.member is None:
             if selection.wait_until is not None:
                 until = to_iso(selection.wait_until)
-                store.event(ticket.id, "group.wait", {"role": role, "group": group.name, "until": until,
-                                                      "skipped": skipped})
+                store.event(
+                    ticket.id, "group.wait", {"role": role, "group": group.name, "until": until, "skipped": skipped}
+                )
                 return "wait", until
-            store.event(ticket.id, "group.unavailable", {"role": role, "group": group.name,
-                                                         "reason": selection.reason, "skipped": skipped})
+            store.event(
+                ticket.id,
+                "group.unavailable",
+                {"role": role, "group": group.name, "reason": selection.reason, "skipped": skipped},
+            )
             return "no-member", selection.reason
         chosen = selection.member
         store.event(
             ticket.id,
             "group.selected",
-            {"role": role, "group": group.name, "weight": weight, "member": chosen.name,
-             "policy": selection.policy, "skipped": skipped},
+            {
+                "role": role,
+                "group": group.name,
+                "weight": weight,
+                "member": chosen.name,
+                "policy": selection.policy,
+                "skipped": skipped,
+            },
         )
         settings = roles.RoleSettings(role, chosen.runtime, chosen.model, chosen.profile, timeout_s)
         outcome, detail, failure, attempt_id = _attempt_slot(
@@ -152,8 +162,11 @@ def _run_group(
             return outcome, detail
         state, until = groups.cooldown(failure, now, cfg.group_policy)
         store.set_member_health(chosen.name, group.name, state, failure.failure_class, until, attempt_id, ticket.id)
-        store.event(ticket.id, "group.fallback", {"role": role, "group": group.name, "from": chosen.name,
-                                                  "failure_class": failure.failure_class})
+        store.event(
+            ticket.id,
+            "group.fallback",
+            {"role": role, "group": group.name, "from": chosen.name, "failure_class": failure.failure_class},
+        )
         tried.append(chosen.name)
 
 
@@ -224,7 +237,10 @@ def _attempt_slot(
                 ok, verdict = roles.validate_artifact(role, result.final_text, context)
                 outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
         store.finish_attempt(
-            attempt_id, result.exit_code, outcome, result.usage,
+            attempt_id,
+            result.exit_code,
+            outcome,
+            result.usage,
             **({"failure_class": failure.failure_class} if failure else {}),
         )
         if failure is None:

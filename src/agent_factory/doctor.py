@@ -144,7 +144,9 @@ def _runtime_names(cfg: Any) -> list[str]:
 def _member_runtime_names(cfg: Any) -> list[str]:
     used = {spec["group"] for spec in (cfg.roles or {}).values() if spec.get("group")}
     groups = getattr(cfg, "groups", None) or {}
-    return sorted({m.runtime for name in used if name in groups for m in groups[name].members} - set(_runtime_names(cfg)))
+    return sorted(
+        {m.runtime for name in used if name in groups for m in groups[name].members} - set(_runtime_names(cfg))
+    )
 
 
 def _probe_binary(cfg: Any, name: str) -> tuple[bool, str]:
@@ -224,7 +226,8 @@ def check_groups(cfg: Any) -> list[Check]:
         return [
             _warn(
                 "signer diversity",
-                f"no high-risk signer differs from implementer {', '.join(unsatisfied)}; such tickets go to needs-owner",
+                f"no high-risk signer differs from implementer {', '.join(unsatisfied)};"
+                " such tickets go to needs-owner",
             )
         ]
     return [_ok("signer diversity", "every implementer member has an independent signer")]

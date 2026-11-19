@@ -5,6 +5,7 @@ FAKE_AGENT_DIR     directory where each invocation is recorded as calls.jsonl (a
 FAKE_AGENT_FLAVOR  claude | codex | hermes | opencode | plain  (output format to imitate)
 FAKE_AGENT_REPLY   final message to return (default "VERDICT: PASS\n\nok")
 FAKE_AGENT_MODE    reply | sleep | write | bad-then-good | fail
+FAKE_AGENT_STDERR  what `fail` prints on stderr (default "boom")
 """
 
 import json
@@ -40,7 +41,7 @@ if mode == "sleep":
     (record_dir / "grandchild.pid").write_text(str(child.pid), encoding="utf-8")
     time.sleep(120)
 if mode == "fail":
-    print("boom", file=sys.stderr)
+    print(os.environ.get("FAKE_AGENT_STDERR", "boom"), file=sys.stderr)
     sys.exit(3)
 if mode == "write":
     Path("pwned.txt").write_text("hi", encoding="utf-8")

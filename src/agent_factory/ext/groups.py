@@ -320,8 +320,10 @@ def cmd_groups(args: argparse.Namespace) -> int:
                 for member in group.members:
                     rank = "-" if member.cost_rank is None else member.cost_rank
                     model = member.model or member.profile or "(runtime default)"
-                    print(f"  - {member.name}: {member.runtime} {model} provider={member.provider} "
-                          f"tier={member.tier} cost_rank={rank}")
+                    print(
+                        f"  - {member.name}: {member.runtime} {model} provider={member.provider} "
+                        f"tier={member.tier} cost_rank={rank}"
+                    )
             return 0
         if args.groups_command == "health":
             report = health_report(cfg, store, utcnow())

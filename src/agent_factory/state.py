@@ -609,7 +609,8 @@ class Store:
             ticket_id = self._row(db, ticket_id)["id"]
             if cursor_role and member and group_name:
                 db.execute(
-                    "INSERT OR REPLACE INTO group_cursor (group_name, role, last_member, updated_at) VALUES (?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO group_cursor (group_name, role, last_member, updated_at)"
+                    " VALUES (?, ?, ?, ?)",
                     (group_name, cursor_role, member, to_iso(utcnow())),
                 )
             cursor = db.execute(
@@ -640,7 +641,8 @@ class Store:
             if row["ended_at"] is not None:
                 raise ValueError(f"attempt {attempt_id} already finished")
             db.execute(
-                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ?, failure_class = ? WHERE id = ?",
+                "UPDATE attempts SET ended_at = ?, exit_code = ?, outcome = ?, usage = ?, failure_class = ?"
+                " WHERE id = ?",
                 (
                     to_iso(utcnow()),
                     exit_code,
