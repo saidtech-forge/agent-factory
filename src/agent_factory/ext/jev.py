@@ -512,12 +512,15 @@ class Diffstat:
 
 
 def diffstat(cfg: Any, ticket: Any) -> Diffstat:
-    """`git diff --numstat origin/<base>...HEAD` of the ticket's worktree (binary files count no lines)."""
+    """`git diff --numstat origin/<base>...HEAD` of the ticket's worktree (binary files count no lines). `-z` gives
+    NUL-terminated records with verbatim paths: git would quote and escape a non-ASCII, tab or quote path otherwise."""
     from agent_factory.gitops import git
 
-    out = git(Path(ticket.worktree), "diff", "--numstat", "--no-renames", f"origin/{cfg.base_branch}...HEAD").stdout
+    out = git(
+        Path(ticket.worktree), "diff", "--numstat", "-z", "--no-renames", f"origin/{cfg.base_branch}...HEAD"
+    ).stdout
     lines, paths = 0, []
-    for row in out.splitlines():
+    for row in out.split("\0"):
         parts = row.split("\t", 2)
         if len(parts) != 3:
             continue

@@ -325,6 +325,27 @@ def test_property_upgrades_stop_within_the_bound_and_never_lower_scrutiny(tmp_pa
         assert orders == sorted(orders, reverse=True)  # every hop goes stricter: no downgrade path
 
 
+def test_diffstat_reads_verbatim_paths(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    names = ["src/auth/café.py", "docs/a b.md", "docs/ünï.md"]  # git quotes non-ASCII paths without -z
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("one\ntwo\n", encoding="utf-8")
+    git("add", "-A")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "change")
+    stat = jev.diffstat(SimpleNamespace(base_branch="main"), SimpleNamespace(worktree=str(tmp_path)))
+    assert (stat.lines, stat.files, sorted(stat.paths)) == (6, 3, sorted(names))
+    entry = {"upgrade_if": {"paths": ["src/**/auth/**"]}, "upgrade_to": "critical"}
+    assert jev.exceeded(entry, stat) == ("paths", "src/auth/café.py")
+
+
 def test_inherited_limits_are_frozen_in_the_snapshot(tmp_path):
     text = "[jev]\ndefault_template = 'a'\n[jev.templates.a]\norder = 5\nupgrade_if = { lines_changed = 1 }\n"
     text += "upgrade_to = 'b'\n[jev.templates.b]\norder = 1\n"
