@@ -37,8 +37,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 </defs>
 <rect x="0" y="0" width="1200" height="1148" fill="#ffffff"/>
 <text x="20" y="26" class="h2">Agent Factory Council: seats are roles, picked by the ticket's topic</text>
-<rect x="1073" y="13" width="107" height="16" rx="8" fill="#94a3b8"/>
-<text x="1126.5" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">designed · 0/9 tasks</text>
+<rect x="1064" y="13" width="116" height="16" rx="8" fill="#0284c7"/>
+<text x="1122" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">in progress · 4/9 tasks</text>
 <text x="20" y="45" class="sub">Same LLM provider allowed · each seat has its own mandate and veto scope · plain code picks the roster and counts the votes · example ticket: API + database schema change, high risk</text>
 <g transform="translate(0,56)">
 <text x="20" y="22" class="hd">1 · CHOOSE THE ROSTER (DETERMINISTIC FIRST)</text>
@@ -61,15 +61,15 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="454" y="82" class="s">model tier: heavy thinker</text>
 <text x="454" y="96" class="s">council-needed: yes (rule, no LLM)</text>
 <text x="454" y="110" class="s">budget: $3 / ticket</text>
-<rect x="658" y="32" width="250" height="92" rx="8" class="des"/>
-<circle cx="898" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.2</title></circle>
+<rect x="658" y="32" width="250" height="92" rx="8" class="det"/>
+<circle cx="898" cy="42" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available · task P4.2</title></circle>
 <text x="670" y="52" class="t">Roster rules (.forge/config.toml)</text>
 <text x="670" y="68" class="s">api-schema: data or api/migration paths</text>
 <text x="670" y="82" class="s">  → architect, db, qa · sensitive: high or</text>
 <text x="670" y="96" class="s">  data/security → + security · min 3, max 7</text>
 <text x="670" y="110" class="s">optional: product-owner · + surface floor</text>
-<rect x="934" y="32" width="246" height="92" rx="8" class="des"/>
-<circle cx="1170" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.2</title></circle>
+<rect x="934" y="32" width="246" height="92" rx="8" class="agent"/>
+<circle cx="1170" cy="42" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available · task P4.2</title></circle>
 <text x="946" y="52" class="t">Optional agent pick</text>
 <text x="946" y="68" class="s">fills open places only from the</text>
 <text x="946" y="82" class="s">computed optional candidates</text>
@@ -80,9 +80,9 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <path d="M632 78 L656 78" class="ln" marker-end="url(#a)"/>
 <path d="M908 78 L932 78" class="ln" marker-end="url(#a)"/>
 <text x="20" y="160" class="hd">ROLE LIBRARY</text>
-<rect x="120" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
-<text x="170" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.1</text>
-<rect x="20" y="170" width="200" height="404" rx="10" class="des"/>
+<rect x="120" y="149" width="100" height="14" rx="7" fill="#10b981"/>
+<text x="170" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">available · task P4.1</text>
+<rect x="20" y="170" width="200" height="404" rx="10" class="box"/>
 <text x="32" y="190" class="s">built in · projects add or override in</text>
 <text x="32" y="203" class="s">.forge/council/personas/*.md</text>
 <rect x="32" y="214" width="176" height="24" rx="12" class="on"/>
@@ -110,31 +110,31 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="32" y="560" class="xs">purple = picked for this ticket</text>
 <path d="M220 300 L246 300" class="ln" marker-end="url(#a)"/>
 <text x="250" y="160" class="hd">2 · COUNCIL SEATS: READ-ONLY, RUN IN PARALLEL</text>
-<rect x="790" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
-<text x="840" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.3</text>
+<rect x="790" y="149" width="100" height="14" rx="7" fill="#10b981"/>
+<text x="840" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">available · task P4.3</text>
 <rect x="250" y="170" width="640" height="404" rx="10" class="box"/>
-<rect x="264" y="184" width="300" height="104" rx="8" class="des"/>
+<rect x="264" y="184" width="300" height="104" rx="8" class="agent"/>
 <text x="276" y="204" class="t">Solution architect</text>
 <text x="276" y="220" class="s">mandate: boundaries, contracts, coupling</text>
 <text x="276" y="234" class="s">veto scope: architecture (contract, layering)</text>
 <text x="276" y="252" class="xs">member: h-architect · Hermes profile solution-architect</text>
 <rect x="276" y="260" width="276" height="20" rx="4" class="chip"/>
 <text x="284" y="274" class="xs">VERDICT: APPROVE persona=solution-architect</text>
-<rect x="576" y="184" width="300" height="104" rx="8" class="des"/>
+<rect x="576" y="184" width="300" height="104" rx="8" class="agent"/>
 <text x="588" y="204" class="t">Database engineer · decisive (data)</text>
 <text x="588" y="220" class="s">mandate: schema, migration, data safety</text>
 <text x="588" y="234" class="s">veto scope: data (irreversible, locking, data loss)</text>
 <text x="588" y="252" class="xs">member: h-db · Hermes profile db-engineer</text>
 <rect x="588" y="260" width="276" height="20" rx="4" class="chip"/>
 <text x="596" y="274" class="xs">VERDICT: APPROVE persona=db-engineer</text>
-<rect x="264" y="300" width="300" height="104" rx="8" class="des"/>
+<rect x="264" y="300" width="300" height="104" rx="8" class="agent"/>
 <text x="276" y="320" class="t">Security engineer</text>
 <text x="276" y="336" class="s">mandate: authz, tenant isolation, secrets</text>
 <text x="276" y="350" class="s">veto scope: security</text>
 <text x="276" y="368" class="xs">member: h-security · Hermes profile security-engineer</text>
 <rect x="276" y="376" width="276" height="20" rx="4" class="chip"/>
 <text x="284" y="390" class="xs" style="font-size:8.6px">VERDICT: CHANGES persona=security-engineer scope=security</text>
-<rect x="576" y="300" width="300" height="104" rx="8" class="des"/>
+<rect x="576" y="300" width="300" height="104" rx="8" class="agent"/>
 <text x="588" y="320" class="t">QA lead</text>
 <text x="588" y="336" class="s">mandate: tests prove every acceptance criterion</text>
 <text x="588" y="350" class="s">veto scope: tests (missing or weakened)</text>
@@ -153,9 +153,9 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="264" y="570" class="xs">Not waivable: SPEC §5 still needs one APPROVE from a seat on a different runtime or model.</text>
 <path d="M890 300 L914 300" class="ln" marker-end="url(#a)"/>
 <text x="918" y="160" class="hd">3 · TALLY: PLAIN CODE</text>
-<rect x="1080" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
-<text x="1130" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.4</text>
-<rect x="918" y="170" width="262" height="230" rx="10" class="des"/>
+<rect x="1080" y="149" width="100" height="14" rx="7" fill="#10b981"/>
+<text x="1130" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">available · task P4.4</text>
+<rect x="918" y="170" width="262" height="230" rx="10" class="det"/>
 <text x="932" y="192" class="t">Rules, in order</text>
 <text x="932" y="212" class="s">1  quorum: all required seats answered, ≥ 2 votes</text>
 <text x="932" y="230" class="s">2  in-scope veto: ESCALATE, then CHANGES</text>
@@ -207,10 +207,10 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="1002" y="616" width="96" height="40" rx="7" class="term"/>
 <text x="1014" y="641" class="t">landed</text>
 <circle cx="1089" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
-<rect x="598" y="616" width="280" height="40" rx="7" class="des" style="stroke-width:2.4"/>
+<rect x="598" y="616" width="280" height="40" rx="7" class="agent" style="stroke-width:2.4"/>
 <text x="610" y="633" class="t">sign-off</text>
 <text x="610" y="648" class="xs">one signer, or the Council when a JEV rule says so (no LLM)</text>
-<circle cx="869" cy="625" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · 0/9 tasks</title></circle>
+<circle cx="869" cy="625" r="4.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.2"><title>in progress · 4/9 tasks</title></circle>
 <path d="M116 636 L128 636" class="ln" marker-end="url(#a)"/>
 <path d="M226 636 L238 636" class="ln" marker-end="url(#a)"/>
 <path d="M350 636 L362 636" class="ln" marker-end="url(#a)"/>
