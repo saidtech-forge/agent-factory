@@ -178,21 +178,29 @@ def check_runtimes(cfg: Any) -> list[Check]:
             ok, detail = False, f"{type(exc).__name__}: {exc}"
         missing = _warn if name in members else _fail
         checks.append(_ok(f"runtime {name}", detail) if ok else missing(f"runtime {name}", detail))
-    member_profiles = {
-        m.profile for g in (getattr(cfg, "groups", None) or {}).values() for m in g.members if m.runtime == "hermes"
+    role_profiles = {
+        spec["profile"]
+        for spec in cfg.roles.values()
+        if spec.get("runtime") == "hermes" and spec.get("profile") and not spec.get("group")
     }
-    hermes_profiles = sorted(
-        {spec["profile"] for spec in cfg.roles.values() if spec.get("runtime") == "hermes" and spec.get("profile")}
-        | {profile for profile in member_profiles if profile}
+    # only groups some role uses; a missing member profile is a warning like a missing member runtime
+    groups = getattr(cfg, "groups", None) or {}
+    used = {spec["group"] for spec in cfg.roles.values() if spec.get("group")}
+    member_profiles = (
+        {m.profile for name in used if name in groups for m in groups[name].members if m.runtime == "hermes"}
+        - {None}
+        - role_profiles
     )
-    if hermes_profiles and shutil.which("hermes"):
-        for profile in hermes_profiles:
+    if (role_profiles or member_profiles) and shutil.which("hermes"):
+        for profile in sorted(role_profiles | member_profiles):
             shown = run(["hermes", "profile", "show", profile], timeout=60)
+            missing = _warn if profile in member_profiles else _fail
             checks.append(
                 _ok(f"hermes profile {profile}", "exists")
                 if shown.returncode == 0
-                else _fail(f"hermes profile {profile}", "not found (`hermes profile list`)")
+                else missing(f"hermes profile {profile}", "not found (`hermes profile list`)")
             )
+
     return checks
 
 
