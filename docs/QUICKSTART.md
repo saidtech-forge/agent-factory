@@ -23,17 +23,17 @@ git credential helper once:
 gh auth setup-git
 ```
 
-Then install with either tool. Pin a release tag for reproducible installs (replace `v0.1.0` with the latest tag, or drop `@...` to track `main`):
+Then install with either tool. Pin a release tag for reproducible installs (replace `v0.2.0` with the latest tag, or drop `@...` to track `main`):
 
 ```bash
-uv tool install "git+https://github.com/saidtech-forge/agent-factory@v0.1.0"
+uv tool install "git+https://github.com/saidtech-forge/agent-factory@v0.2.0"
 # or
-pipx install "git+https://github.com/saidtech-forge/agent-factory@v0.1.0"
+pipx install "git+https://github.com/saidtech-forge/agent-factory@v0.2.0"
 
 forge version
 ```
 
-SSH works too: `uv tool install "git+ssh://git@github.com/saidtech-forge/agent-factory.git@v0.1.0"`.
+SSH works too: `uv tool install "git+ssh://git@github.com/saidtech-forge/agent-factory.git@v0.2.0"`.
 Upgrade later with `uv tool upgrade agent-factory` (or `pipx upgrade agent-factory`), then run
 `forge upgrade-project` inside each project.
 
