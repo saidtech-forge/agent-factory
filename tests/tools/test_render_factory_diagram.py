@@ -98,27 +98,24 @@ def test_missing_paths_with_pr_show_in_pr(root: Path) -> None:
 
 
 def test_missing_paths_without_pr_are_designed_with_task_progress(root: Path) -> None:
-    assert _status(root, "C") == "designed · 0/7 tasks"
+    assert _status(root, "C") == "designed · 0/12 tasks"
 
 
 def test_partial_build_is_in_progress_until_every_task_is_done(root: Path) -> None:
     paths = _paths(root, "C")
     _touch(root, paths[0])
-    assert _status(root, "C") == "in progress · 0/7 tasks"
+    assert _status(root, "C") == "in progress · 0/12 tasks"
     _touch(root, *paths)
-    _edit_status(
-        root,
-        'plan_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7"]\ndone_tasks = []',
-        'plan_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7"]\ndone_tasks = ["J1", "J2"]',
-    )
-    assert _status(root, "C") == "in progress · 2/7 tasks"
-    _edit_status(root, 'done_tasks = ["J1", "J2"]', 'done_tasks = ["J1", "J2", "J3", "J4", "J5", "J6", "J7"]')
-    assert _status(root, "C") == "available · 7/7 tasks"
+    all_j = ", ".join(f'"J{n}"' for n in range(1, 13))
+    _edit_status(root, f"plan_tasks = [{all_j}]\ndone_tasks = []", f'plan_tasks = [{all_j}]\ndone_tasks = ["J1", "J2"]')
+    assert _status(root, "C") == "in progress · 2/12 tasks"
+    _edit_status(root, 'done_tasks = ["J1", "J2"]', f"done_tasks = [{all_j}]")
+    assert _status(root, "C") == "available · 12/12 tasks"
 
 
 def test_task_bindings_follow_done_tasks(root: Path) -> None:
     model = rfd.load(root)
-    assert model.resolve("C3").badge() == "designed · task C3"
+    assert model.resolve("P4.3").badge() == "designed · task P4.3"
     assert model.resolve(["E-state", "I"]).key == "pr"
 
 
@@ -129,7 +126,7 @@ def test_task_bindings_follow_done_tasks(root: Path) -> None:
     ("old", "new", "message"),
     [
         ('plan_tasks = ["J1",', 'plan_tasks = ["J99", "J1",', "plan task J99 is not in"),
-        ('"J7"]\ndone_tasks = []', '"J7"]\ndone_tasks = ["G1"]', "done_tasks G1 are not in its plan_tasks"),
+        ('"J12"]\ndone_tasks = []', '"J12"]\ndone_tasks = ["G1"]', "done_tasks G1 are not in its plan_tasks"),
         (
             'plan_tasks = ["G1", "G2",',
             'plan_tasks = ["J1", "G1", "G2",',
@@ -182,8 +179,8 @@ def test_svgs_are_self_contained_and_status_driven(root: Path) -> None:
         assert re.search(r'<rect x="0" y="0" width="\d+" height="\d+" fill="#ffffff"/>', content)
     a_to_z = outputs["docs/assets/agent-factory-a-to-z.svg"]
     assert ">in PR #5<" in a_to_z
-    assert ">designed · 0/7 tasks<" in a_to_z
-    assert "Plan: 0/37 tasks done" in a_to_z
+    assert ">designed · 0/12 tasks<" in a_to_z
+    assert "Plan: 0/45 tasks done" in a_to_z
     before = a_to_z.count(">in PR #5<")
     _touch(root, *_paths(root, "I"))  # the orchestrator lands: its badge flips, the other PR #5 parts stay
     after = rfd.render_all(root)["docs/assets/agent-factory-a-to-z.svg"]

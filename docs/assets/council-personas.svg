@@ -38,7 +38,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="0" y="0" width="1200" height="1148" fill="#ffffff"/>
 <text x="20" y="26" class="h2">Agent Factory Council: seats are roles, picked by the ticket's topic</text>
 <rect x="1073" y="13" width="107" height="16" rx="8" fill="#94a3b8"/>
-<text x="1126.5" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">designed · 0/6 tasks</text>
+<text x="1126.5" y="24.2" class="bt" text-anchor="middle" style="font-size:9px">designed · 0/9 tasks</text>
 <text x="20" y="45" class="sub">Same LLM provider allowed · each seat has its own mandate and veto scope · plain code picks the roster and counts the votes · example ticket: API + database schema change, high risk</text>
 <g transform="translate(0,56)">
 <text x="20" y="22" class="hd">1 · CHOOSE THE ROSTER (DETERMINISTIC FIRST)</text>
@@ -55,21 +55,21 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="228" y="96" class="s">paths: services/api/**, alembic/**</text>
 <text x="228" y="110" class="s">labels: migration</text>
 <rect x="442" y="32" width="190" height="92" rx="8" class="des"/>
-<circle cx="622" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · 0/7 tasks</title></circle>
+<circle cx="622" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · 0/12 tasks</title></circle>
 <text x="454" y="52" class="t">JEV route</text>
 <text x="454" y="68" class="s">template: critical</text>
 <text x="454" y="82" class="s">model tier: heavy thinker</text>
-<text x="454" y="96" class="s">council: replaces signer</text>
+<text x="454" y="96" class="s">council-needed: yes (rule, no LLM)</text>
 <text x="454" y="110" class="s">budget: $3 / ticket</text>
 <rect x="658" y="32" width="250" height="92" rx="8" class="des"/>
-<circle cx="898" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task C1</title></circle>
+<circle cx="898" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.2</title></circle>
 <text x="670" y="52" class="t">Roster rules (.forge/config.toml)</text>
 <text x="670" y="68" class="s">api-schema: data or api/migration paths</text>
 <text x="670" y="82" class="s">  → architect, db, qa · sensitive: high or</text>
 <text x="670" y="96" class="s">  data/security → + security · min 3, max 7</text>
 <text x="670" y="110" class="s">optional: product-owner · + surface floor</text>
 <rect x="934" y="32" width="246" height="92" rx="8" class="des"/>
-<circle cx="1170" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task C1</title></circle>
+<circle cx="1170" cy="42" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.2</title></circle>
 <text x="946" y="52" class="t">Optional agent pick</text>
 <text x="946" y="68" class="s">fills open places only from the</text>
 <text x="946" y="82" class="s">computed optional candidates</text>
@@ -81,7 +81,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <path d="M908 78 L932 78" class="ln" marker-end="url(#a)"/>
 <text x="20" y="160" class="hd">ROLE LIBRARY</text>
 <rect x="120" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
-<text x="170" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · 0/6 tasks</text>
+<text x="170" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.1</text>
 <rect x="20" y="170" width="200" height="404" rx="10" class="des"/>
 <text x="32" y="190" class="s">built in · projects add or override in</text>
 <text x="32" y="203" class="s">.forge/council/personas/*.md</text>
@@ -110,8 +110,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="32" y="560" class="xs">purple = picked for this ticket</text>
 <path d="M220 300 L246 300" class="ln" marker-end="url(#a)"/>
 <text x="250" y="160" class="hd">2 · COUNCIL SEATS: READ-ONLY, RUN IN PARALLEL</text>
-<rect x="798" y="149" width="92" height="14" rx="7" fill="#94a3b8"/>
-<text x="844" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task C3</text>
+<rect x="790" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
+<text x="840" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.3</text>
 <rect x="250" y="170" width="640" height="404" rx="10" class="box"/>
 <rect x="264" y="184" width="300" height="104" rx="8" class="des"/>
 <text x="276" y="204" class="t">Solution architect</text>
@@ -153,8 +153,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="264" y="570" class="xs">Not waivable: SPEC §5 still needs one APPROVE from a seat on a different runtime or model.</text>
 <path d="M890 300 L914 300" class="ln" marker-end="url(#a)"/>
 <text x="918" y="160" class="hd">3 · TALLY: PLAIN CODE</text>
-<rect x="1088" y="149" width="92" height="14" rx="7" fill="#94a3b8"/>
-<text x="1134" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task C1</text>
+<rect x="1080" y="149" width="100" height="14" rx="7" fill="#94a3b8"/>
+<text x="1130" y="159.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed · task P4.4</text>
 <rect x="918" y="170" width="262" height="230" rx="10" class="des"/>
 <text x="932" y="192" class="t">Rules, in order</text>
 <text x="932" y="212" class="s">1  quorum: all required seats answered, ≥ 2 votes</text>
@@ -177,12 +177,12 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="1094" y="414" width="86" height="44" rx="8" class="wait"/>
 <text x="1102" y="432" class="t">ESCALATE</text>
 <text x="1102" y="447" class="xs">→ needs-owner</text>
-<circle cx="1173" cy="421" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task C2</title></circle>
+<circle cx="1173" cy="421" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.5</title></circle>
 <path d="M1049 400 L1049 412" class="ln" marker-end="url(#a)"/>
-<circle cx="922" cy="477" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task C4</title></circle>
+<circle cx="922" cy="477" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · task P4.7</title></circle>
 <text x="932" y="480" class="xs">Budget: roster cost estimated before seats run; over</text>
 <text x="932" y="492" class="xs">$1.50 or the ticket/run/day budget → drop advisory,</text>
-<text x="932" y="504" class="xs">then optional seats; required over → needs-owner.</text>
+<text x="932" y="504" class="xs">label, optional seats; never below quorum.</text>
 <text x="932" y="522" class="xs">Seats are read-only: native tool limits + a</text>
 <text x="932" y="534" class="xs">before/after file check.</text>
 <text x="20" y="606" class="hd">WHERE THE COUNCIL SITS IN THE TICKET LIFECYCLE</text>
@@ -209,8 +209,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <circle cx="1089" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="598" y="616" width="280" height="40" rx="7" class="des" style="stroke-width:2.4"/>
 <text x="610" y="633" class="t">sign-off</text>
-<text x="610" y="648" class="xs">low/medium risk: one signer · high risk or security: the Council</text>
-<circle cx="869" cy="625" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · 0/6 tasks</title></circle>
+<text x="610" y="648" class="xs">one signer, or the Council when a JEV rule says so (no LLM)</text>
+<circle cx="869" cy="625" r="4.5" fill="#94a3b8" stroke="#ffffff" stroke-width="1.2"><title>designed · 0/9 tasks</title></circle>
 <path d="M116 636 L128 636" class="ln" marker-end="url(#a)"/>
 <path d="M226 636 L238 636" class="ln" marker-end="url(#a)"/>
 <path d="M350 636 L362 636" class="ln" marker-end="url(#a)"/>
@@ -220,8 +220,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <path d="M988 636 L1000 636" class="ln" marker-end="url(#a)"/>
 <path d="M738 656 L738 680 L296 680 L296 658" class="redl" marker-end="url(#r)"/>
 <text x="420" y="694" class="xs" style="fill:#f43f5e">Council CHANGES → back to implement (counts as a cycle, max 3)</text>
-<text x="20" y="720" class="s">Appeal: on a low/medium-risk ticket, if the single signer says ESCALATE, the Council is convened as an appeal before it goes to you.</text>
-<text x="20" y="738" class="s">Roster rules and personas are snapshotted with the route and the roster is saved: later config edits never change a ticket in flight; a later council can only add seats.</text>
+<text x="20" y="720" class="s">Council-needed rules: high risk, security surface, protected, migration or money paths, signer ESCALATE (appeal), split review at the cycle limit.</text>
+<text x="20" y="738" class="s">Roster rules and personas are snapshotted with the route and the roster is saved: later config edits never change a ticket in flight; saved required seats stay required.</text>
 <g transform="translate(20,750)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>
 <text x="20" y="9" class="xs">AI agent step</text>

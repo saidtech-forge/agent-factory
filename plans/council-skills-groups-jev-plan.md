@@ -24,11 +24,11 @@ same plan with full acceptance tests). Status: proposed, not started.
 | 0 | Interfaces and config schema: new config tables, schema v2 migration, `ext/protocols.py`, new read-only roles (`council`, `router`, `skill-ranker`), SPEC/ARCHITECTURE updates | P0.1-P0.6 (6) |
 | 1 | Agent groups: selection policies, member `tier` and task-weight selection, failure classifier, cooldowns, fallback inside `run_role`, WAIT in any phase, signer diversity from the actual implementer, CLI/doctor/board | G1-G6 (6) |
 | 2 | Skill search: index, deterministic ranker, prompt include + verified native delivery, per-attempt recording, optional re-rank, lock file | S1-S6 (6) |
-| 3 | JEV cost-aware routing and budgets: facts, template matcher, per-role model tier by task weight, apply route, diffstat upgrade to a fixed point, budget meters and caps, optional classifier, board | J1-J7 (7) |
-| 4 | Council: seat selection, advisory seats for free/low-tier members, pure tally, triggers and modes, signer-ESCALATE `appeal` flag, execution and dissent, cost cap, CLI/board, end-to-end | C1-C6 (6) |
+| 3 | JEV cost-aware routing, budgets and the decision engine (D7): facts, template matcher, per-role model tier by task weight, apply route, diffstat upgrade to a fixed point, budget meters and caps, optional classifier, board; rule engine for every small decision, decision points (ask, risk bump, panel, council-needed, failure action, backoff, ...), constrained fallback, replay and zero-LLM test, `forge jev report` | J1-J12 (12) |
+| 4 | Council by persona (D6): persona library with project override and aliases, roster rules by topic, seat assignment with same provider allowed and one independence guard, pure tally with scoped veto, advisory seats for free/low-tier members, triggers and modes, signer-ESCALATE `appeal` flag, execution and dissent, cost estimate and trimming, CLI/board, end-to-end | P4.1-P4.9 (9) |
 | 5 | Mahmoud OS connector: base client and circuit breaker, JEV, skills, council/escalation mirror, allowance, `forge connector test` and equivalence test | M1-M6 (6) |
 
-Total: 37 tasks.
+Total: 45 tasks.
 
 ## Task list
 
@@ -59,16 +59,24 @@ Total: 37 tasks.
 | J5 | Budget meters ($3 ticket / $25 run / $50 day defaults, per-project override; no built-in prices), preflight and `forge budget` | J3 |
 | J6 | Optional router classifier, `forge route`, `forge reroute` | J2, P0.5 |
 | J7 | Board route and budget views | J5 |
-| C1 | Seat selection, advisory seats (never counted), pure tally | G5 |
-| C2 | Triggers, modes and the `[council] appeal` flag (signer ESCALATE appealed in every mode); template `signer+council` always requires both approvals; via existing transitions | C1, J3 |
-| C3 | Council execution, ballots, dissent, round 2 | C2 |
-| C4 | Council cost cap | C3, J5 |
-| C5 | `forge council`, PR dissent comment, board card | C3 |
-| C6 | End-to-end council test on the CI matrix | C1-C5 |
+| J8 | JEV rule engine: decision tables, semantics, decision record, rules snapshot hash, audit | J1, P0.3 |
+| J9 | Decision points on the engine (ask-or-proceed, type/size, risk-bump, review-panel, council-needed, failure-action, wait-backoff, plus records for route, tier, budget, upgrade, skills, member, roster) | J8, J2, G4, S2 |
+| J10 | Constrained fallback (allowed outputs, cheapest tier, cost caps, strict default, no retry; never for safety decisions) | J8, P0.5, J5 |
+| J11 | Deterministic replay and zero-LLM lifecycle test | J9, J10 |
+| J12 | `forge jev report` (proposed rules, read-only), `forge jev explain`, board JEV metrics | J10 |
+| P4.1 | Persona library: 10 built-in personas, `+++` TOML front matter, project add/override from the base branch, aliases `pa`/`product-analyst` → `product-owner` | P0.1, P0.5 |
+| P4.2 | Roster rules by topic: `when` matcher, union, surface floor, decisive set, default roster, seat bounds, constrained router pick, roster snapshot | P4.1, J2 |
+| P4.3 | Seat assignment (same provider allowed, optional `require_distinct_providers`), independence guard on decisive seats, SPEC §5 floor, advisory personas | P4.2, G5 |
+| P4.4 | Pure tally with scoped veto (in-scope CHANGES/ESCALATE veto, out-of-scope = dissent), required-seat quorum, advisory never counted | P4.1 |
+| P4.5 | Council-needed as a JEV decision, modes and the `[council] appeal` flag (signer ESCALATE appealed in every mode); template `signer+council` always requires both approvals; via existing transitions | P4.3, P4.4, J3, J9 |
+| P4.6 | Council execution: persona prompts + skills + artifacts per runtime, ballots, dissent, round 2 | P4.5, S2 |
+| P4.7 | Council cost estimate, trimming (advisory, then optional) and `on_unaffordable` | P4.6, J5 |
+| P4.8 | `forge council` / `personas` / `roster`, PR dissent comment, board card, doctor | P4.6 |
+| P4.9 | End-to-end council test on the CI matrix (all-one-provider roster) | P4.1-P4.8 |
 | M1 | Connector base, scoped expiring token from env, circuit breaker | P0.4, MOS service-token task |
 | M2 | Mahmoud OS JEV adapter | M1, J2 |
 | M3 | Mahmoud OS skills adapter | M1, S1 |
-| M4 | Council and escalation mirror; decision polling only while the connector is enabled | M1, C3 |
+| M4 | Council and escalation mirror (`perspectives` mode); decision polling only while the connector is enabled | M1, P4.6 |
 | M5 | Allowance reserve/release | M1, J5 |
 | M6 | `forge connector test`, doctor, board, equivalence test | M1-M5 |
 
@@ -83,6 +91,17 @@ Total: 37 tasks.
 4. D4: default budget caps $3 per ticket, $25 per run, $50 per day, overridable per project.
 5. D5: JEV is the cost-aware router: pre-defined rules first, then a model tier per role by task weight (heavy
    reasoning → strongest model; small action or monitoring → cheapest capable), output alongside the pipeline template.
+6. D6: council seats are personas (perspective and responsibility), not providers; the same provider and even the
+   same model may fill several seats (`require_distinct_providers = false`). Deterministic roster rules pick the
+   personas from the ticket's facts and JEV route; each persona vetoes only inside its mandate. Confirmed: "PA" is one
+   persona `product-owner` (product owner / product analyst; aliases `product-analyst`, `pa`), separate from
+   `business-analyst` and `project-manager`. Supersedes the first revision's provider-diversity council default, the
+   `c-gemini` example seat, fixed `seats = 3`, `escalate_is_veto` and `council_votes`; D1 and D3 stand.
+7. D7: JEV is the deterministic decision engine for every small decision (council needed or not, roster, panel,
+   skills, ask or proceed, retry or escalate, backoff, member, route, tier, budget, upgrade, risk bumps). Pure TOML
+   rule tables, zero model calls; a constrained, capped classifier only when no rule decides, low-impact decisions
+   only, strict default on any invalid answer; every decision audited and replayable; `forge jev report` proposes
+   rules, never edits them.
 
 ## Proposed defaults (proposed, owner may override)
 
@@ -94,3 +113,13 @@ Total: 37 tasks.
 5. P5: Mahmoud OS approve/deny may resume or decline forge tickets only through the connector while it is enabled.
 6. P6: per-model prices come from the runtime's reported cost when available, else a config price table; no built-in
    guesses.
+7. P7: one council independence guard: on high risk a decisive seat may not run on the implementer's exact
+   runtime + model + profile (`allow_implementer_model = true` waives it); the SPEC §5 floor (one APPROVE from a
+   different runtime or model when the council stands in for the high-risk signer) is not waivable without a SPEC
+   change.
+8. P8: built-in example rosters ship as package data and apply only without a project `[council.rosters]`; rosters
+   are unions with a surface floor; 3-7 deciding seats; `quorum = 2` plus every required seat.
+9. P9: an in-scope CHANGES or ESCALATE is a veto; an out-of-scope objection is dissent counted as a CHANGES vote.
+10. P10: JEV fallback `llm` only for low-impact `ask-or-proceed`, `ticket-type`, `ticket-size`, `role-tier`,
+    `wait-backoff`; `strict-default` for safety decisions (which reject `llm`) and for `route-template`, `skills`,
+    `member`; $0.05 per fallback call, $1.00 per day; built-in tables end in catch-alls.
