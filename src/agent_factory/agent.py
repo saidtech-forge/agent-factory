@@ -52,15 +52,21 @@ def run_role(
     *,
     member: Member | None = None,
     skills: Sequence[SkillRecord] | None = None,
+    seat: str | None = None,
 ) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
 
     `member` runs the role on one agent-group member (its runtime, model and profile; the role's timeout) and records
     it on the attempt. `skills` is the extension point for skill delivery (task S3); until then it must be empty.
-    Without either, behaviour is exactly as before.
+    Without either, behaviour is exactly as before. A `council` role needs its `seat` id (`<persona>` or
+    `advisory<k>-<persona>`): it names the ballot artifact, and the ballot must carry that seat's persona.
     """
     if skills:
         raise ValueError("skill delivery arrives with task S3; run_role accepts no skills yet")
+    if role == "council" and not seat:
+        raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
+    context = {"persona": roles.seat_persona(seat)} if role == "council" and seat else None
+    artifact = roles.artifact_name(role, cycle, seat=seat) if role == "council" else roles.artifact_name(role, cycle)
     settings = settings or roles.role_settings(cfg, role)
     if member is not None:
         settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
@@ -94,7 +100,7 @@ def run_role(
         elif result.exit_code != 0:
             outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
         else:
-            ok, verdict = roles.validate_artifact(role, result.final_text)
+            ok, verdict = roles.validate_artifact(role, result.final_text, context)
             outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
         store.finish_attempt(attempt_id, result.exit_code, outcome, result.usage)
         store.event(
@@ -113,7 +119,7 @@ def run_role(
             },
         )
         if outcome == "ok":
-            write_artifact(store, ticket.id, roles.artifact_name(role, cycle), result.final_text)
+            write_artifact(store, ticket.id, artifact, result.final_text)
             return "ok", detail
         if outcome == "violation":
             break

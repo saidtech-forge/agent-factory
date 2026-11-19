@@ -278,7 +278,7 @@ class Runtime(Protocol):
     def run(self, prompt: str, cwd: Path, capability: str, model: str | None, profile: str | None,
             timeout_s: int, log_path: Path) -> AgentResult
 def get_runtime(cfg, name) -> Runtime
-# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle, settings=None, *, member=None, skills=None)
+# agent.py [runtime]   def run_role(cfg, store, ticket, role, cycle, settings=None, *, member=None, skills=None, seat=None)
 #                          -> tuple[str, str]   # (outcome ok|invalid|violation|timeout, verdict)
 # orchestrator.py [runtime]  def run(cfg, once=False, ticket=None, concurrency=None) -> int   # exit codes per §8
 
