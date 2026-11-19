@@ -477,14 +477,16 @@ class Orchestrator:
 
     @staticmethod
     def passed_reviews(store: Any, ticket: Any, cycle: int) -> set[str]:
-        """Reviewers that already passed since the ticket last entered review in this cycle: a budget hold or a group
-        wait leaves the ticket in review, and the next build runs only the unfinished reviewers."""
+        """Reviewers that already passed since the ticket last entered review in this cycle, under the same route: a
+        budget hold or a group wait leaves the ticket in review, and the next build runs only the unfinished
+        reviewers. A reroute changes the route hash, so every approval given under the old route is asked again."""
         entries = [e["id"] for e in store.events(ticket.id, "move") if e["data"].get("to") == "review"]
         since = entries[-1] if entries else 0
+        route = (ticket.route or {}).get("sha256")
         return {
             role
             for event in store.events(ticket.id, "review.panel")
-            if event["id"] > since and event["data"].get("cycle") == cycle
+            if event["id"] > since and event["data"].get("cycle") == cycle and event["data"].get("route") == route
             for role, outcome, verdict in event["data"]["results"]
             if outcome == "ok" and verdict == "PASS"
         }
@@ -500,7 +502,8 @@ class Orchestrator:
             return self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
         with ThreadPoolExecutor(max_workers=len(todo), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), todo))
-        store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
+        route = (ticket.route or {}).get("sha256")
+        store.event(ticket.id, "review.panel", {"cycle": cycle, "route": route, "results": [list(r) for r in results]})
         held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
         failures = [
             f"{role} ({outcome}: {verdict})"
@@ -512,16 +515,16 @@ class Orchestrator:
         if failures:
             # a failed reviewer (a read-only violation above all) outranks a budget refusal of another reviewer
             return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
+        # a requested change is honoured even while another reviewer is held by the budget or waits for its group:
+        # those reviewers run again on the next cycle's review anyway
+        changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
+        if changes:
+            return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
         if held:
             return None
         over = [f"{role}: {verdict}" for role, outcome, verdict in results if outcome == "budget"]
         if over:
             return self.needs_owner(store, ticket, over[0])
-        # a requested change is honoured even while another reviewer waits for its group: the waiting reviewer
-        # runs again on the next build anyway
-        changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
-        if changes:
-            return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
         waits = sorted(verdict for _, outcome, verdict in results if outcome == "wait")
         if waits:
             return self.wait_for_group(store, ticket, "review panel", waits[-1])
