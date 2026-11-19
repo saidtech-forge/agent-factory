@@ -48,7 +48,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="32" y="81" class="s">API and migrate data"</text>
 <text x="32" y="100" class="xs">request text = untrusted data</text>
 <rect x="216" y="32" width="200" height="92" rx="8" class="agent"/>
-<circle cx="406" cy="42" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="406" cy="42" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <text x="228" y="52" class="t">Triage facts</text>
 <text x="228" y="68" class="s">type: feature · risk: high</text>
 <text x="228" y="82" class="s">surfaces: data</text>
@@ -188,19 +188,19 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="20" y="606" class="hd">WHERE THE COUNCIL SITS IN THE TICKET LIFECYCLE</text>
 <rect x="20" y="616" width="96" height="40" rx="7" class="agent"/>
 <text x="32" y="641" class="t">triage</text>
-<circle cx="107" cy="625" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="107" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="130" y="616" width="96" height="40" rx="7" class="agent"/>
 <text x="142" y="641" class="t">plan</text>
-<circle cx="217" cy="625" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="217" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="240" y="616" width="110" height="40" rx="7" class="agent"/>
 <text x="252" y="641" class="t">implement</text>
-<circle cx="341" cy="625" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="341" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="364" y="616" width="96" height="40" rx="7" class="det"/>
 <text x="376" y="641" class="t">verify</text>
 <circle cx="451" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="474" y="616" width="110" height="40" rx="7" class="agent"/>
 <text x="486" y="641" class="t">review panel</text>
-<circle cx="575" cy="625" r="4.5" fill="#d97706" stroke="#ffffff" stroke-width="1.2"><title>in PR #5</title></circle>
+<circle cx="575" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>
 <rect x="892" y="616" width="96" height="40" rx="7" class="det"/>
 <text x="904" y="641" class="t">land</text>
 <circle cx="979" cy="625" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1.2"><title>available</title></circle>

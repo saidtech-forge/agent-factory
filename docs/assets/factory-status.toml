@@ -54,7 +54,6 @@ paths = [
   "src/agent_factory/runtimes/opencode.py",
   "src/agent_factory/runtimes/command.py",
 ]
-pr = 5
 
 [[part]]
 id = "D-groups"
@@ -94,7 +93,6 @@ paths = [
   "src/agent_factory/role_prompts/reviewer-experience.md",
   "src/agent_factory/role_prompts/signer.md",
 ]
-pr = 5
 
 [[part]]
 id = "E-council"
@@ -115,7 +113,6 @@ id = "F-sandbox"
 title = "Read-only enforcement, fenced input, timeouts"
 short = "sandbox"
 paths = ["src/agent_factory/agent.py", "src/agent_factory/runtimes/base.py"]
-pr = 5
 
 [[part]]
 id = "G"
@@ -134,7 +131,6 @@ id = "I"
 title = "forge run: the orchestrator"
 short = "orchestrator"
 paths = ["src/agent_factory/orchestrator.py"]
-pr = 5
 
 [[part]]
 id = "J"

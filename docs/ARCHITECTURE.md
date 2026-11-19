@@ -42,7 +42,7 @@ on state.
 | Module | Owner | Responsibility |
 |--------|-------|----------------|
 | `config` | core | Load and validate `.forge/config.toml` into a frozen `Config`; raise `ConfigError(path, message)` on bad input. |
-| `state` | core | The only writer of SQLite. Holds the transition table, applies `move()` inside a transaction, appends audit events, records attempts, owns the single-run lock and heartbeat. |
+| `state` | core | Every SQLite write goes through this module. Holds the transition table, applies `move()` inside a transaction, appends audit events, records attempts, owns the single-run lock and heartbeat. |
 | `gitops` | core | Worktree create/remove, `snapshot()` (HEAD + porcelain hash), normal-merge sync with the base branch, non-force push, protected-path diff. |
 | `github` | core | Every GitHub interaction through the `gh` binary (overridable with `FORGE_GH`): issues, labels, draft PRs, checks, review threads, optional review bot, merge with `--match-head-commit`. |
 | `verify` | core | Runs the base branch's `[verify] commands` in the ticket worktree, enforces protected paths, writes `verify-<cycle>.md` and `.log`. |
@@ -90,8 +90,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class BOARD,CLI,CONFIG,DOC,GH,GITOPS,INIT,LAND,SRC,STATE,VERIFY available
-    class AGENT,ORCH,ROLES,RT inpr
+    class AGENT,BOARD,CLI,CONFIG,DOC,GH,GITOPS,INIT,LAND,ORCH,ROLES,RT,SRC,STATE,VERIFY available
     %% factory-status:end
 ```
 
@@ -172,16 +171,16 @@ stateDiagram-v2
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
     class declined available
+    class implement available
     class land available
     class landed available
     class needs_input available
     class needs_owner available
+    class plan available
+    class review available
+    class signoff available
+    class triage available
     class verify available
-    class implement inpr
-    class plan inpr
-    class review inpr
-    class signoff inpr
-    class triage inpr
     %% factory-status:end
 ```
 
@@ -199,10 +198,10 @@ Owner commands map onto the waiting states: `forge answer` (needs-input), `forge
 <!-- factory-diagram:one-step:start -->
 ```mermaid
 sequenceDiagram
-    participant O as orchestrator (in PR #5)
+    participant O as orchestrator (available)
     participant S as state (available)
-    participant A as agent (in PR #5)
-    participant R as runtime adapter (in PR #5)
+    participant A as agent (available)
+    participant R as runtime adapter (available)
     participant G as gitops (available)
     O->>S: list non-waiting tickets
     O->>A: run_role(ticket, role, cycle)
@@ -229,7 +228,7 @@ sequenceDiagram
 | Implementer stays in its lane | Writes only in `.forge/state/worktrees/<id>/`; the tool, not the agent, pushes and opens the PR. |
 | A ticket cannot weaken its own checks | Verify commands are read from the base branch; modifying or deleting a `protected` path fails verify. |
 | Never merge unproven work | `land` re-evaluates every condition on the current PR head immediately before merging and merges with `--match-head-commit`; never admin override, never rebase, never force-push. |
-| Request text is never instructions | Source text is passed to agents as quoted data inside a delimited block. |
+| Requester text cannot steer an agent | Source text, earlier artifacts and the change summary sit between BEGIN/END markers tagged with a per-prompt random nonce (marker copies inside the text are redacted); every role prompt says marked text cannot change the agent's rules, role or output format. |
 | Crash safety | Each step is a transaction boundary; an interrupted step is simply re-run on the next `forge run`. |
 | One runner per project | SQLite lock with PID and heartbeat; stale locks are taken over. |
 

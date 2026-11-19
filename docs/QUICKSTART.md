@@ -65,6 +65,27 @@ auto = false          # start with human merges; switch to true once you trust t
 wait_minutes = 120
 ```
 
+Optional role settings (all keys are validated; a typo is a config error):
+
+```toml
+[roles.defaults]              # refines [defaults] for every role
+runtime = "claude"
+timeout_minutes = 40
+
+[roles.panel]                 # review panel per risk / surface; defaults shown in SPEC §5
+medium = ["reviewer-correctness", "reviewer-tests"]
+data = ["reviewer-security"]
+
+[roles.signer.alternate]      # used for high-risk tickets when the signer would match the implementer
+runtime = "claude"
+model = "opus"
+
+[runtimes.codex]              # per-runtime overrides: binary, model, extra_args, env, read_only_args, write_args
+model = "gpt-5-codex"
+```
+
+Signer independence compares the effective model: a role's own `model`, else `[runtimes.<name>] model`.
+
 ## 4. Check the environment
 
 ```bash
@@ -82,9 +103,15 @@ forge add "Add a --json flag to the export command" --body-file request.md
 
 forge run --once           # one pass over all tickets; exit 0 done, 3 waiting, 1 error, 2 env/config
 forge run                  # keep going until nothing is left (Ctrl-C finishes the current step)
+forge run --ticket T3      # only one ticket: an id (T3 or 3) or a GitHub issue (#12)
+forge run --wait           # also sleep until scheduled landing re-checks instead of exiting 3
 forge status
 forge show <ticket>
 ```
+
+GitHub issues carry one status label while they are worked on: `forge:in-progress`, `forge:needs-input`,
+`forge:needs-owner` or `forge:declined` (created by `forge init`). The PR body says `Closes #N`, so the issue closes
+when the PR merges.
 
 ## 6. Watch it
 

@@ -166,7 +166,7 @@ def _lifecycle(c: Canvas, ctx) -> None:
             364,
             "agent",
             "3 Implement",
-            "the only writer",
+            "writes the worktree",
             ("code + tests together", "BLOCKED after 2 tries", "at the same error"),
         ),
         (
@@ -227,7 +227,7 @@ def _lifecycle(c: Canvas, ctx) -> None:
     council = ctx.status("E-council")
     c.box(850, 422, 300, 46, "agent", council, rx=8)
     t(862, 441, "t", "Council (high risk)")
-    t(862, 457, "xs", "role seats by topic · scoped vetoes · 2/3 tally")
+    t(862, 457, "xs", "persona seats by topic · scoped vetoes · 2/3 tally")
     c.badge(1141, 426, 14, council, size=8.5)
     c.rect(1174, 422, 190, 46, rx=8, cls="term")
     t(1186, 441, "t", "declined")

@@ -142,6 +142,19 @@ def test_feedback_after_the_cycle_limit_grants_a_cycle(project):
     assert (project / ".forge" / "state" / "tickets" / "T1" / "feedback-2.md").exists()
 
 
+def test_decline_warns_about_undeletable_worktree_files(project, capsys, monkeypatch):
+    from agent_factory import gitops
+
+    ticket = make_ticket(project, ["plan"])
+    ticket.worktree.mkdir(parents=True)
+    monkeypatch.setattr(gitops, "remove_worktree", lambda cfg, t: [str(t.worktree / "locked.bin")])
+    assert forge(project, "decline", ticket.id, "out of scope") == 0
+    assert "path(s) left under" in capsys.readouterr().err
+    with Store(project) as store:
+        (event,) = store.events(ticket.id, "worktree.leftover")
+    assert event["data"]["level"] == "WARN" and event["data"]["count"] == 1
+
+
 def test_decline(project, capsys):
     ticket = make_ticket(project, ["plan"])
     assert forge(project, "decline", ticket.id, "out of scope") == 0

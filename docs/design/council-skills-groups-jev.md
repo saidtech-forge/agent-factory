@@ -175,8 +175,8 @@ stateDiagram-v2
     class landed available
     class needs_input available
     class needs_owner available
-    class plan inpr
-    class review inpr
+    class plan available
+    class review available
     class implement designed
     class signoff designed
     class triage designed
@@ -1148,7 +1148,7 @@ title = "Security engineer"
 aliases = []
 mandate = "Threats this change introduces or leaves open: authn/authz, injection, secrets, supply chain, data exposure."
 checks = [
-  "new inputs are validated and encoded at every trust boundary",
+  "new inputs are validated and encoded wherever outside data enters",
   "authorisation is checked on every new route, command or action",
   "no secret reaches code, logs, artifacts or the PR",
   "new dependencies are pinned and free of known CVEs",
@@ -1697,16 +1697,21 @@ connectors may provide alternatives for some.
 class Router(Protocol):
     def route(self, facts: TicketFacts, templates: Sequence[Template]) -> RouteDecision | None: ...
 
+
 class SkillSource(Protocol):
     name: str
-    def list_skills(self) -> Sequence[SkillRecord]: ...          # name, description, body | None, sha256
+
+    def list_skills(self) -> Sequence[SkillRecord]: ...  # name, description, body | None, sha256
+
 
 class MemberDirectory(Protocol):
     def members(self, group: str) -> Sequence[Member] | None: ...
 
+
 class BudgetLedger(Protocol):
-    def reserve(self, ticket_id: str, usd: float) -> str | None: ...   # reservation id
+    def reserve(self, ticket_id: str, usd: float) -> str | None: ...  # reservation id
     def release(self, reservation_id: str) -> None: ...
+
 
 class Mirror(Protocol):
     def council(self, ticket: Ticket, result: CouncilOutcome, ballots: Sequence[Ballot]) -> None: ...
@@ -1881,8 +1886,7 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class BOARD,CLI,LAND,STATE available
-    class AGENT,ORCH,ROLES,RT inpr
+    class AGENT,BOARD,CLI,LAND,ORCH,ROLES,RT,STATE available
     class BUDGET,GROUPS,JEV,MOS,P4_1,P4_2,P4_3,P4_4,PROTO,SKILLS designed
     %% factory-status:end
 ```
