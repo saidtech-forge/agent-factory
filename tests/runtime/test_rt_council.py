@@ -101,8 +101,10 @@ def test_a_high_risk_ticket_is_signed_by_a_persona_council_instead_of_the_signer
     assert {row["persona"] for row in rows} == DATA_SEATS and all(row["independent"] for row in rows)
     assert {row["member"] for row in rows} == {"c-one"}  # one member, one provider, every seat
     folder = Path(store.artifact_dir(ticket.id))
-    assert (folder / "council-1-roster.md").read_text(encoding="utf-8").startswith(
-        "VERDICT: ROSTER rosters=sensitive,api-schema seats=4 decisive=db-engineer source=rules"
+    assert (
+        (folder / "council-1-roster.md")
+        .read_text(encoding="utf-8")
+        .startswith("VERDICT: ROSTER rosters=sensitive,api-schema seats=4 decisive=db-engineer source=rules")
     )
     assert all((folder / f"council-1-{persona}.md").is_file() for persona in DATA_SEATS)
     assert (folder / "council-1.md").read_text(encoding="utf-8").startswith("VERDICT: APPROVE")
@@ -150,7 +152,9 @@ def test_in_addition_a_triggered_tickets_signer_escalate_goes_to_the_owner(proje
 
 
 def test_in_addition_both_the_signer_and_the_council_must_approve(project):
-    code, store, ticket, _ = run(project, {"triager": [HIGH_DATA], "implementer": [GOOD]}, COUNCIL + 'mode = "in-addition"\n')
+    code, store, ticket, _ = run(
+        project, {"triager": [HIGH_DATA], "implementer": [GOOD]}, COUNCIL + 'mode = "in-addition"\n'
+    )
     assert ticket.phase == "landed" and roles_called(project).count("signer") == 1
     assert results(store, ticket.id)[0]["request"]["spec_floor"] is False  # the signer carries SPEC section 5
 
@@ -206,7 +210,10 @@ def test_a_split_panel_at_the_cycle_limit_is_decided_by_the_council(project):
 
 
 def test_without_a_council_table_a_council_rule_still_fails_closed(project):
-    step = {"edit": {"path": "db/migrations/0001.sql", "content": "x"}, "commit": {"path": "feature.txt", "content": "good"}}
+    step = {
+        "edit": {"path": "db/migrations/0001.sql", "content": "x"},
+        "commit": {"path": "feature.txt", "content": "good"},
+    }
     text = config_text(project, {"implementer": [step]}, "[jev]\n")
     code, store, ticket, _ = run(project, {"implementer": [step]}, "[jev]\n")
     assert ticket.phase == "needs-owner" and "no [council] table is configured" in ticket.note
@@ -243,7 +250,13 @@ def test_the_same_objection_from_qa_lead_lands_with_dissent(project):
 
 def test_one_valid_ballot_is_no_quorum(project):
     junk = "I think it is fine."
-    scenario = {"triager": [LOW], "implementer": [GOOD], "signer": [ESCALATE], "council:qa-lead": [junk], "council:solution-architect": [junk]}
+    scenario = {
+        "triager": [LOW],
+        "implementer": [GOOD],
+        "signer": [ESCALATE],
+        "council:qa-lead": [junk],
+        "council:solution-architect": [junk],
+    }
     code, store, ticket, _ = run(project, scenario)
     assert ticket.phase == "needs-owner" and "council NOQUORUM" in ticket.note
     rows = {row["persona"]: row for row in store.council_seats(ticket.id)}
@@ -251,7 +264,12 @@ def test_one_valid_ballot_is_no_quorum(project):
 
 
 def test_a_seat_that_modifies_the_worktree_is_a_violation(project):
-    scenario = {"triager": [LOW], "implementer": [GOOD], "signer": [ESCALATE], "council:qa-lead": [{"write": "oops.txt", "text": "VERDICT: APPROVE persona=qa-lead\n\nok"}]}
+    scenario = {
+        "triager": [LOW],
+        "implementer": [GOOD],
+        "signer": [ESCALATE],
+        "council:qa-lead": [{"write": "oops.txt", "text": "VERDICT: APPROVE persona=qa-lead\n\nok"}],
+    }
     code, store, ticket, _ = run(project, scenario)
     assert ticket.phase == "needs-owner" and "council seat attempt failed (violation)" in ticket.note
     assert results(store, ticket.id)[0]["status"] == "violation"
@@ -296,6 +314,70 @@ def test_round_two_and_advisory_seats_write_distinct_paths(project):
     assert store.get(ticket.id).phase == "landed"
 
 
+def test_every_runtime_gets_its_persona_before_the_data_blocks_and_hermes_runs_the_profile(
+    tmp_path, monkeypatch, isolated_skill_homes
+):
+    from rt_support import FAKE_CLI, make_shim
+
+    from agent_factory import gitops
+
+    project = make_project(tmp_path)
+    skill = isolated_skill_homes / ".claude" / "skills" / "security-review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: security-review\ndescription: Review code for security\n---\n\nCheck authz.\n")
+    monkeypatch.setenv("FAKE_AGENT_DIR", str(tmp_path / "rec"))
+    tables = ""
+    personas = {
+        "claude": "qa-lead",
+        "codex": "solution-architect",
+        "hermes": "security-engineer",
+        "opencode": "product-owner",
+    }
+    for flavor, persona in personas.items():
+        shim = make_shim(tmp_path / "bin", flavor, FAKE_CLI)
+        reply = f"VERDICT: APPROVE persona={persona}\\n\\nok"
+        env = f'FAKE_AGENT_FLAVOR = {lit(flavor)}, FAKE_AGENT_REPLY = "{reply}"'
+        tables += f"[runtimes.{flavor}]\nbinary = {lit(str(shim))}\nenv = {{ {env} }}\n"
+    text = (
+        tables + "[groups.council]\nmembers = [\n"
+        '  { name = "h-sec", runtime = "hermes", profile = "security-engineer", provider = "acme" },\n'
+        '  { name = "c-claude", runtime = "claude", model = "opus", provider = "acme" },\n'
+        '  { name = "c-codex", runtime = "codex", model = "gpt", provider = "acme" },\n'
+        '  { name = "c-oc", runtime = "opencode", model = "free", provider = "acme", tier = "light", cost_rank = 0 },\n'
+        "]\n"
+        '[council]\ngroup = "council"\nadvisory_seats = 1\n'
+        '[council.assign]\nsecurity-engineer = ["h-sec"]\nsolution-architect = ["c-codex"]\nqa-lead = ["c-claude"]\n'
+    )
+    cfg = parse_config(project, text)
+    store = Store(project, max_cycles=3)
+    ticket = store.create_ticket("adhoc", "1", "fix: check tenant", BODY)
+    gitops.ensure_worktree(cfg, ticket)
+    ticket = store.update(ticket.id, risk="medium", surfaces=["security"], head_sha="0" * 40)
+    request = council_run.Request("risk:security", "replace-signer", spec_floor=False)
+    result = council_run.convene(cfg, lambda: store, ticket, request, [])
+    assert result.status == "decided"
+    calls = [json.loads(line) for line in (tmp_path / "rec" / "calls.jsonl").read_text("utf-8").splitlines()]
+    hermes = [c["argv"] for c in calls if "chat" in c["argv"]]
+    assert hermes and all(argv[:2] == ["-p", "security-engineer"] for argv in hermes)
+    logs = Path(store.artifact_dir(ticket.id), "logs")
+    prompts = {p.name.split("-")[0]: p.read_text("utf-8") for p in logs.glob("*.prompt.md")}
+    assert len(list(logs.glob("council-*.prompt.md"))) == 4  # three deciding seats and the advisory one
+    for prompt in (p.read_text("utf-8") for p in logs.glob("council-*.prompt.md")):
+        persona = prompt.index("## Persona: ")
+        assert prompt.index("# Role: council seat") < persona < prompt.index("<<<BEGIN UNTRUSTED-REQUEST")
+        if "## Persona: security-engineer" in prompt:
+            assert persona < prompt.index("### Skill: security-review") < prompt.index("<<<BEGIN")
+    runtimes = {row["seat"]: row["runtime"] for row in store.council_seats(ticket.id)}
+    assert runtimes == {
+        "security-engineer": "hermes",
+        "solution-architect": "codex",
+        "qa-lead": "claude",
+        "advisory1-product-owner": "opencode",
+    }
+    assert prompts
+    store.close()
+
+
 # ---------------------------------------------------------------- P4.7: cost
 
 
@@ -330,7 +412,12 @@ def test_an_unaffordable_appeal_never_falls_back_to_the_signer(project):
 
 def test_forge_council_from_needs_owner_convenes_a_new_sitting(project):
     veto = "VERDICT: ESCALATE persona=product-owner scope=scope\n\nReason: ask the owner."
-    scenario = {"triager": [LOW], "implementer": [GOOD], "signer": [ESCALATE], "council:product-owner": [veto, "VERDICT: APPROVE persona={persona}\n\nok"]}
+    scenario = {
+        "triager": [LOW],
+        "implementer": [GOOD],
+        "signer": [ESCALATE],
+        "council:product-owner": [veto, "VERDICT: APPROVE persona={persona}\n\nok"],
+    }
     code, store, ticket, cfg = run(project, scenario)
     assert ticket.phase == "needs-owner"
     store.close()
@@ -380,7 +467,10 @@ def test_doctor_warns_when_a_decisive_persona_has_no_guard_passing_member(projec
     text = config_text(project, {}, '[council]\n[roles.council]\nruntime = "fake"\n')
     cfg = parse_config(project, text)
     checks = {c.name: c for c in doctor.collect(project, cfg)}
-    assert checks["council personas"].status == "PASS" and "security-engineer (builtin" in checks["council personas"].detail
+    assert (
+        checks["council personas"].status == "PASS"
+        and "security-engineer (builtin" in checks["council personas"].detail
+    )
     assert checks["council guard"].status == "WARN" and "db-engineer" in checks["council guard"].detail
     good = parse_config(project, config_text(project, {}, COUNCIL))
     assert "council guard" not in {c.name for c in doctor.collect(project, good)}

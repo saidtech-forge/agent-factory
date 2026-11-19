@@ -226,7 +226,7 @@ def roster_prompt(library: Library, pick: RosterPick, facts: RosterFacts) -> str
     lines = [
         "## Decision: council-roster",
         f"Pick exactly {pick.open_places} optional personas for this council. Candidates (name: mandate):",
-        *[f"- `{name}`: {library.personas[name].mandate}" for name in pick.candidates],
+        *[f"- `{name}`: {library.personas[name].mandate}" for name in pick.fill_candidates],
         "",
         f"Already seated (required): {', '.join(pick.required)}",
         f"Facts: risk={facts.risk} surfaces={','.join(facts.surfaces) or 'none'} type={facts.type}",
@@ -249,7 +249,7 @@ def router_picks(cfg: Any, store: Any, ticket: Any, cycle: int, library: Library
         weight=cfg.jev.engine.fallback_weight,
         skills=(),
         extra_prompt=roster_prompt(library, pick, facts),
-        verdict_context={"personas": list(pick.candidates), "picks": pick.open_places},
+        verdict_context={"personas": list(pick.fill_candidates), "picks": pick.open_places},
         max_attempts=1,
     )
     if outcome == "violation":
@@ -301,7 +301,7 @@ def decide_roster(
     saved = saved_roster(store, ticket.id, before=sitting)
     pick = council.select_roster(snap, library, facts, saved=saved)
     decided_by, reason = "rule", ""
-    if snap["pick"] == "agent" and pick.error is None and len(pick.candidates) > pick.open_places > 0:
+    if snap["pick"] == "agent" and pick.error is None and len(pick.fill_candidates) > pick.open_places > 0:
         if limit_ok():
             picks, decided_by, reason = router_picks(cfg, store, ticket, sitting.cycle, library, pick, facts)
             pick = council.select_roster(snap, library, facts, saved=saved, picks=picks)
@@ -359,6 +359,7 @@ def recorded_pick(store: Any, ticket_id: str, sitting: Sitting) -> RosterPick | 
                 label_seats=tuple(raw["label_seats"]),
                 skipped=tuple(tuple(pair) for pair in raw["skipped"]),
                 error=raw["error"],
+                kept=tuple(raw.get("kept") or ()),
             )
     return None
 

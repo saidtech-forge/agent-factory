@@ -133,9 +133,11 @@ def test_a_900_line_lean_ticket_ends_on_critical_with_council_signoff(project):
     assert panel == ["reviewer-correctness", "reviewer-tests", "reviewer-security"]  # joined along the hops
     reviewers = [s for s in selected(store, ticket.id) if s[0].startswith("reviewer-")]
     assert {(weight, member) for _, weight, member in reviewers} == {("heavy", "c-strong")}
-    # the council is not built yet (P4.5-P4.6): council signoff fails closed toward the owner
-    assert code == EXIT_WAITING and ticket.phase == "needs-owner" and "requires council signoff" in ticket.note
+    # council signoff (P4.5): the persona council replaces the signer and lands the ticket
+    assert code == EXIT_DONE and ticket.phase == "landed"
     assert not [c for c in agent_calls(project) if c["role"] == "signer"]
+    (result,) = [e["data"] for e in store.events(ticket.id, "council.result")]
+    assert result["outcome"] == "APPROVE" and result["mode"] == "replace-signer"
 
 
 # ---------------------------------------------------------------- J5: budgets
