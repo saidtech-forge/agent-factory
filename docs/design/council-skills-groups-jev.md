@@ -1925,7 +1925,9 @@ made while building, all within 9.2-9.7:
   text is redacted before it reaches an event; `base_url` must be http(s) without credentials or a query.
 - **Fail closed.** A connector route is accepted only by the order check of 9.2, recorded as `route.connector
   {template, builtin, accepted}`, and joined (`ext/jev.py` `connector_route`); a mapped template is used only for
-  `tier = "automated"`. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
+  `tier = "automated"`. An accepted route keeps the built-in template as its `floor`: J4 walks the built-in upgrade
+  chain too (hops recorded with `chain = "built-in"`) and the ticket ends on the stricter template with both joined,
+  so a mapping can never skip an upgrade the built-in route would have made. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
   ticket is still in the same needs-owner entry (the move event that entered it, not a timestamp) with the same
   `resume_phase`; anything malformed is no decision. No decision status is read without `accept_decisions`. A queued
   escalation whose ticket left that needs-owner entry before delivery is dropped, and an enabled connector needs the

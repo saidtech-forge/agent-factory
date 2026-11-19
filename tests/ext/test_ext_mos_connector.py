@@ -251,6 +251,28 @@ def test_the_mahmoud_os_skill_source_has_no_path(project):
 # ---------------------------------------------------------------- M2: the JEV adapter's payload and mapping
 
 
+def test_the_built_in_floor_is_walked_and_the_stricter_end_wins(project):
+    text = (
+        "[jev]\ndefault_template = 'lean'\n"
+        "[jev.templates.lean]\norder = 30\nupgrade_if = { lines_changed = 10 }\nupgrade_to = 'top'\n"
+        "[jev.templates.mid]\norder = 20\nupgrade_if = { files_changed = 5 }\nupgrade_to = 'high'\n"
+        "[jev.templates.high]\norder = 10\npanel_extra = ['reviewer-security']\n"
+        "[jev.templates.top]\norder = 5\npanel_extra = ['reviewer-tests']\n"
+    )
+    cfg = parse_config(project, text)
+    store = Store(project, max_cycles=3)
+    ticket = store.create_ticket("adhoc", "1", "docs: a", "body")
+    builtin = jev.build_snapshot(cfg, jev.Choice("lean", "default"), facts())
+    snap = jev.connector_route(cfg, store, ticket, facts(), builtin, "mid")
+    assert snap["template"] == "mid" and snap["floor"] == {"template": "lean"}
+    assert jev.upgrade_hops(snap, jev.Diffstat(5, 1, ("a",)))[2] == []  # neither chain fires
+    current, effective, hops = jev.upgrade_hops(snap, jev.Diffstat(50, 9, ("a",)))
+    assert current == "top"  # both fire: the built-in end (order 5) is stricter than the mapped one (order 10)
+    assert [(h["from"], h["to"], h.get("chain")) for h in hops] == [("mid", "high", None), ("lean", "top", "built-in")]
+    assert effective["panel_extra"] == ["reviewer-security", "reviewer-tests"] and effective["template"] == "top"
+    assert jev.upgrade_hops(snap, jev.Diffstat(1, 9, ("a",)))[0] == "high"  # only the mapped chain fires
+
+
 def test_the_bridge_request_carries_title_and_facts_and_the_body_only_with_send_body(project, stub):
     connector, store = make(project, stub)
     ticket = store.create_ticket("adhoc", "1", "fix: rotate keys", "SECRET BODY TEXT")

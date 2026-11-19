@@ -123,6 +123,44 @@ def test_an_unmapped_or_not_automated_classification_keeps_the_local_route(proje
     assert store.last_event(ticket.id, "connector.route")["data"]["template"] is None
 
 
+def test_an_accepted_mapping_keeps_the_built_in_upgrade_chain(project, stub):
+    """Built-in lean upgrades to standard past 300 lines; Mahmoud OS maps to `mid`, stricter than lean but with no
+    upgrade of its own. A 400-line diff still gets standard's panel: the built-in chain is a floor."""
+    templates = """
+[jev.templates.lean]
+order = 20
+trust_labels = true
+match = { risk = ["low"], size = ["xs", "s"], type = ["docs", "chore"], surfaces = [] }
+upgrade_if = { lines_changed = 300 }
+upgrade_to = "standard"
+
+[jev.templates.mid]
+order = 15
+match = { risk = ["high"] }
+
+[jev.templates.standard]
+order = 10
+match = { risk = ["medium"] }
+panel_extra = ["reviewer-tests"]
+weight = { "reviewer-*" = "heavy" }
+"""
+    from test_rt_jev import big
+
+    implementer = big(400)
+    extra = templates + connector(stub.url, stub, mapping='"security-change" = "mid"')
+    code, store, ticket, _ = run(project, {"triager": [DOCS_XS], "implementer": [implementer]}, extra)
+    assert code == EXIT_DONE and ticket.phase == "landed"
+    assert store.last_event(ticket.id, "route.decided")["data"]["template"] == "mid"
+    [hop] = [e["data"] for e in store.events(ticket.id, "route.upgraded")]
+    assert (hop["from"], hop["to"], hop["chain"]) == ("lean", "standard", "built-in")
+    assert ticket.route["template"] == "standard" and ticket.route.get("floor") is None
+    panel = [row[0] for row in store.last_event(ticket.id, "review.panel")["data"]["results"]]
+    assert panel == ["reviewer-correctness", "reviewer-tests"]
+    assert ticket.route["effective"]["weights"]["reviewer-tests"] == "heavy"
+    route_md = (Path(store.artifact_dir(ticket.id)) / "route.md").read_text(encoding="utf-8")
+    assert "Upgraded: lean -> standard (lines_changed" in route_md
+
+
 # ---------------------------------------------------------------- M3: skills
 
 
