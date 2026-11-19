@@ -782,6 +782,9 @@ def selection_from_records(cfg: Any, role: str, cycle: int, records: Sequence[An
     seat's persona skills): delivered as given, in order, with their trust; an empty sequence means no skills."""
     if not records:
         return None
+    unique: dict[str, Any] = {}
+    for record in records:
+        unique.setdefault(record.name, record)  # the first record of each name wins
     chosen = tuple(
         Chosen(
             name=r.name,
@@ -794,7 +797,7 @@ def selection_from_records(cfg: Any, role: str, cycle: int, records: Sequence[An
             body=(r.body or "").strip(),
             reasons=("given by the caller",),
         )
-        for position, r in enumerate(records, 1)
+        for position, r in enumerate(unique.values(), 1)
     )
     settings = settings_of(cfg)
     ranking = Ranking(role, len(chosen), settings.min_score, (), (), rule="given by the caller")

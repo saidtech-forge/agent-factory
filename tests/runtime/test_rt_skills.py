@@ -128,8 +128,9 @@ def test_explicit_skill_records_are_delivered_as_given(setup):
     _, build, calls = setup
     cfg, store, ticket = build("claude")
     record = SkillRecord("persona-qa", "council", "QA lens", "b" * 64, body="Check every acceptance criterion.")
-    assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1, skills=[record]) == ("ok", "PASS")
-    assert "Check every acceptance criterion." in calls()[0]["stdin"]
+    twin = SkillRecord("persona-qa", "council", "QA lens", "c" * 64, body="A second copy.")
+    assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1, skills=[record, twin]) == ("ok", "PASS")
+    assert "Check every acceptance criterion." in calls()[0]["stdin"] and "A second copy." not in calls()[0]["stdin"]
     (row,) = store.attempt_skills(ticket.id)
     assert (row["name"], row["source"], row["sha256"], row["delivery"]) == ("persona-qa", "council", "b" * 64, "data")
 
