@@ -451,6 +451,9 @@ def context_artifacts(adir: Path, role: str, cycle: int) -> list[tuple[str, str]
             names += [f"verify-{previous}-sync.md", f"verify-{previous}-sync.log"]
             names += sorted(p.name for p in adir.glob(f"review-{previous}-*.md"))
             names += ["signoff.md", "land.md"]
+            # a council CHANGES sends the ticket back: its tally and every seat's ballot are what needs fixing
+            council = sorted(p.name for p in adir.glob(f"council-{previous}*.md") if not p.name.endswith("-roster.md"))
+            names += council
     elif role in REVIEWERS:
         names += ["triage.md", "plan.md", f"build-{cycle}.md", f"verify-{cycle}.md"]
         if cycle > 1:

@@ -235,6 +235,11 @@ def test_an_in_scope_security_changes_sends_the_ticket_back_and_out_of_scope_onl
     first = results(store, ticket.id)[0]
     assert first["outcome"] == "CHANGES" and first["tally"]["vetoes"] == 1 and ticket.phase == "landed"
     assert [e["data"]["to"] for e in store.events(ticket.id, "move")].count("implement") == 2
+    # the implementer of the next cycle sees the council's tally and the seat ballots it has to fix
+    logs = Path(store.artifact_dir(ticket.id), "logs")
+    prompt = next(logs.glob("implementer-c2-*.prompt.md")).read_text(encoding="utf-8")
+    assert "council-1.md" in prompt and "council-1-security-engineer.md" in prompt
+    assert "no tenant filter" in prompt and "council-1-roster.md" not in prompt
 
 
 def test_the_same_objection_from_qa_lead_lands_with_dissent(project):
@@ -408,6 +413,56 @@ def test_an_unaffordable_appeal_never_falls_back_to_the_signer(project):
 
 
 # ---------------------------------------------------------------- P4.8: CLI, board, doctor
+
+
+def test_a_seat_is_independent_only_by_the_model_it_reported(project):
+    from agent_factory.ext.council import Ident, Seat
+    from agent_factory.ext.settings import Member
+
+    cfg = parse_config(project, config_text(project, {}, COUNCIL))
+    with Store(project, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "feat: x", BODY)
+        member = Member(name="c-one", runtime="seat", provider="acme", tier="heavy")
+        attempt = store.start_attempt(ticket.id, "council", "seat", None, member="c-one", group_name="council")
+        store.finish_attempt(attempt, 0, "ok", {"model": "same-model"})
+        library = council_run.council.load_library(cfg, resolve_base=False)
+        persona = library.personas["qa-lead"]
+        seat = Seat("qa-lead", "qa-lead", "required", False, member)
+        sitting = council_run.Sitting(1, 1)
+        same = Ident("seat", "same-model", "", "acme")
+        row = council_run.ballot_row(
+            cfg, store, ticket, sitting, seat, persona, 1, "invalid", {"attempt_id": attempt}, same
+        )
+        assert (row["model"], row["independent"]) == ("same-model", False)
+        other = Ident("seat", "other-model", "", "acme")
+        row = council_run.ballot_row(
+            cfg, store, ticket, sitting, seat, persona, 1, "invalid", {"attempt_id": attempt}, other
+        )
+        assert row["independent"] is True
+
+
+def test_an_answered_owner_sitting_replays_its_result_after_a_crash(project):
+    veto = "VERDICT: ESCALATE persona=product-owner scope=scope\n\nReason: ask the owner."
+    approve = "VERDICT: APPROVE persona={persona}\n\nok"
+    scenario = {
+        "triager": [LOW],
+        "implementer": [GOOD],
+        "signer": [ESCALATE],
+        "council:product-owner": [veto, approve, veto],
+    }
+    code, store, ticket, cfg = run(project, scenario)
+    store.close()
+    assert cli.main(["--project", str(project), "council", ticket.id]) == 0
+    with Store(project) as again:
+        fresh = again.get(ticket.id)
+        request = council_run.Request("owner", cfg.council.mode, spec_floor=False)
+        first = council_run.convene(cfg, lambda: again, fresh, request, [])
+        assert first.fresh and first.outcome == "APPROVE"
+        calls = len(seats_called(project))
+        # a crash before the move: the next signoff step re-reads sitting 2 instead of opening sitting 3
+        replayed = council_run.convene(cfg, lambda: again, again.get(ticket.id), request, [])
+        assert (replayed.fresh, replayed.outcome) == (False, "APPROVE") and len(seats_called(project)) == calls
+        assert [r["sitting"] for r in results(again, ticket.id)] == [1, 2]
 
 
 def test_forge_council_from_needs_owner_convenes_a_new_sitting(project):

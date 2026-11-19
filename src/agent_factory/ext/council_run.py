@@ -530,7 +530,9 @@ def ballot_row(
     member_name = (attempt or {}).get("member") or seat.member.name
     member = all_members(cfg).get(member_name) or seat.member
     runtime = identity.get("runtime") or roles.runtime_identity(cfg, member.runtime)
-    model = identity.get("model") or member.model
+    row = next((a for a in store.attempts(ticket.id) if a["id"] == attempt_id), None) if attempt_id else None
+    # the model the seat actually ran: recorded at start, else reported in its usage, else configured (SPEC 5)
+    model = identity.get("model") or ((row or {}).get("usage") or {}).get("model") or member.model
     independent = (runtime, model or "") != (implementer.runtime, implementer.model)
     ballot = Ballot(seat.seat, seat.persona, verdict, scope, persona.veto_scope)
     return {
@@ -700,7 +702,9 @@ def convene(cfg: Any, store_factory: Callable[[], Any], ticket: Any, request: Re
     store = store_factory()
     ticket = store.get(ticket.id)
     cycle = max(1, int(ticket.cycle or 0))
-    sitting = current_sitting(store, ticket, cycle, fresh=request.trigger == "owner")
+    # only an unanswered owner request opens a new sitting; an answered one resumes and replays its result
+    fresh = request.trigger == "owner" and pending_request(store, ticket.id) is not None
+    sitting = current_sitting(store, ticket, cycle, fresh=fresh)
     done = result_event(store, ticket.id, sitting)
     if done is not None:  # a decided sitting is final for its head: its recorded result applies again
         return from_event(done)
