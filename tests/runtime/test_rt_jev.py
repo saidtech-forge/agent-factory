@@ -252,6 +252,21 @@ def test_parallel_reviewers_are_admitted_one_at_a_time_against_the_attempt_limit
     assert len(blocked) == 3
 
 
+def test_a_reviewer_violation_outranks_a_budget_hold(project):
+    reviewers = ("reviewer-correctness", "reviewer-tests", "reviewer-security")
+    scenario = {"implementer": [GOOD], **{r: [{"write": f"{r}.txt", "text": "VERDICT: PASS\n\nok"}] for r in reviewers}}
+    extra = (
+        "[budget]\nticket_usd = 10.0\nrun_usd = 3.3\nunknown_attempt_usd = 1.0\n"
+        "[jev]\ndefault_template = 'wide'\n[jev.templates.wide]\norder = 1\n"
+        "panel_extra = ['reviewer-tests', 'reviewer-security']\n"
+    )
+    code, store, ticket, _ = run(project, scenario, extra, title="Add feature")
+    reviews = [a for a in store.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+    assert len(reviews) == 1 and reviews[0]["outcome"] == "violation"
+    assert ticket.phase == "needs-owner" and "violation" in ticket.note
+    assert code == EXIT_WAITING and store.events(ticket.id, "budget.blocked")
+
+
 def test_a_router_violation_is_not_swallowed(project):
     text = config_text(project, {"router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}, TIED)
     cfg = parse_config(project, text)

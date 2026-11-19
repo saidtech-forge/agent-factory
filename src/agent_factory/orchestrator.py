@@ -483,16 +483,21 @@ class Orchestrator:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
         store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
         held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
+        failures = [
+            f"{role} ({outcome}: {verdict})"
+            for role, outcome, verdict in results
+            if outcome not in ("ok", "wait", "budget", "budget-hold")
+        ]
         if held:
-            return self.hold(ticket, held[0])
+            self.hold(ticket, held[0])  # the run starts no new attempts, whatever this ticket does next
+        if failures:
+            # a failed reviewer (a read-only violation above all) outranks a budget refusal of another reviewer
+            return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
+        if held:
+            return None
         over = [f"{role}: {verdict}" for role, outcome, verdict in results if outcome == "budget"]
         if over:
             return self.needs_owner(store, ticket, over[0])
-        failures = [
-            f"{role} ({outcome}: {verdict})" for role, outcome, verdict in results if outcome not in ("ok", "wait")
-        ]
-        if failures:
-            return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
         # a requested change is honoured even while another reviewer waits for its group: the waiting reviewer
         # runs again on the next build anyway
         changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
