@@ -163,9 +163,16 @@ paths = [
 id = "P0"
 title = "Extension interfaces (plan phase 0)"
 short = "phase 0"
-paths = ["src/agent_factory/ext/protocols.py"]
+paths = [
+  "src/agent_factory/ext/protocols.py",
+  "src/agent_factory/ext/settings.py",
+  "src/agent_factory/ext/vocab.py",
+  "src/agent_factory/role_prompts/council.md",
+  "src/agent_factory/role_prompts/router.md",
+  "src/agent_factory/role_prompts/skill-ranker.md",
+]
 plan_tasks = ["P0.1", "P0.2", "P0.3", "P0.4", "P0.5", "P0.6"]
-done_tasks = []
+done_tasks = ["P0.1", "P0.2", "P0.3", "P0.4", "P0.5", "P0.6"]
 
 # ------------------------------------------------------------------ generated SVG diagrams
 # A slot without an entry in `bind` binds to the part with the same id. A list combines several targets.

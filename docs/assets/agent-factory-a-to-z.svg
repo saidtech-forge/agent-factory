@@ -304,8 +304,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="948" class="s">Trivy · TruffleHog · pip-audit · PR size and commit checks · actions pinned to commit SHAs</text>
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
-<text x="714" y="1004" class="s">Plan: 0/45 tasks done · phase 0 0/6 · groups 0/6 · skills 0/6 · JEV 0/12 · Council 0/9 · MOS connector 0/6</text>
-<text x="714" y="1020" class="xs">Next: build JEV, groups, skills, Council, MOS connector, phase 0</text>
+<text x="714" y="1004" class="s">Plan: 6/45 tasks done · phase 0 6/6 · groups 0/6 · skills 0/6 · JEV 0/12 · Council 0/9 · MOS connector 0/6</text>
+<text x="714" y="1020" class="xs">Next: build JEV, groups, skills, Council, MOS connector</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>
 <text x="20" y="9" class="xs">AI agent step</text>
