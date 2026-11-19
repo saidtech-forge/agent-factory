@@ -396,7 +396,8 @@ def _attempt_slot(
                 prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path, **skill_args
             )
         except Exception as exc:
-            store.finish_attempt(attempt_id, None, "error", None)
+            cost_usd, cost_source = budget.attempt_cost(cfg, None, member)  # unknown usage: estimated or unpriced
+            store.finish_attempt(attempt_id, None, "error", None, cost_usd=cost_usd, cost_source=cost_source)
             store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
             raise
         changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]

@@ -313,6 +313,32 @@ def test_a_daily_cap_counts_earlier_runs(project):
     assert store.last_event(ticket.id, "budget.blocked")["data"]["reason"].startswith("daily budget exhausted: $1.90")
 
 
+def test_interrupted_and_crashed_attempts_are_priced_like_attempts_without_usage(project, monkeypatch):
+    from agent_factory import agent
+    from agent_factory.ext import budget
+    from agent_factory.runtimes.command import CommandRuntime
+
+    extra = "[budget]\nticket_usd = 0.5\nunknown_attempt_usd = 0.5\nreserve_per_attempt_usd = 0.01\n"
+    cfg = parse_config(project, config_text(project, {}, extra))
+    with Store(project) as store:
+        died, crashed = (store.create_ticket("adhoc", str(n), "t", "b") for n in (1, 2))
+        store.start_attempt(died.id, "triager", "fake", None)  # left open by a runner that died
+        orch = Orchestrator(cfg, make_deps(3), 1, None)
+        orch.main_store = store
+        orch.recover_interrupted()
+
+        def crash(self, *args, **kwargs):
+            raise OSError(32, "capture file still locked")
+
+        monkeypatch.setattr(CommandRuntime, "run", crash)
+        with pytest.raises(OSError):
+            agent.run_role(cfg, store, crashed, "triager", 0)
+        for ticket, outcome in ((died, "interrupted"), (crashed, "error")):
+            (attempt,) = store.attempts(ticket.id)
+            assert (attempt["outcome"], attempt["cost_usd"], attempt["cost_source"]) == (outcome, 0.5, "estimated")
+            assert budget.preflight(cfg, store, ticket).reason == "budget exhausted: $0.50 of $0.50"
+
+
 # ---------------------------------------------------------------- J6: classifier, forge route / reroute
 
 TIED = """
