@@ -187,8 +187,12 @@ def orchestrate(project: Path, scenario: dict, groups_toml: str, roles: dict[str
     deps = make_deps(3)
     store = deps.Store(project)
     ticket = store.create_ticket("adhoc", "1", "Add feature", "Please make feature.txt say good.")
+    _last_cfg[:] = [cfg]
     code = Orchestrator(cfg, deps, 1, None).run(once=once)
     return code, store, store.get(ticket.id)
+
+
+_last_cfg: list = []
 
 
 GOOD = {"commit": {"path": "feature.txt", "content": "good"}}
@@ -234,6 +238,33 @@ def test_a_requested_change_wins_over_a_waiting_reviewer(project, fake_gh_state)
     code, store, ticket = orchestrate(project, scenario, groups_toml, {"reviewer-tests": "rev"}, once=False)
     moves = [e["data"]["to"] for e in store.events(ticket.id, "move")]
     assert moves[:5] == ["plan", "implement", "verify", "review", "implement"]
+
+
+def test_a_sleeping_run_wakes_when_a_reset_clears_the_wait(project, fake_gh_state, monkeypatch):
+    import threading
+    import time
+
+    from agent_factory import orchestrator as orchestrator_module
+    from agent_factory.ext import groups as ext_groups
+
+    monkeypatch.setattr(orchestrator_module, "HEARTBEAT_SECONDS", 0.2)
+    groups_toml = f"[groups.coders]\nmembers = [{member('a', 'flaky')}]\n"
+    _, store, ticket = orchestrate(project, {"implementer": [GOOD]}, groups_toml, {"implementer": "coders"})
+    assert ticket.next_check_at is not None  # cooling for an hour
+    runner = Orchestrator(_last_cfg[0], make_deps(3), 1, None, wait_land=True)
+    calls: list[str] = []
+    runner.advance_all = lambda ids: (calls.extend(ids), runner.stop.set())
+
+    def reset_soon() -> None:
+        time.sleep(0.5)
+        with Store(project) as other:
+            other.reset_member_health("a", "coders")
+            ext_groups.wake_waiting(other, "coders")
+
+    threading.Thread(target=reset_soon, daemon=True).start()
+    started = time.monotonic()
+    runner.run(once=False)
+    assert calls == [ticket.id] and time.monotonic() - started < 30
 
 
 def test_an_auth_blocked_group_goes_to_needs_owner(project, fake_gh_state):

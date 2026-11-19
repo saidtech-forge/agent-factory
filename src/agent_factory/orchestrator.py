@@ -219,17 +219,24 @@ class Orchestrator:
                     "earlier run; its step is redone"
                 )
 
-    def sleep_until_land_check(self) -> bool:
-        """Sleep until the earliest landing re-check is due. False when no ticket is waiting on one."""
+    def next_wake(self) -> Any:
+        """Earliest `next_check_at` of an active ticket (landing re-check or agent-group cooldown), or None."""
         due = [
             parse_time(t.next_check_at)
             for t in self.tickets(ACTIVE_PHASES)
             if t.id not in self.failed and t.next_check_at
         ]
         due = [moment for moment in due if moment is not None]
-        if not due:
+        return min(due) if due else None
+
+    def sleep_until_land_check(self) -> bool:
+        """Sleep until the earliest scheduled re-check is due. False when no ticket is waiting on one.
+
+        The deadlines are re-read after every heartbeat, so a ticket woken meanwhile (for example by
+        `forge groups reset`, which clears its `next_check_at`) runs without waiting for the old deadline."""
+        wake = self.next_wake()
+        if wake is None:
             return False
-        wake = min(due)
         self.say(f"forge run: waiting until {iso(wake)} (landing re-check or agent-group cooldown)")
         while not self.stop.is_set():
             remaining = (wake - now_utc()).total_seconds()
@@ -237,6 +244,9 @@ class Orchestrator:
                 break
             self.stop.wait(min(remaining, HEARTBEAT_SECONDS))
             self.main_store.heartbeat()
+            if self.actionable():
+                break
+            wake = self.next_wake() or now_utc()
         return not self.stop.is_set()
 
     def pull_sources(self) -> None:
