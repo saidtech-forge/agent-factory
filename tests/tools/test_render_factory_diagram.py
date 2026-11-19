@@ -128,7 +128,8 @@ def test_partial_build_is_in_progress_until_every_task_is_done(root: Path) -> No
 def test_task_bindings_follow_done_tasks(root: Path) -> None:
     model = rfd.load(root)
     assert model.resolve("P4.3").badge() == "available · task P4.3"
-    assert model.resolve("P4.5").badge() == "designed · task P4.5"
+    assert model.resolve("P4.5").badge() == "available · task P4.5"
+    assert model.resolve("M1").badge() == "designed · task M1"
     assert model.resolve(["E-state", "I"]).key == "pr"
 
 

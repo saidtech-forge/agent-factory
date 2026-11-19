@@ -637,7 +637,7 @@ def _artifact_text(adir: Path, name: str) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
-def ticket_query(cfg: Any, store: Any, ticket: Any, role: str, seat: str | None = None) -> Query:
+def ticket_query(cfg: Any, store: Any, ticket: Any, role: str, seat: str | None = None, extra: str = "") -> Query:
     """Query per (ticket, role, cycle): role, seat persona, title, risk and surfaces, type and size when routed,
     the triage summary and the plan's acceptance criteria; the request body separately (untrusted, capped)."""
     adir = Path(store.artifact_dir(ticket.id))
@@ -645,11 +645,12 @@ def ticket_query(cfg: Any, store: Any, ticket: Any, role: str, seat: str | None 
     plan = _artifact_text(adir, "plan.md")
     criteria = [line for line in plan.splitlines() if re.match(r"^\s*(?:[-*]\s*)?\**AC\d+", line)]
     route = getattr(ticket, "route", None) or {}
-    persona = re.sub(r"^advisory[1-9]-", "", seat or "")
+    persona = re.sub(r"^(?:s[0-9]+-)?(?:r2-)?(?:advisory[1-9]-)?", "", seat or "")
     trusted = " ".join(
         part
         for part in (
             persona.replace("-", " "),
+            extra,
             str(ticket.title or ""),
             triage[1] if len(triage) > 1 else "",
             "\n".join(criteria),
@@ -742,6 +743,7 @@ def select(
     seat: str | None = None,
     limit: int | None = None,
     rerank: Any = None,
+    query_extra: str = "",
 ) -> Selection | None:
     """Rank and load the skills of one step, write `skills-<role>-<cycle>.md` and log `skills.selected`.
 
@@ -752,7 +754,8 @@ def select(
         return None
     skills = ensure_index(cfg, store)
     lock = read_lock(cfg)
-    ranking = rank(skills, ticket_query(cfg, store, ticket, role, seat), settings, limit=limit, lock=lock)
+    query = ticket_query(cfg, store, ticket, role, seat, query_extra)
+    ranking = rank(skills, query, settings, limit=limit, lock=lock)
     candidates = rerank_candidates(ranking, settings)
     if candidates and rerank is not None:
         ranking = apply_rerank(ranking, candidates, rerank(candidates))

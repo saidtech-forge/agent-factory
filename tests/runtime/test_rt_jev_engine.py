@@ -170,7 +170,8 @@ def test_a_signer_escalate_is_appealed_by_rule(project):
     code, store, ticket, _ = run(project, scenario, "[jev]\n[council]\ntriggers = []\n", title="Add feature")
     appeal = store.decisions(ticket.id, "council-needed")[-1]
     assert (appeal["value"], appeal["rule_id"]) == ("council", "council.appeal")
-    assert ticket.phase == "needs-owner" and "appeal not convened" in ticket.note
+    (result,) = [e["data"] for e in store.events(ticket.id, "council.result")]  # P4.5: the appeal convenes
+    assert result["trigger"] == "appeal" and result["outcome"] == "APPROVE" and ticket.phase == "landed"
 
 
 def test_failure_action_retries_once_then_forge_retry_retries_again(project):
