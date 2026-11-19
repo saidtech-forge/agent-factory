@@ -14,7 +14,7 @@ import argparse
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -450,14 +450,18 @@ def record_route(cfg: Any, store: Any, ticket: Any, snapshot: Mapping[str, Any])
     )
 
 
-def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[str, Any]:
+def decide_route(
+    cfg: Any, store: Any, ticket: Any, triage_text: str, remote: Callable[[Facts], str | None] | None = None
+) -> dict[str, Any]:
     """Route an accepted ticket (6.4) and record it. A ticket routed before (re-triaged after needs-input) keeps
-    its scrutiny: the new route is joined with the old one."""
+    its scrutiny: the new route is joined with the old one. `remote` is an optional connector router (9.3)."""
     facts = decide_facts(cfg, store, ticket, triage_text)
     choice = choose_template(cfg.jev, facts)
     if choice.tied and cfg.jev.on_ambiguous == "classifier" and cfg.jev.classifier:
         choice = classify(cfg, store, ticket, facts, choice)
     snapshot = build_snapshot(cfg, choice, facts)
+    if remote is not None:
+        snapshot = connector_route(cfg, store, ticket, facts, snapshot, remote(facts))
     previous = getattr(ticket, "route", None)
     if previous:
         snapshot["effective"] = join(previous["effective"], snapshot["effective"])
@@ -476,6 +480,27 @@ def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[st
     save_route(cfg, store, ticket, snapshot)
     record_route(cfg, store, ticket, snapshot)
     return snapshot
+
+
+def connector_route(
+    cfg: Any, store: Any, ticket: Any, facts: Facts, snapshot: dict[str, Any], name: str | None
+) -> dict[str, Any]:
+    """9.2: the built-in route is computed first. A connector's template is accepted only when it is a configured
+    template at least as strict (order not higher) as the built-in one, and is then joined with it, so it can never
+    remove a reviewer, an approval, a model tier or the safety override."""
+    if name is None:
+        return snapshot
+    builtin = snapshot["template"]
+    template = cfg.jev.templates.get(name)
+    accepted = template is not None and template.order <= snapshot["templates"][builtin]["order"]
+    store.event(ticket.id, "route.connector", {"template": name, "builtin": builtin, "accepted": accepted})
+    if not accepted:
+        return snapshot
+    reason = f"Mahmoud OS mapped the ticket to {name}; joined with the built-in route {builtin}"
+    remote = build_snapshot(cfg, Choice(name, "mahmoud-os", tuple(snapshot["candidates"]), (), reason), facts)
+    remote["effective"] = join(snapshot["effective"], remote["effective"])
+    remote["sha256"] = route_hash(remote)
+    return remote
 
 
 # ---------------------------------------------------------------------------------------------------------------

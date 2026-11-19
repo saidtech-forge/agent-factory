@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agent_factory.ext import vocab
 from agent_factory.ext.settings import SkillsSettings
 from agent_factory.roles import runtime_identity, skills_section
 
@@ -130,12 +131,23 @@ def _builtin_root(name: str, project_root: Path) -> Path | None:
 
 
 def source_root(cfg: Any, name: str) -> Path | None:
+    if name == "mahmoud-os":
+        return connector_cache(cfg)
     configured = settings_of(cfg).source.get(name)
     project_root = Path(cfg.project_root)
     if configured is not None and configured.path:
         path = Path(configured.path).expanduser()
         return path if path.is_absolute() else project_root / path
     return _builtin_root(name, project_root)
+
+
+def connector_cache(cfg: Any) -> Path | None:
+    """The `mahmoud-os` source: the local copy the connector keeps (task M3), only while the connector is enabled
+    with `skills` in `use`. A disabled connector's old copy is never read."""
+    found = (getattr(cfg, "connectors", None) or {}).get("mahmoud-os")
+    if found is None or not found.enabled or "skills" not in found.use:
+        return None
+    return Path(cfg.project_root).joinpath(*vocab.MOS_SKILLS_CACHE)
 
 
 def _unquote(value: str) -> str:
