@@ -72,12 +72,12 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="379" y="158" class="xs">Imports are idempotent (hidden task-id marker).</text>
 <text x="379" y="171" class="xs">Request text reaches agents only as fenced, untrusted data.</text>
 <path d="M690 100 L708 100" class="ln" marker-end="url(#a)"/>
-<rect x="710" y="20" width="325" height="160" rx="10" class="des"/>
+<rect x="710" y="20" width="325" height="160" rx="10" class="box"/>
 <text x="724" y="42" class="L">C</text>
 <text x="744" y="42" class="t">JEV: rule-based decisions</text>
 <text x="744" y="57" class="t" style="font-size:11px">(no LLM unless no rule matches)</text>
-<rect x="913" y="29" width="112" height="16" rx="8" fill="#94a3b8"/>
-<text x="969" y="40.2" class="bt" text-anchor="middle" style="font-size:9px">designed · 0/12 tasks</text>
+<rect x="904" y="29" width="121" height="16" rx="8" fill="#0284c7"/>
+<text x="964.5" y="40.2" class="bt" text-anchor="middle" style="font-size:9px">in progress · 6/12 tasks</text>
 <text x="724" y="75" class="s">Deterministic rules decide every small choice with zero</text>
 <text x="724" y="89" class="s">LLM calls; a constrained LLM call only when no rule can.</text>
 <text x="724" y="105" class="xs">• route template · model tier per role · budget</text>
@@ -304,7 +304,7 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="948" class="s">Trivy · TruffleHog · pip-audit · PR size and commit checks · actions pinned to commit SHAs</text>
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
-<text x="714" y="1004" class="s">Plan: 12/45 tasks done · phase 0 6/6 · groups 6/6 · skills 0/6 · JEV 0/12 · Council 0/9 · MOS connector 0/6</text>
+<text x="714" y="1004" class="s">Plan: 18/45 tasks done · phase 0 6/6 · groups 6/6 · skills 0/6 · JEV 6/12 · Council 0/9 · MOS connector 0/6</text>
 <text x="714" y="1020" class="xs">Next: build JEV, skills, Council, MOS connector</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>

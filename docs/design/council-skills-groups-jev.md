@@ -178,9 +178,9 @@ stateDiagram-v2
     class plan available
     class review available
     class implement progress
+    class triage progress
+    class verify progress
     class signoff designed
-    class triage designed
-    class verify designed
     %% factory-status:end
 ```
 
@@ -481,6 +481,11 @@ skills_max = 5
 budget = { usd = 3.00, attempts = 60 }
 ```
 
+JEV is on when the config has a `[jev]` table (even an empty one); without it forge behaves exactly as before and no
+ticket is routed. With `[jev]` and no templates every ticket gets a pass-through route named after `default_template`
+(no extra reviewers, `signer` signoff, `[jev.weight]` weights). Budgets (6.7) are enforced when the config has a
+`[jev]` or a `[budget]` table.
+
 Validation: template names unique, `order` unique, groups exist, `panel_extra` names known reviewers, `upgrade_to` names a
 template with a lower `order` (the termination measure of 6.4; scrutiny is preserved by the join in 6.6), budgets positive, `usd` ≤ `[budget] ticket_usd` and `attempts` ≤ `[budget] ticket_attempts` (6.7), `weight` values in
 `light | standard | heavy` for known roles, `skills_max` 0-10, `max_cycles` ≤ `[defaults] max_cycles`.
@@ -621,7 +626,13 @@ with `forge retry`. Subscription-billed CLIs report notional USD; the attempt me
 
 - Roles: the template supplies the group and task weight per role; roles without an entry keep their
   `[roles.<role>]` setting and the `[jev.weight]` default.
-- Review panel and signer rule: 6.6; council via `signoff`.
+- Review panel and signer rule: 6.6; council via `signoff`. Until the council is built (Phase 4, P4.5-P4.6) a route
+  whose effective signoff is `council` goes to `needs-owner` at `signoff` instead of landing, and `signer+council`
+  runs the signer first and then goes to `needs-owner` on APPROVE: both fail closed toward the owner (section 3 rule 7).
+- Group per role: the route snapshot's `groups` entry (`reviewer-*` covers every reviewer) wins over
+  `[roles.<role>] group`; a snapshotted group missing from the config sends the step to `needs-owner` naming it.
+- Labels: `forge run` records an issue's labels as event `source.labels` when it creates the ticket; facts read them
+  from there.
 - Landing gate: unchanged. `max_cycles`: may be lowered per template; the cap still lives in `Store.move()`.
 - WAIT / `needs-owner`: budget exhaustion → `needs-owner`; run/day caps → exit 3 with tickets untouched.
 - Security: facts come from the triager (a read-only role) and labels gated by `trust_labels`; requester text never
@@ -1887,7 +1898,8 @@ flowchart LR
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
     class AGENT,BOARD,CLI,GROUPS,LAND,ORCH,PROTO,ROLES,RT,STATE available
-    class BUDGET,JEV,MOS,P4_1,P4_2,P4_3,P4_4,SKILLS designed
+    class BUDGET,JEV progress
+    class MOS,P4_1,P4_2,P4_3,P4_4,SKILLS designed
     %% factory-status:end
 ```
 
