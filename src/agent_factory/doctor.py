@@ -258,6 +258,28 @@ def check_budget(cfg: Any) -> list[Check]:
     ]
 
 
+def check_jev(cfg: Any) -> list[Check]:
+    """List every JEV decision that can fall back, and why (6.9.1): a table without a catch-all, or a tie rule."""
+    from agent_factory.ext import engine, jev
+
+    if not jev.enabled(cfg):
+        return []
+    gaps = []
+    for name, table in sorted(engine.resolve(cfg).items()):
+        if table.semantics == "union":
+            continue
+        reasons = []
+        if not any(not rule.when for rule in table.rules):
+            reasons.append("no catch-all")
+        if table.semantics == "most-specific" and table.tie == "fallback":
+            reasons.append('tie = "fallback"')
+        if reasons:
+            gaps.append(f"{name} ({', '.join(reasons)}; fallback {table.fallback})")
+    if not gaps:
+        return [_ok("jev rules", "every decision is settled by a rule: zero fallback calls")]
+    return [_warn("jev rules", "can fall back: " + "; ".join(gaps))]
+
+
 def check_shell(cfg: Any) -> Check:
     shell = resolve_shell(getattr(cfg, "shell", None))
     if shell:
@@ -431,6 +453,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_runtimes(cfg)
         checks += check_groups(cfg)
         checks += check_budget(cfg)
+        checks += check_jev(cfg)
         checks.append(check_shell(cfg))
         if run_checks:
             checks += run_verify_checks(cfg)

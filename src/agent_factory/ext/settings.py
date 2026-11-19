@@ -702,6 +702,10 @@ def _when(reader: Reader, when: Any, where: str, vocabularies: dict[str, tuple[s
 
 
 def _when_vocabularies(ctx: _Context, templates: dict[str, Template]) -> dict[str, tuple[str, ...]]:
+    return when_vocabularies(ctx.roles, tuple(templates))
+
+
+def when_vocabularies(roles: tuple[str, ...], templates: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
     """Fixed vocabularies of the `when` keys that have one; globs, labels, headings and keywords are free text."""
     return {
         "surfaces": vocab.SURFACES,
@@ -711,12 +715,17 @@ def _when_vocabularies(ctx: _Context, templates: dict[str, Template]) -> dict[st
         "failure_class": vocab.FAILURE_CLASSES,
         "outcome": vocab.ATTEMPT_OUTCOMES,
         "phase": vocab.PHASES,
-        "role": ctx.roles,
+        "role": roles,
         "signer_verdict": vocab.SIGNER_VERDICTS,
         "review": vocab.REVIEW_TRIGGERS,
         "signoff": vocab.SIGNOFF_MODES,
-        "template": tuple(templates),
+        "template": templates,
     }
+
+
+def parse_decision(reader: Reader, decision: str, raw: Any, vocabularies: dict[str, tuple[str, ...]]) -> DecisionTable:
+    """Validate one `[jev.decisions.<id>]` table (also used for the built-in tables in `jev_rules.toml`)."""
+    return _decision(reader, decision, raw, vocabularies)
 
 
 def _decision(reader: Reader, decision: str, raw: Any, vocabularies: dict[str, tuple[str, ...]]) -> DecisionTable:

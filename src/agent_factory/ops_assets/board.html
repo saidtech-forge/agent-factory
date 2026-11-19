@@ -27,7 +27,9 @@
   th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--dim); font-weight:normal; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
-  #runtimes, #groups { padding:0 12px 16px; }
+  #runtimes, #groups, #jev { padding:0 12px 16px; }
+  .route { color:var(--accent); } .bar { display:inline-block; height:6px; background:var(--line); width:80px; vertical-align:middle; }
+  .bar > span { display:block; height:6px; background:var(--accent); }
 </style>
 </head>
 <body>
@@ -44,6 +46,7 @@
 <section id="detail"></section>
 <section id="runtimes"></section>
 <section id="groups"></section>
+<section id="jev"></section>
 <script>
 "use strict";
 const WAITING = new Set(["needs-input", "needs-owner"]);
@@ -70,6 +73,22 @@ function secs(s) {
 }
 function money(v) { return v === null || v === undefined ? "-" : "$" + Number(v).toFixed(2); }
 function outcomeClass(o) { return o === "ok" ? "ok" : (o ? "bad" : ""); }
+function bar(used, limit) {
+  const share = limit ? Math.min(1, (used || 0) / limit) : 0;
+  return el("span", { class: "bar", title: (used ?? 0) + " of " + (limit ?? "-") }, el("span", { style: "width:" + Math.round(share * 100) + "%" }));
+}
+function routeLine(t) {
+  if (!t.route) return null;
+  const up = t.route.upgraded ? " · upgraded " + t.route.upgrades.join(", ") : "";
+  return el("div", { class: "meta" }, el("span", { class: "route" }, "route " + t.route.template), " (" + t.route.source + ")" + up);
+}
+function budgetLine(t) {
+  const b = t.budget;
+  if (!b || b.usd_limit === null || b.usd_limit === undefined) return null;
+  const unpriced = b.unpriced_attempts ? " · " + b.unpriced_attempts + " unpriced" : "";
+  return el("div", { class: "meta" }, "budget ", bar(b.usd, b.usd_limit), " " + money(b.usd) + " of " + money(b.usd_limit) +
+    " · ", bar(b.attempts, b.attempts_limit), " " + b.attempts + " of " + (b.attempts_limit ?? "-") + " attempts" + unpriced);
+}
 function table(headers, rows) {
   return el("table", {}, el("tr", {}, ...headers.map(h => el("th", {}, h))),
     ...rows.map(r => el("tr", {}, ...r.map(c => c instanceof Node ? el("td", {}, c) : el("td", {}, c ?? "-")))));
@@ -87,6 +106,13 @@ function renderDetail(ticket) {
     " · source " + (ticket.source || "-") + ":" + (ticket.source_ref || "-")));
   if (ticket.note) box.append(el("div", { class: "warn" }, "note: " + ticket.note));
   if (ticket.next_check_at) box.append(el("div", { class: "meta" }, "next check " + ticket.next_check_at));
+  if (ticket.route) box.append(routeLine(ticket));
+  if (ticket.budget) box.append(budgetLine(ticket));
+  if ((ticket.decisions || []).length) {
+    box.append(el("h3", {}, "JEV decisions"));
+    box.append(table(["decision", "value", "rule", "by"], ticket.decisions.map(d => [d.decision, d.value, d.rule_id || "-",
+      el("span", { class: d.by === "rule" ? "ok" : "warn" }, d.by)])));
+  }
   box.append(el("h3", {}, "Verdicts"));
   box.append(ticket.verdicts.length ? table(["artifact", "verdict"], ticket.verdicts.map(v => [v.artifact, v.verdict])) : el("div", { class: "empty" }, "no artifacts yet"));
   box.append(el("h3", {}, "Attempts"));
@@ -118,6 +144,7 @@ function render(data) {
         onclick: () => { selected = selected === t.id ? null : t.id; render(lastData); } },
         el("div", {}, el("span", { class: "id" }, t.id), " ", t.title),
         el("div", { class: "meta" }, "cycle " + (t.cycle ?? "-") + " · " + t.attempts.length + " attempts · " + secs(t.duration_s) + " · " + money(t.cost_usd)),
+        routeLine(t), budgetLine(t),
         last ? el("div", { class: "meta" }, "last: " + last.role + " on " + last.runtime + (last.model ? "/" + last.model : "")) : null));
     }
     lanes.append(box);
@@ -136,6 +163,16 @@ function render(data) {
         el("span", { class: g.state === "ok" ? "" : "bad" }, g.state), g.failure_class || "-", g.until || "-",
         g.attempts_7d, money(g.cost_usd_7d)]))
       : el("div", { class: "empty" }, "no agent groups configured"));
+  const jv = document.getElementById("jev");
+  const windows = (data.jev && data.jev.windows) || {};
+  const pct = v => Math.round((v || 0) * 100) + "%";
+  jv.replaceChildren(el("h3", {}, "JEV decisions"));
+  for (const [name, w] of Object.entries(windows)) {
+    jv.append(el("div", { class: "meta" }, "last " + name + ": " + w.needs_owner + " sent to needs-owner · fallback cost " + money(w.fallback_cost_usd)));
+    jv.append(w.decisions.length ? table(["decision", "total", "by rule", "fallback", "default", "needs-owner", "fallback cost"],
+      w.decisions.map(d => [d.decision, d.total, pct(d.rule_share), pct(d.fallback_share), pct(d.default_share), d.needs_owner, money(d.fallback_cost_usd)]))
+      : el("div", { class: "empty" }, "no decisions recorded"));
+  }
 }
 
 async function refresh() {

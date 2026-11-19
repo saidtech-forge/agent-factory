@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from agent_factory import roles
-from agent_factory.ext import budget, groups, jev
+from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext.protocols import Member, SkillRecord
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
 from agent_factory.state import from_iso, to_iso, utcnow
@@ -131,6 +132,7 @@ def _run_group(
         sticky = done[-1].get("member") if done else None
     tried: list[str] = []
     used = [0]  # validity attempts used by this step, shared by every member (infra failures do not count)
+    decides = _decides_failures(cfg, role)
     while True:
         now = utcnow()
         selection = groups.select_member(
@@ -177,6 +179,9 @@ def _run_group(
                 "skipped": skipped,
             },
         )
+        if decides:
+            facts = {"group": group.name, "role": role, "weight": weight, "skipped": skipped}
+            engine.record_only(store, ticket, "member", chosen.name, f"member.{selection.policy}", facts)
         settings = roles.RoleSettings(role, chosen.runtime, chosen.model, chosen.profile, timeout_s)
         outcome, detail, failure, attempt_id = _attempt_slot(
             cfg, store, ticket, role, cycle, settings, chosen, used, True, cursor_role=role, seat=seat, call=call
@@ -184,7 +189,15 @@ def _run_group(
         if failure is None:
             return outcome, detail
         # the cooldown starts when the failed attempt ended, however long the invocation ran
-        state, until = groups.cooldown(failure, utcnow(), cfg.group_policy)
+        ended = utcnow()
+        if decides and failure.failure_class != "auth":
+            consecutive = engine.consecutive_failures(store, chosen.name, failure.failure_class)
+            inputs = {"failure_class": failure.failure_class, "phase": ticket.phase, "attempt": consecutive}
+            wait = engine.decide(cfg, store, ticket, "wait-backoff", inputs, cycle=cycle)
+            value = wait.value or "fixed"
+            state, until = groups.COOLING, engine.backoff_until(value, failure, ended, cfg.group_policy, consecutive)
+        else:
+            state, until = groups.cooldown(failure, ended, cfg.group_policy)
         store.set_member_health(chosen.name, group.name, state, failure.failure_class, until, attempt_id, ticket.id)
         store.event(
             ticket.id,
@@ -192,6 +205,52 @@ def _run_group(
             {"role": role, "group": group.name, "from": chosen.name, "failure_class": failure.failure_class},
         )
         tried.append(chosen.name)
+        if decides:
+            decided = _infra_action(cfg, store, ticket, role, cycle, group, weight, implementer, tried, used, failure)
+            if decided is not None:
+                return decided
+
+
+def _decides_failures(cfg: Any, role: str) -> bool:
+    """With JEV on, failures are settled by the `failure-action` table (6.9.1). The router and the skill ranker are
+    excluded: their own failures already end in the strict default without a retry (6.9.4)."""
+    return jev.enabled(cfg) and role not in ("router", "skill-ranker")
+
+
+def _infra_action(
+    cfg: Any,
+    store: Any,
+    ticket: Any,
+    role: str,
+    cycle: int,
+    group: Any,
+    weight: str,
+    implementer: groups.Identity | None,
+    tried: list[str],
+    used: list[int],
+    failure: groups.Failure,
+) -> tuple[str, str] | None:
+    """`failure-action` after an infra failure: None to try the next member, else the step's (outcome, detail)."""
+    now = utcnow()
+    probe = groups.select_member(
+        cfg, group, role, weight, store.member_health(), now, implementer=implementer, exclude=tried
+    )
+    healthy = 1 if probe.member is not None and len(tried) <= group.max_fallbacks else 0
+    inputs = engine.failure_inputs(cfg, store, ticket, role, "infra", used[0], failure.failure_class, healthy)
+    action = engine.decide(cfg, store, ticket, "failure-action", inputs, cycle=cycle)
+    if action.value == "next-member" and healthy:
+        return None
+    if action.value == "wait":
+        health = store.member_health()
+        waits = [from_iso(health[name]["until"]) for name in tried if (health.get(name) or {}).get("until")]
+        moment = probe.wait_until or (min(waits) if waits else now + timedelta(minutes=engine.FIXED_WAIT_MINUTES))
+        until = to_iso(moment)
+        store.event(ticket.id, "group.wait", {"role": role, "group": group.name, "until": until, "skipped": []})
+        return "wait", until
+    reason = f"{group.name}: {failure.failure_class} failure; failure-action {action.value or 'needs-owner'}"
+    reason += f" (rule {action.rule_id})" if action.rule_id else f" (by {action.decided_by})"
+    store.event(ticket.id, "group.unavailable", {"role": role, "group": group.name, "reason": reason, "skipped": []})
+    return "no-member", reason
 
 
 def _log_text(path: Path) -> str:
@@ -309,7 +368,13 @@ def _attempt_slot(
         if outcome == "ok":
             write_artifact(store, ticket.id, artifact, result.final_text)
             return "ok", detail, None, attempt_id
-        if outcome == "violation":
+        if _decides_failures(cfg, role):
+            # retry, or end the step (needs-owner); a violation's first rule is always needs-owner (6.9.2)
+            inputs = engine.failure_inputs(cfg, store, ticket, role, outcome, used[0], None, 0)
+            action = engine.decide(cfg, store, ticket, "failure-action", inputs, cycle=cycle)
+            if action.value != "retry":
+                break
+        elif outcome == "violation":
             break
         if outcome == "invalid":
             prompt = base_prompt + roles.retry_note(detail, role)
