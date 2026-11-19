@@ -57,6 +57,7 @@ def run_role(
     skills: Sequence[SkillRecord] | None = None,
     implementer: groups.Identity | None = None,
     weight: str | None = None,
+    seat: str | None = None,
 ) -> tuple[str, str]:
     """Return (outcome, verdict). On failure the second element carries the reason instead of a verdict.
 
@@ -68,18 +69,24 @@ def run_role(
     task weight.
 
     `member` runs the role on one given member, and an explicit `settings` on that runtime, both without fallback.
-    `skills` is the extension point for skill delivery (task S3); until then it must be empty.
+    `skills` is the extension point for skill delivery (task S3); until then it must be empty. A `council` role needs
+    its `seat` id (`<persona>` or `advisory<k>-<persona>`): it names the ballot artifact, and the ballot must carry
+    that seat's persona.
     """
     if skills:
         raise ValueError("skill delivery arrives with task S3; run_role accepts no skills yet")
+    if role == "council" and not seat:
+        raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
     group = groups.role_group(cfg, role) if member is None and settings is None else None
     if group is None:
         settings = settings or roles.role_settings(cfg, role)
         if member is not None:
             settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
-        outcome, detail, _failure, _ = _attempt_slot(cfg, store, ticket, role, cycle, settings, member, [0], False)
+        outcome, detail, _failure, _ = _attempt_slot(
+            cfg, store, ticket, role, cycle, settings, member, [0], False, seat=seat
+        )
         return outcome, detail
-    return _run_group(cfg, store, ticket, role, cycle, group, implementer, weight)
+    return _run_group(cfg, store, ticket, role, cycle, group, implementer, weight, seat)
 
 
 def _run_group(
@@ -91,6 +98,7 @@ def _run_group(
     group: Any,
     implementer: groups.Identity | None,
     weight: str | None,
+    seat: str | None,
 ) -> tuple[str, str]:
     weight = weight or groups.task_weight(cfg, role, ticket)
     timeout_s = roles.role_settings(cfg, role).timeout_s
@@ -138,7 +146,7 @@ def _run_group(
         )
         settings = roles.RoleSettings(role, chosen.runtime, chosen.model, chosen.profile, timeout_s)
         outcome, detail, failure, attempt_id = _attempt_slot(
-            cfg, store, ticket, role, cycle, settings, chosen, used, True, cursor_role=role
+            cfg, store, ticket, role, cycle, settings, chosen, used, True, cursor_role=role, seat=seat
         )
         if failure is None:
             return outcome, detail
@@ -167,8 +175,11 @@ def _attempt_slot(
     used: list[int],
     classify: bool,
     cursor_role: str | None = None,
+    seat: str | None = None,
 ) -> tuple[str, str, groups.Failure | None, int | None]:
     """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
+    context = {"persona": roles.seat_persona(seat)} if role == "council" and seat else None
+    artifact = roles.artifact_name(role, cycle, seat=seat) if role == "council" else roles.artifact_name(role, cycle)
     recorded = {"member": member.name, "group_name": member.group or None} if member is not None else {}
     if cursor_role and member is not None:
         recorded["cursor_role"] = cursor_role
@@ -210,7 +221,7 @@ def _attempt_slot(
             elif result.exit_code != 0:
                 outcome, detail = "invalid", f"{runtime.name} exited with {result.exit_code}"
             else:
-                ok, verdict = roles.validate_artifact(role, result.final_text)
+                ok, verdict = roles.validate_artifact(role, result.final_text, context)
                 outcome, detail = ("ok", verdict) if ok else ("invalid", verdict)
         store.finish_attempt(
             attempt_id, result.exit_code, outcome, result.usage,
@@ -236,7 +247,7 @@ def _attempt_slot(
         if failure is not None:
             return outcome, detail, failure, attempt_id
         if outcome == "ok":
-            write_artifact(store, ticket.id, roles.artifact_name(role, cycle), result.final_text)
+            write_artifact(store, ticket.id, artifact, result.final_text)
             return "ok", detail, None, attempt_id
         if outcome == "violation":
             break

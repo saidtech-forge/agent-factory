@@ -209,6 +209,12 @@ def triage_fields(text: str) -> tuple[str | None, list[str]]:
     return fields.get("risk"), surfaces
 
 
+def seat_persona(seat: str) -> str:
+    """Persona of a council seat id: `qa-lead` -> `qa-lead`, `advisory2-qa-lead` -> `qa-lead`."""
+    match = re.match(r"^advisory[1-9]-(.+)$", seat)
+    return match.group(1) if match else seat
+
+
 def artifact_name(role: str, cycle: int, seat: str | None = None) -> str:
     """Artifact file of a role. A council ballot is per seat (`<persona>` or `advisory<k>-<persona>`)."""
     if role == "council":

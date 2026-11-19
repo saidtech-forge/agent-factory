@@ -155,6 +155,32 @@ def test_router_runs_read_only_through_run_role(claude_project, monkeypatch):
     assert "ROUTE carries `template=`, ROSTER `picks=`, DECIDE `value=`" in prompt
 
 
+@pytest.mark.parametrize("seat", ["db-engineer", "advisory1-db-engineer"])
+def test_a_council_seat_runs_through_run_role_and_writes_its_ballot(claude_project, monkeypatch, seat):
+    cfg, store, ticket, calls = claude_project
+    ballot = "VERDICT: ESCALATE persona=db-engineer scope=data\n\nReason: the migration locks every row."
+    monkeypatch.setenv("FAKE_AGENT_REPLY", ballot)
+    assert agent.run_role(cfg, store, ticket, "council", 1, seat=seat) == ("ok", "ESCALATE")
+    assert (Path(store.artifact_dir(ticket.id)) / f"council-1-{seat}.md").read_text(encoding="utf-8").startswith(ballot)
+    read_only_args = agent.get_runtime(cfg, "claude").capability_args(READ_ONLY)
+    assert all(arg in calls()[0]["argv"] for arg in read_only_args)
+
+
+def test_a_council_ballot_for_another_persona_is_invalid(claude_project, monkeypatch):
+    cfg, store, ticket, _ = claude_project
+    monkeypatch.setenv("FAKE_AGENT_REPLY", "VERDICT: APPROVE persona=qa-lead\n\nFine.")
+    outcome, reason = agent.run_role(cfg, store, ticket, "council", 1, seat="db-engineer")
+    assert outcome == "invalid" and "not this seat's persona db-engineer" in reason
+    assert not (Path(store.artifact_dir(ticket.id)) / "council-1-db-engineer.md").exists()
+
+
+def test_a_council_role_without_a_seat_is_refused_before_any_attempt(claude_project):
+    cfg, store, ticket, _ = claude_project
+    with pytest.raises(ValueError, match="seat"):
+        agent.run_role(cfg, store, ticket, "council", 1)
+    assert store.attempts(ticket.id) == []
+
+
 def _design_ballots() -> list[str]:
     blocks = re.findall(r"```\n(VERDICT: [A-Z]+ persona=.*?)```", DESIGN.read_text(encoding="utf-8"), re.S)
     assert len(blocks) == 3
