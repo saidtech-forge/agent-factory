@@ -677,6 +677,10 @@ def test_report_proposes_rules_that_turn_the_inputs_into_rule_decisions(tmp_path
         assert all(out is not None and out.decided_by == "rule" for out in replayed)
         explained = engine.explain(cfg, store, ticket.id)
         assert explained[0]["decided_by"] == "default" and explained[0]["matching_rules"] == []
+        again = engine.proposals(pasted, store, 30)  # the same undecided rows, after the owner adopted the rule
+        assert again == []  # already represented in the configured rules: not proposed twice
+        assert engine.report_toml(pasted, again, 30) == ""
+        parse_config(tmp_path, engine.report_toml(pasted, items, 30))  # stale proposals: no duplicate rule id
     assert config.read_text(encoding="utf-8") == text  # report and explain never write config
 
 

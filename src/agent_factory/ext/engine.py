@@ -927,6 +927,8 @@ def proposals(cfg: Any, store: Any, since_days: int, decision: str | None = None
             then_text = as_text(table.default)
         then = from_text(table, then_text)
         digest = hashlib.sha256(f"{name}|{text}".encode()).hexdigest()[:4]
+        if _adopted(table, f"proposed.{name}.{digest}", when):
+            continue  # the owner already pasted this rule: proposing it again would repeat its id
         out.append(
             {
                 "decision": name,
@@ -942,6 +944,15 @@ def proposals(cfg: Any, store: Any, since_days: int, decision: str | None = None
     return out
 
 
+def _adopted(table: DecisionTable, rule_id: str, when: Mapping[str, Any]) -> bool:
+    """A proposal the configured table already holds: the same rule id, or a rule with the same `when`."""
+    normal = json.dumps(when, sort_keys=True, default=dict)
+    return any(
+        rule.id == rule_id or (rule.when and json.dumps(dict(rule.when), sort_keys=True, default=dict) == normal)
+        for rule in table.rules
+    )
+
+
 def report_toml(cfg: Any, items: Sequence[Mapping[str, Any]], since_days: int) -> str:
     """Complete, pasteable tables: a low-impact (or failure-action) table replaces the built-in one, so it is printed
     whole with the proposals before its catch-all; an additive safety table prints only the project's own rules plus
@@ -951,7 +962,8 @@ def report_toml(cfg: Any, items: Sequence[Mapping[str, Any]], since_days: int) -
     lines: list[str] = []
     for name in sorted({item["decision"] for item in items}):
         table = tables[name]
-        mine = [item for item in items if item["decision"] == name]
+        existing_ids = {rule.id for rule in table.rules}
+        mine = [item for item in items if item["decision"] == name and item["id"] not in existing_ids]
         additive = table.impact == "safety" and table.semantics in ("strictest", "union")
         existing = (
             list(project[name].rules) if additive and name in project else ([] if additive else list(table.rules))
