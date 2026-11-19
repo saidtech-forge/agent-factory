@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import secrets
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_factory.ext.settings import SkillsSettings
+from agent_factory.roles import runtime_identity, skills_section
 
 MAX_FILE_BYTES = 256 * 1024
 SCORE_PIN, SCORE_MAP = 100, 40
@@ -246,8 +248,9 @@ def _skill_files(root: Path, warnings: list[str], source: str) -> list[Path]:
 
 
 def read_skill(path: Path, root: Path) -> tuple[bytes | None, str]:
-    """Raw bytes of a skill file, or (None, reason) when it may not be indexed or delivered."""
-    if path.is_symlink() and not _inside(path, root):
+    """Raw bytes of a skill file, or (None, reason) when it may not be indexed or delivered. Containment is checked
+    on the resolved path every time, so a file or any parent folder replaced by a link after indexing is refused."""
+    if not _inside(path, root):
         return None, "links outside the source root"
     try:
         size = path.stat().st_size
@@ -319,11 +322,14 @@ def scan(cfg: Any) -> Scan:
 
 
 def from_rows(cfg: Any, rows: Sequence[Mapping[str, Any]]) -> list[Skill]:
-    """Index rows back to skills, with the trust the config gives each source now."""
+    """Index rows back to skills, with the trust the config gives each source now; rows of a source no longer in
+    `[skills] sources` are left out until the next scan drops them."""
     settings = settings_of(cfg)
     out = []
     for row in rows:
         source = settings.source.get(row["source"])
+        if source is None or row["source"] not in settings.sources:
+            continue
         out.append(
             Skill(
                 name=row["name"],
@@ -333,7 +339,7 @@ def from_rows(cfg: Any, rows: Sequence[Mapping[str, Any]]) -> list[Skill]:
                 sha256=row["sha256"],
                 size=int(row.get("size") or 0),
                 mtime=row.get("mtime") or "",
-                trust=source.trust if source is not None else "reference",
+                trust=source.trust,
                 tags=tuple(json.loads(row.get("tags") or "[]")),
                 related=tuple(json.loads(row.get("related") or "[]")),
                 shadowed_by=row.get("shadowed_by"),
@@ -669,8 +675,8 @@ def _load(cfg: Any, ranking: Ranking, settings: SkillsSettings, lock: Lock) -> t
     chosen, dropped = [], []
     for position, scored in enumerate(ranking.chosen, 1):
         skill = scored.skill
-        root = source_root(cfg, skill.source) or Path(skill.path).parent
-        data, reason = read_skill(Path(skill.path), root)
+        root = source_root(cfg, skill.source)
+        data, reason = read_skill(Path(skill.path), root) if root else (None, "its source is no longer configured")
         if data is None:
             dropped.append((skill.name, reason))
             continue
@@ -832,8 +838,6 @@ class DeliveryPlan:
 def native_hermes(cfg: Any, runtime: str, profile: str | None) -> bool:
     """Hermes `--skills` only when `[runtimes.<name>] native_skills = true` on a Hermes adapter and no profile: the
     `hermes` source indexes the default Hermes home, and an unknown name makes Hermes exit 1 (`unknown_skill`)."""
-    from agent_factory.roles import runtime_identity
-
     overrides = (getattr(cfg, "runtimes", None) or {}).get(runtime) or {}
     configured = settings_of(cfg).source.get("hermes")
     default_home = configured is None or not configured.path
@@ -856,7 +860,8 @@ def plan_delivery(cfg: Any, selection: Selection | None, runtime: str, profile: 
     for c in selection.chosen:
         common = {"name": c.name, "source": c.source, "trust": c.trust, "sha256": c.sha256, "rank": c.rank,
                   "score": c.score}  # fmt: skip
-        if native and c.source == "hermes":
+        if native and c.source == "hermes" and c.trust == "instructions":
+            # a reference skill stays fenced data in the prompt: preloading it would make it an instruction
             out.append(Delivered(**common, delivery=DELIVERY_NATIVE))
             continue
         if budget <= 0:
@@ -871,12 +876,10 @@ def plan_delivery(cfg: Any, selection: Selection | None, runtime: str, profile: 
 
 
 def skills_file_text(plan: DeliveryPlan) -> str:
-    """The `{skills_file}` content for a command runtime: the same skills the prompt carries, plain markdown."""
-    parts = []
-    for d in plan.skills:
-        if d.delivery != DELIVERY_NATIVE:
-            parts.append(f"# Skill: {d.name} (source {d.source}, {d.trust})\n\n{d.body}\n")
-    return "\n".join(parts)
+    """The `{skills_file}` content for a command runtime: the prompt's skills, rendered the same way (reference
+    skills fenced as data with their own nonce), so the file is no second, unfenced channel."""
+    lines = skills_section([d for d in plan.skills if d.delivery != DELIVERY_NATIVE], secrets.token_hex(6))
+    return "\n".join(lines).strip() + "\n"
 
 
 # ---------------------------------------------------------------------------------------------------------------

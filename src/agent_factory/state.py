@@ -728,8 +728,8 @@ class Store:
         with self._tx() as db:
             db.execute("DELETE FROM skills_index")
             db.executemany(
-                f"INSERT INTO skills_index ({', '.join(self._SKILL_COLUMNS)}, indexed_at)"
-                f" VALUES ({', '.join('?' * (len(self._SKILL_COLUMNS) + 1))})",
+                "INSERT INTO skills_index (name, source, path, description, tags, related, sha256, size, mtime,"
+                " shadowed_by, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [tuple(row.get(c) for c in self._SKILL_COLUMNS) + (stamp,) for row in rows],
             )
             self._log(db, None, "skills.indexed", data)
