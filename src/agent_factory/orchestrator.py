@@ -28,6 +28,7 @@ from typing import Any
 from agent_factory import agent, connectors, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev
 from agent_factory.ext import skills as skill_search
+from agent_factory.ext.protocols import Ballot, CouncilOutcome
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -749,6 +750,46 @@ class Orchestrator:
             return self.advance_to(store, ticket, "land", note="signed off", next_check_at=None)
         return self.signer_escalated(store, ticket)
 
+    def mirror_council(self, store: Any, ticket: Any) -> None:
+        """9.5: queue a decided council for the Mahmoud OS mirror (write-only, delivered by the next connector
+        pass); every seat's last-round ballot, with the member's runtime:model[:profile] and the ballot text."""
+        if self.connector is None:
+            return
+        event = store.last_event(ticket.id, "council.result")
+        data = (event or {}).get("data") or {}
+        if data.get("status") != council_run.DECIDED:
+            return
+        sitting = council_run.Sitting(int(data["cycle"]), int(data.get("sitting", 1)))
+        latest: dict[str, dict[str, Any]] = {}
+        for row in store.council_seats(ticket.id):
+            number, seat = council_run.split_seat(row["seat"])
+            if row["cycle"] == sitting.cycle and number == sitting.number:
+                if seat not in latest or row["round"] >= latest[seat]["round"]:
+                    latest[seat] = row
+        folder = Path(store.artifact_dir(ticket.id))
+        ballots = []
+        for seat, row in latest.items():
+            name = f"{sitting.prefix}{'r2-' if row['round'] == 2 else ''}{seat}"
+            path = folder / roles.artifact_name("council", sitting.cycle, seat=name)
+            ballots.append(
+                Ballot(
+                    seat=seat,
+                    persona=row["persona"],
+                    verdict=row["verdict"] or "ABSENT",
+                    scope=tuple(filter(None, (row.get("scope") or "").split(","))),
+                    advisory=bool(row["advisory"]),
+                    member=":".join(filter(None, (row.get("runtime"), row.get("model"), row.get("profile")))),
+                    text=path.read_text(encoding="utf-8") if path.is_file() else "",
+                )
+            )
+        outcome = CouncilOutcome(
+            str(data.get("outcome")), dict(data.get("tally") or {}), tuple(data.get("dissent") or ())
+        )
+        key = f"{sitting.tag}-e{event['id']}"
+        self.connector_pass(
+            "council-mirror", lambda: self.connector.mirror_council(store, ticket, outcome, ballots, key)
+        )
+
     def sit(self, store: Any, ticket: Any, request: Any) -> None:
         """Convene (or resume) the council and apply its outcome through the existing transitions (7.4, 7.5)."""
         result = council_run.convene(self.cfg, self.store, ticket, request, self.changed_paths(ticket))
@@ -766,6 +807,8 @@ class Orchestrator:
             return self.needs_owner(store, ticket, f"{before}{what}: {result.reason}")
         if result.status == "violation":
             return self.needs_owner(store, ticket, f"{before}council seat attempt failed (violation): {result.reason}")
+        if result.fresh:
+            self.mirror_council(store, ticket)
         if result.fresh and result.dissent and self.cfg.council.post_dissent and ticket.pr:
             try:
                 self.gh().comment(int(ticket.pr), result.dissent)

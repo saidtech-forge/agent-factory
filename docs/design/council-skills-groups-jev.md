@@ -1949,7 +1949,8 @@ made while building, all within 9.2-9.7:
   as `connector.allowance-unknown {ledger_id, units, invocation_id}`, listed by `forge connector status` and counted
   on the board, for the owner to release in Mahmoud OS; the ticket continues on the local meters.
 - **Council mirror.** `MahmoudOS.mirror_council(store, ticket, outcome, ballots, key)` queues the 9.5 sequence (at most
-  12 seats, ballots carry `Ballot.text`). Nothing calls it yet: the council step arrives with P4.6 and calls it there.
+  12 seats, ballots carry `Ballot.text`). The council step (`Orchestrator.sit`) calls it after every fresh decided
+  sitting with each seat's last-round ballot artifact and `runtime:model[:profile]`; the next pass delivers it.
 - **Contract.** `tests/fixtures/mahmoud_os/openapi.json` vendors exactly the `OPERATIONS` and their schemas from
   Mahmoud OS `6cdf8e8` (`python scripts/refresh_mos_openapi.py --mos-repo <checkout>` or `--source <file|url>`;
   `--check` reports drift). The stub API in `tests/fixtures/mos_stub.py` validates every request and response against

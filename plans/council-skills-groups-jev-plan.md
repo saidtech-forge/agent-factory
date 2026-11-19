@@ -2,9 +2,8 @@
 # Plan: Council, Skill search, Agent groups and JEV routing
 
 Design: [docs/design/council-skills-groups-jev.md](../docs/design/council-skills-groups-jev.md) (section 11 holds the
-same plan with full acceptance tests). Status: in progress; phase 0 (P0.1-P0.6), phase 1 (G1-G6), phase 2
-(S1-S6), JEV (J1-J12) and the Mahmoud OS connector (M1-M6) built; J9's `roster` record arrives with the council
-roster (P4.2), and the council step calls the connector's council mirror once P4.6 lands. Live status per
+same plan with full acceptance tests). Status: built; phase 0 (P0.1-P0.6), phase 1 (G1-G6), phase 2
+(S1-S6), JEV (J1-J12), the council (P4.1-P4.9) and the Mahmoud OS connector (M1-M6). Live status per
 task:
 [docs/assets/factory-status.toml](../docs/assets/factory-status.toml).
 

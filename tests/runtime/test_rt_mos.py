@@ -182,6 +182,37 @@ def test_decisions_never_act_while_the_connector_is_disabled(project, stub):
     assert store.get(ticket.id).phase == "needs-owner" and len(stub.requests) == seen
 
 
+# ---------------------------------------------------------------- M4: the council step mirrors its sitting
+
+
+def test_a_council_sitting_is_mirrored_to_mahmoud_os(project, stub):
+    from test_rt_council import COUNCIL, HIGH_DATA
+    from test_rt_council import config_text as council_config
+
+    text = council_config(project, {"triager": [HIGH_DATA], "implementer": [GOOD]}, COUNCIL + connector(stub.url, stub))
+    cfg = parse_config(project, text)
+    store = make_deps(3).Store(project)
+    ticket = store.create_ticket("adhoc", "1", "feat: add a field", BODY)
+    assert Orchestrator(cfg, make_deps(3), 1, None).run(once=False) == EXIT_DONE
+    assert store.get(ticket.id).phase == "landed"
+    [council] = stub.councils.values()
+    create = stub.calls("council.create")[0]["body"]
+    assert create["mode"] == "perspectives" and create["question"] == f"{ticket.id}: feat: add a field"
+    personas = {seat["label"] for seat in create["seats"]}
+    assert personas == {row["persona"] for row in store.council_seats(ticket.id)}
+    assert {seat["model"] for seat in create["seats"]} == {"seat"}  # one member and model route for every seat
+    assert council["stage"] == "complete" and council["status"] == "completed"
+    assert all(seat["opinion"].startswith("VERDICT: APPROVE") for seat in council["seats"])
+    assert council["synthesis"].startswith("Outcome: APPROVE\nTally: ")
+    assert base_pending(store) == []
+
+
+def base_pending(store: Store) -> list:
+    from agent_factory.connectors.base import pending
+
+    return pending(store)
+
+
 # ---------------------------------------------------------------- M5: allowance
 
 
