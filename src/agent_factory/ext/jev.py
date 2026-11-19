@@ -557,8 +557,9 @@ def classify(cfg: Any, store: Any, ticket: Any, facts: Facts, choice: Choice) ->
         ticket,
         "router",
         cycle,
+        skills=(),
         extra_prompt=classifier_prompt(cfg, facts, choice.tied),
-        context={"templates": list(choice.tied)},
+        verdict_context={"templates": list(choice.tied)},
         max_attempts=1,
     )
     if outcome == "violation":  # the checkout is no longer trustworthy: never route on as if nothing happened

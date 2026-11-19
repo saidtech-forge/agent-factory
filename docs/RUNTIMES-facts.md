@@ -103,6 +103,28 @@ the ticket worktree and the project checkout); a change fails the attempt as a `
 - stdout/stderr go to files, not pipes, so a chatty agent cannot deadlock the runner; both are kept in the attempt
   log next to the prompt file.
 
+## Skill delivery (verified 2026-11-19, task S3)
+
+Every runtime receives skills as a `## Skills` section of the prompt (instruction-trust skills as text, reference
+skills fenced as data). Two native mechanisms exist; both are opt-in per runtime and were checked with real headless
+calls on this host before being wired in:
+
+- **Hermes `--skills`** (v0.23.0, `-s/--skills SKILLS`, "repeat flag or comma-separate", top level and `chat`).
+  `hermes --usage-file U --in DIR --skills humanizer -z "...was a skill named humanizer preloaded...?"` answered
+  `PRELOADED:yes` and quoted the skill's description; the same call without `--skills` answered `PRELOADED:no`.
+  An unknown name (`--skills no-such-skill-zz9`) exits 1 with `Error: unknown_skill` and no answer, so forge passes
+  only skills indexed from the default Hermes home (`hermes` source, no path override) and only when the attempt uses
+  no `-p` profile (a profile has its own skills folder). Enabled by `[runtimes.<name>] native_skills = true`; those
+  skills are then named in the prompt instead of copied into it.
+- **Claude Code `--disable-slash-commands`** (2.1.302, "Disable all skills"). Asked to list the skills it can invoke
+  through the Skill tool, `claude -p --output-format json --no-session-persistence` listed five user skills; the
+  same call with `--disable-slash-commands` answered `NONE`. Enabled for the implementer (write capability) by
+  `[runtimes.<name>] exclusive_skills = true` (P2, default off), so only the skills forge put into the prompt apply.
+  Read-only roles have no Skill tool anyway (`--tools Read,Grep,Glob`).
+- Codex CLI 0.163.0 (`codex exec --help`) and OpenCode 1.19.6 (`opencode run --help`) have no skill flag: prompt
+  include only. A `command` runtime may take the same skills as a file through the `{skills_file}` placeholder; the
+  file is written next to the prompt file under `.forge/state/`, never into the worktree.
+
 ## Hermetic runs (found in the sandbox e2e)
 
 - `codex exec` loads `~/.codex/config.toml`, including MCP servers that run outside the sandbox. A user-level Serena

@@ -108,13 +108,13 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <rect x="1310" y="98" width="51" height="14" rx="7" fill="#10b981"/>
 <text x="1335.5" y="108.1" class="bt" text-anchor="middle" style="font-size:8.5px">available</text>
 <text x="1361" y="124" class="xs" text-anchor="end">6/6 tasks</text>
-<rect x="1069" y="136" width="297" height="38" rx="7" class="des"/>
+<rect x="1069" y="136" width="297" height="38" rx="7" class="agent"/>
 <text x="1079" y="152" class="t">Skill search</text>
 <text x="1165" y="152" class="xs">project + user skill folders</text>
 <text x="1079" y="166" class="xs">ranked by code; picks recorded per attempt</text>
-<rect x="1310" y="140" width="51" height="14" rx="7" fill="#94a3b8"/>
-<text x="1335.5" y="150.1" class="bt" text-anchor="middle" style="font-size:8.5px">designed</text>
-<text x="1361" y="166" class="xs" text-anchor="end">0/6 tasks</text>
+<rect x="1310" y="140" width="51" height="14" rx="7" fill="#10b981"/>
+<text x="1335.5" y="150.1" class="bt" text-anchor="middle" style="font-size:8.5px">available</text>
+<text x="1361" y="166" class="xs" text-anchor="end">6/6 tasks</text>
 <path d="M700 182 L700 206" class="ln" marker-end="url(#a)"/>
 <text x="694" y="198" class="xs" text-anchor="end">every ticket runs this lifecycle; the route and team decide who does each step</text>
 <rect x="20" y="210" width="1360" height="270" rx="12" class="box"/>
@@ -304,8 +304,8 @@ text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial,
 <text x="714" y="948" class="s">Trivy · TruffleHog · pip-audit · PR size and commit checks · actions pinned to commit SHAs</text>
 <text x="714" y="968" class="s">Release: tag v* builds wheel + sdist with a changelog · diagrams regenerated and checked in CI</text>
 <text x="714" y="988" class="s">Clean-room: written from the owner's own spec and charter; independent similarity audit</text>
-<text x="714" y="1004" class="s">Plan: 18/45 tasks done · phase 0 6/6 · groups 6/6 · skills 0/6 · JEV 6/12 · Council 0/9 · MOS connector 0/6</text>
-<text x="714" y="1020" class="xs">Next: build JEV, skills, Council, MOS connector</text>
+<text x="714" y="1004" class="s">Plan: 24/45 tasks done · phase 0 6/6 · groups 6/6 · skills 6/6 · JEV 6/12 · Council 0/9 · MOS connector 0/6</text>
+<text x="714" y="1020" class="xs">Next: build JEV, Council, MOS connector</text>
 <g transform="translate(20,1046)">
 <rect x="0" y="0" width="14" height="10" rx="2" class="agent"/>
 <text x="20" y="9" class="xs">AI agent step</text>

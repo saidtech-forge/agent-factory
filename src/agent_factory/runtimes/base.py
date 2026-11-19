@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -51,6 +52,9 @@ class Runtime(Protocol):
         profile: str | None,
         timeout_s: int,
         log_path: Path,
+        *,
+        native_skills: Sequence[str] = (),
+        skills_text: str | None = None,
     ) -> AgentResult: ...
 
 
@@ -315,6 +319,10 @@ class Adapter:
 
     def __init__(self, overrides: dict | None = None):
         self.overrides = dict(overrides or {})
+        # Skill delivery of the current run (design 8.5): names the CLI loads itself, and the skills text a command
+        # template may receive as {skills_file}. Set by run(); adapters are created per attempt (get_runtime).
+        self.native_skills: tuple[str, ...] = ()
+        self.skills_text: str | None = None
 
     # True when the CLI's sandbox cannot write .git, so the tool commits the implementer's changes after READY.
     # `[runtimes.<name>] commit = "agent" | "tool"` overrides the adapter default.
@@ -374,9 +382,13 @@ class Adapter:
         profile: str | None,
         timeout_s: int,
         log_path: Path,
+        *,
+        native_skills: Sequence[str] = (),
+        skills_text: str | None = None,
     ) -> AgentResult:
         if capability not in CAPABILITIES:
             raise ValueError(f"unknown capability {capability!r}")
+        self.native_skills, self.skills_text = tuple(native_skills), skills_text
         exe = self.executable(capability)
         if not exe:
             log_path.parent.mkdir(parents=True, exist_ok=True)
