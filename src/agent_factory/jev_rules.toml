@@ -6,7 +6,8 @@
 #
 # A project overrides a decision with its own [jev.decisions.<id>] table in .forge/config.toml: low-impact tables are
 # replaced wholesale; safety tables with `strictest` or `union` semantics are added to (a project can add scrutiny,
-# never remove it); `failure-action` is replaced but must keep its violation rule first and needs-owner as default.
+# never remove it); `failure-action` is replaced but must stay `first-match`, keep its violation rule first and needs-owner
+# as default.
 # Short forms compile into these tables: [jev.labels] into ticket-type / ticket-size, [council] triggers and appeal
 # into council-needed.
 

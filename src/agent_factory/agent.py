@@ -451,10 +451,10 @@ def _attempt_slot(
             write_artifact(store, ticket.id, artifact, result.final_text)
             return "ok", detail, None, attempt_id
         if _decides_failures(cfg, role):
-            # retry, or end the step (needs-owner); a violation's first rule is always needs-owner (6.9.2)
+            # retry, or end the step (needs-owner); a violation always ends it, whatever the table says (6.9.2)
             inputs = engine.failure_inputs(cfg, store, ticket, role, outcome, used[0], None, 0)
             action = engine.decide(cfg, store, ticket, "failure-action", inputs, cycle=cycle)
-            if action.value != "retry":
+            if outcome == "violation" or action.value != "retry":
                 break
         elif outcome == "violation":
             break

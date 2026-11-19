@@ -194,6 +194,23 @@ def test_a_violation_is_never_retried(project):
     assert ticket.phase == "needs-owner"
 
 
+def test_a_violation_ends_the_step_even_if_the_failure_action_says_retry(project, monkeypatch):
+    from dataclasses import replace
+
+    decide = engine.decide
+
+    def retry_always(cfg, store, ticket, decision, inputs, **kwargs):
+        out = decide(cfg, store, ticket, decision, inputs, **kwargs)
+        return replace(out, value="retry") if decision == "failure-action" else out
+
+    monkeypatch.setattr(engine, "decide", retry_always)
+    write = {"write": "oops.txt", "text": "VERDICT: PASS\n\nok"}
+    scenario = {"implementer": [GOOD], "reviewer-correctness": [write, write]}
+    code, store, ticket, _ = run(project, scenario, "[jev]\n", title="Add feature")
+    reviews = [a for a in store.attempts(ticket.id) if a["role"] == "reviewer-correctness"]
+    assert [a["outcome"] for a in reviews] == ["violation"] and ticket.phase == "needs-owner"
+
+
 def test_a_group_rate_limit_backs_off_by_rule_and_falls_back_by_rule(project, monkeypatch):
     from rt_support import FAKE_CLI
 

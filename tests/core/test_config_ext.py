@@ -438,6 +438,8 @@ def test_failure_action_must_start_with_the_violation_rule(tmp_path):
     )
     assert parse_config(tmp_path, FAILURE + violation + retry).jev.decisions["failure-action"].rules[1].then == "retry"
     assert "must start with" in fails(tmp_path, FAILURE)
+    most_specific = FAILURE.replace('"first-match"', '"most-specific"') + violation + retry
+    assert 'semantics must be "first-match"' in fails(tmp_path, most_specific)  # a later rule could outrank it
     assert "default must be needs-owner" in fails(
         tmp_path, FAILURE.replace('default = "needs-owner"', 'default = "wait"') + violation
     )

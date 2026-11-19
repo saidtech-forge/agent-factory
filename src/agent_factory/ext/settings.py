@@ -808,6 +808,8 @@ def _decision(reader: Reader, decision: str, raw: Any, vocabularies: dict[str, t
                 f" {catch_all.then!r} ({catch_all.id})"
             )
     if decision == "failure-action":
+        if semantics != "first-match":  # any other semantics could let a later rule outrank the violation rule
+            raise reader.fail(f'{where}.semantics must be "first-match"')
         first = rules[0] if rules else None
         if first is None or first.when != {"outcome": ("violation",)} or first.then != "needs-owner":
             raise reader.fail(

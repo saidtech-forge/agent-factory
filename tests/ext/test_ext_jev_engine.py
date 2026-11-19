@@ -285,6 +285,21 @@ def test_council_needed_catch_all_template_appeal_and_monotone(tmp_path):
         assert engine.council_needed(cfg, store, other, []).rule_id == "council.template-both"
 
 
+def test_text_any_rules_see_the_request_keywords(tmp_path):
+    text_rule = '[[jev.decisions.council-needed.rules]]\nid = "council.payments"\nwhen = { text_any = ["payments"] }\n'
+    cfg = parse_config(tmp_path, "[jev]\n[council]\n" + SAFETY_ADD + text_rule + 'then = "council"\n')
+    with Store(tmp_path, max_cycles=3) as store:
+        hit = store.create_ticket("adhoc", "1", "Fix rounding", "Refunds in the Payments module are off by a cent.")
+        miss = store.create_ticket("adhoc", "2", "Fix rounding", "Refunds are off by a cent.")
+        for ticket in (hit, miss):
+            store.update(ticket.id, risk="low", surfaces=[])
+        out = engine.council_needed(cfg, store, hit, ["a.py"])
+        assert (out.value, out.rule_id) == ("council", "council.payments")
+        assert "payments" in store.decisions(hit.id, "council-needed")[-1]["inputs"]["text_any"]  # replayable
+        assert engine.council_needed(cfg, store, miss, ["a.py"]).rule_id == "council.none"
+        assert engine.replay(cfg, store, hit.id)["differences"] == 0
+
+
 @pytest.mark.parametrize(
     ("outcome", "failure_class", "attempt", "healthy", "used", "expected"),
     [
@@ -358,7 +373,8 @@ def test_strict_default_and_needs_owner_modes(tmp_path):
         assert store.decisions(ticket.id)[-1]["decided_by"] == "owner"
 
 
-def test_llm_fallback_refused_over_the_cap_makes_no_call(tmp_path, monkeypatch):
+@pytest.mark.parametrize("decided_by", ["fallback", "default"])  # an unusable answer was paid for too
+def test_llm_fallback_refused_over_the_cap_makes_no_call(tmp_path, monkeypatch, decided_by):
     from agent_factory import agent
 
     cfg = parse_config(tmp_path, NO_CATCH_ALL.format(mode="llm"))
@@ -373,7 +389,7 @@ def test_llm_fallback_refused_over_the_cap_makes_no_call(tmp_path, monkeypatch):
             decision="ask-or-proceed",
             value="proceed",
             rule_id=None,
-            decided_by="fallback",
+            decided_by=decided_by,
             rules_sha256=None,
             inputs={},
             cost_usd=0.10,

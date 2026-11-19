@@ -56,7 +56,6 @@ CONFIGURED_ELSEWHERE = {
 MONOTONE = ("risk-bump", "review-panel", "council-needed")
 FIXED_WAIT_MINUTES = 15
 MAX_BACKOFF_MINUTES = 240
-_TOKEN = re.compile(r"[a-z0-9]+")
 
 
 class EngineError(ValueError):
@@ -273,7 +272,16 @@ def tables_for(cfg: Any, ticket: Any) -> tuple[dict[str, DecisionTable], dict[st
 
 
 def tokens(text: str) -> list[str]:
-    return sorted(set(_TOKEN.findall((text or "").lower())))
+    """`text_any` keyword features: the 8.4 tokeniser (lower-case words, stop words dropped), sorted."""
+    from agent_factory.ext import skills
+
+    return sorted(skills.tokens(text or ""))
+
+
+def request_tokens(store: Any, ticket: Any) -> list[str]:
+    """Keyword features of the request: its title, body and the requester's answers (6.9.5)."""
+    current = store.get(ticket.id)
+    return tokens(f"{current.title}\n{request_text(store, current)}")
 
 
 def _compare(actual: Any, condition: Mapping[str, float]) -> bool:
@@ -455,6 +463,8 @@ def decide(
     tables, rules, sha = tables_for(cfg, store.get(ticket.id))
     table = tables[decision]
     inputs = dict(inputs)
+    if "text_any" not in inputs and any("text_any" in rule.when for rule in table.rules):
+        inputs["text_any"] = request_tokens(store, ticket)  # recorded with the other inputs, so replay sees it
     if decision in MONOTONE:
         previous = _previous(store, ticket.id, decision)
         inputs["previous"] = previous
@@ -467,7 +477,7 @@ def decide(
     _keep_rules(store, ticket.id, rules, sha)
     record(store, ticket, decision, outcome, inputs, rules_sha=sha, allowed=table.values, cycle=cycle)
     if outcome.decided_by == "owner":
-        shown = {key: value for key, value in inputs.items() if key != "previous"}
+        shown = {key: value for key, value in inputs.items() if key not in ("previous", "text_any")}
         raise NeedsOwner(
             decision,
             f"no rule decides it (inputs {json.dumps(shown, sort_keys=True, default=str)};"
@@ -502,7 +512,8 @@ def decision_prompt(table: DecisionTable, inputs: Mapping[str, Any]) -> str:
 def _fallback_spend(store: Any, since: Any) -> tuple[float, list[float]]:
     from agent_factory.state import from_iso
 
-    costs = [row for row in store.decisions() if row["decided_by"] == "fallback" and row["cost_usd"] is not None]
+    # Every paid router call counts, also one whose answer was unusable (recorded as decided by `default`).
+    costs = [row for row in store.decisions() if row["cost_usd"] is not None]
     recent = sum(row["cost_usd"] for row in costs if from_iso(row["created_at"]) >= since)
     return recent, [row["cost_usd"] for row in costs]
 

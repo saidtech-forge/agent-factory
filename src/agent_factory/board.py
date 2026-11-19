@@ -237,8 +237,8 @@ def _jev_panel(decisions: list[dict[str, Any]], now: datetime) -> dict[str, Any]
                 row["needs_owner"] += 1
             elif by in ("rule", "fallback", "default"):
                 row[by] += 1
-            if by == "fallback":
-                row["fallback_cost_usd"] = round(row["fallback_cost_usd"] + (d.get("cost_usd") or 0.0), 6)
+            # the cost of every router call, also one whose answer was unusable (recorded as `default`)
+            row["fallback_cost_usd"] = round(row["fallback_cost_usd"] + (d.get("cost_usd") or 0.0), 6)
         for row in per.values():
             for key in ("rule", "fallback", "default"):
                 row[f"{key}_share"] = round(row[key] / row["total"], 4)
