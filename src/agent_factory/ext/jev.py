@@ -387,6 +387,27 @@ def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[st
     return snapshot
 
 
+GATED = ("signoff", "land")  # phases that come after the review panel and the signoff gate have passed
+
+
+def _gates(effective: Mapping[str, Any]) -> tuple[Any, ...]:
+    weights = effective.get("weights") or {}
+    gate_weights = sorted((role, w) for role, w in weights.items() if role.startswith("reviewer") or role == "signer")
+    return sorted(effective.get("panel_extra") or []), effective.get("signoff", "signer"), gate_weights
+
+
+def _reopen_gates(store: Any, ticket: Any, name: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
+    """A route whose review panel, signoff or gate weights changed sends a ticket past review back to review:
+    approvals given under the old route do not count for the new one, and landing never re-checks them."""
+    past_review = ticket.phase in GATED or (ticket.phase == "needs-owner" and ticket.resume_phase in GATED)
+    if _gates(old) == _gates(new) or not past_review:
+        return
+    note = f"rerouted to {name}: review and signoff run again"
+    if ticket.phase != "needs-owner":
+        ticket = store.move(ticket.id, "needs-owner", note, resume_phase="review")
+    store.move(ticket.id, "review", note)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # J3: applying the route
 
@@ -573,6 +594,8 @@ def reroute(cfg: Any, store: Any, ticket: Any, name: str, force: bool = False) -
     old = getattr(ticket, "route", None)
     if not old:
         raise ValueError(f"{ticket.id} has no route yet (it is routed when triage accepts it)")
+    if ticket.phase in ("landed", "declined"):
+        raise ValueError(f"{ticket.id} is {ticket.phase}; a finished ticket cannot be rerouted")
     if name not in cfg.jev.templates:
         raise ValueError(f"unknown template {name!r} (known: {', '.join(cfg.jev.templates) or 'none'})")
     current_order = old["templates"][old["template"]]["order"]
@@ -594,7 +617,29 @@ def reroute(cfg: Any, store: Any, ticket: Any, name: str, force: bool = False) -
         {"from": old["template"], "to": name, "force": force, "old_sha256": old["sha256"], "new_sha256": new_hash},
     )
     save_route(cfg, store, ticket, snapshot)
+    _reopen_gates(store, store.get(ticket.id), name, old["effective"], snapshot["effective"])
     return snapshot
+
+
+GATED = ("signoff", "land")  # phases that come after the review panel and the signoff gate have passed
+
+
+def _gates(effective: Mapping[str, Any]) -> tuple[Any, ...]:
+    weights = effective.get("weights") or {}
+    gate_weights = sorted((role, w) for role, w in weights.items() if role.startswith("reviewer") or role == "signer")
+    return sorted(effective.get("panel_extra") or []), effective.get("signoff", "signer"), gate_weights
+
+
+def _reopen_gates(store: Any, ticket: Any, name: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
+    """A route whose review panel, signoff or gate weights changed sends a ticket past review back to review:
+    approvals given under the old route do not count for the new one, and landing never re-checks them."""
+    past_review = ticket.phase in GATED or (ticket.phase == "needs-owner" and ticket.resume_phase in GATED)
+    if _gates(old) == _gates(new) or not past_review:
+        return
+    note = f"rerouted to {name}: review and signoff run again"
+    if ticket.phase != "needs-owner":
+        ticket = store.move(ticket.id, "needs-owner", note, resume_phase="review")
+    store.move(ticket.id, "review", note)
 
 
 def _open(args: argparse.Namespace) -> tuple[Any, Any]:
