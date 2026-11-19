@@ -1294,7 +1294,9 @@ seated, and the council fails closed toward the owner until `forge reroute`. The
 (`tickets.route`, key `council_roster`). A later council for the same ticket (a new cycle, or `forge council`) re-runs
 the rules against the new diffstat and merges the saved roster with each seat keeping its class: saved required
 personas join `required` in step 3, saved optional (fill-up) and label personas rejoin as optional and label
-candidates ahead of any new ones. A saved required seat is therefore never dropped, and a saved optional or label
+candidates ahead of any new ones. Saved optional seats are kept even when the new required seats already reach
+`min_seats` (the fill-up count only chooses new candidates), and the snapshot records `personas_dir`, so moving the
+folder after routing does not change which persona files a seat reads. A saved required seat is therefore never dropped, and a saved optional or label
 seat is dropped only by the rules that apply to its class (unseatable, 7.3.3; cost, 7.6). Every bound (the step 5
 `max_seats` cap, quorum and the 7.6 cost rule) is checked on the merged roster before any ballot. A merged roster over `max_seats` is not convened: `needs-owner` with `council roster needs
 <N> seats, max_seats = <M>`. Only

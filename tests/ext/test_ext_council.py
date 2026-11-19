@@ -172,6 +172,16 @@ def test_project_personas_come_from_the_base_branch_only(make_forge_repo):
     assert council.snapshot_library(cfg, snap).personas["legal"].body.startswith("You are the legal reviewer")
 
 
+def test_the_snapshot_keeps_reading_its_own_personas_dir(make_forge_repo):
+    repo = make_forge_repo("[council]\n")
+    repo.write(".forge/council/personas/legal.md", persona_text("legal"))
+    repo.commit("chore: a project persona")
+    repo.push()
+    snap = council.snapshot_settings(parse_config(repo.root, "[council]\n"))
+    moved = parse_config(repo.root, "[council]\npersonas_dir = 'elsewhere'\n")  # edited after routing
+    assert council.snapshot_library(moved, snap).personas["legal"].source == "project"
+
+
 def test_a_snapshot_refuses_a_persona_whose_content_changed(make_forge_repo):
     repo = make_forge_repo("[council]\n")
     cfg = parse_config(repo.root, "[council]\n")
@@ -377,6 +387,18 @@ def test_a_later_council_keeps_saved_required_seats_and_saved_label_seats_stay_l
     assert set(first.label_seats) <= set(later.label_seats) | {persona for persona, _ in later.skipped}
     assert later.skipped == (("cost-finops", "max_seats"),) and len(later.deciding) == 7
     assert first.picked[0] in later.picked or first.picked[0] in later.required
+
+
+def test_a_later_council_keeps_saved_optional_seats_when_required_seats_grow(tmp_path):
+    snap = snap_for(tmp_path)
+    first = council.select_roster(snap, LIBRARY, facts())
+    assert first.picked == ("product-owner",)
+    later = council.select_roster(
+        snap, LIBRARY, facts("medium", ["infra"], paths=["deploy/app.yaml"]), saved=first.saved()
+    )
+    assert set(later.required) == {"devops-sre", "security-engineer", "solution-architect", "qa-lead"}
+    assert later.picked == ("product-owner",) and later.kept == ("product-owner",) and later.error is None
+    assert later.open_places == 0 and "product-owner" not in later.fill_candidates
 
 
 def test_a_merged_roster_over_max_seats_goes_to_the_owner(tmp_path):

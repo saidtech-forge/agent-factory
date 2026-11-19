@@ -229,14 +229,14 @@ def base_commit(cfg: Any) -> str | None:
     return None
 
 
-def project_personas(cfg: Any, commit: str | None) -> list[Persona]:
-    """Project persona files as committed at `commit` on the base branch (7.3.1). A ticket branch can neither add
-    nor edit one: the ticket worktree is never read."""
+def project_personas(cfg: Any, commit: str | None, folder: str | None = None) -> list[Persona]:
+    """Project persona files as committed at `commit` on the base branch (7.3.1), in `folder` (default: the
+    configured `personas_dir`). A ticket branch can neither add nor edit one: the ticket worktree is never read."""
     from agent_factory.gitops import git
 
     if commit is None:
         return []
-    folder = _personas_dir(getattr(cfg, "council", None))
+    folder = folder or _personas_dir(getattr(cfg, "council", None))
     root = Path(cfg.project_root)
     listing = git(root, "ls-tree", "-z", "--name-only", commit, "--", f"{folder}/", check=False)
     if listing.returncode != 0:
@@ -253,11 +253,14 @@ def project_personas(cfg: Any, commit: str | None) -> list[Persona]:
     return out
 
 
-def load_library(cfg: Any, commit: str | None = None, *, resolve_base: bool = True) -> Library:
-    """The resolved library: built-ins plus the project's personas at `commit` (default: the base branch head)."""
+def load_library(
+    cfg: Any, commit: str | None = None, *, resolve_base: bool = True, folder: str | None = None
+) -> Library:
+    """The resolved library: built-ins plus the project's personas at `commit` (default: the base branch head) in
+    `folder` (default: the configured `personas_dir`)."""
     if commit is None and resolve_base:
         commit = base_commit(cfg)
-    return build_library(builtin_personas(), project_personas(cfg, commit), commit)
+    return build_library(builtin_personas(), project_personas(cfg, commit, folder), commit)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -322,6 +325,7 @@ def snapshot_settings(cfg: Any, library: Library | None = None) -> dict[str, Any
         "pick": council.pick,
         "personas": {name: p.meta() for name, p in library.personas.items()},
         "persona_base": library.base,
+        "personas_dir": _personas_dir(council),
         "package_version": __version__,
     }
     snap["sha256"] = hashlib.sha256(json.dumps(snap, sort_keys=True).encode("utf-8")).hexdigest()
@@ -341,7 +345,7 @@ def snapshot_library(cfg: Any, snap: Mapping[str, Any]) -> Library:
     """The library a snapshot recorded, with persona bodies read again from the recorded commit (project personas)
     or the package (built-ins). A persona whose content no longer matches its recorded SHA-256 is refused."""
     try:
-        library = load_library(cfg, snap.get("persona_base"), resolve_base=False)
+        library = load_library(cfg, snap.get("persona_base"), resolve_base=False, folder=snap.get("personas_dir"))
     except ConfigError as exc:
         raise CouncilError(f"persona library of the ticket's snapshot is unreadable: {exc}") from None
     personas = {}
@@ -434,11 +438,12 @@ class RosterPick:
     required: tuple[str, ...]
     decisive: tuple[str, ...]
     candidates: tuple[str, ...]  # optional candidates in fill order
-    picked: tuple[str, ...]  # optional candidates seated
+    picked: tuple[str, ...]  # optional seats: the kept saved ones, then the fill-up picks
     label_rosters: tuple[str, ...] = ()
     label_seats: tuple[str, ...] = ()
     skipped: tuple[tuple[str, str], ...] = ()
     error: str | None = None
+    kept: tuple[str, ...] = ()  # saved optional seats of an earlier council (never dropped by the fill-up count)
 
     @property
     def deciding(self) -> tuple[str, ...]:
@@ -446,7 +451,12 @@ class RosterPick:
 
     @property
     def open_places(self) -> int:
-        return len(self.picked)
+        """Fill-up places the rules (or the router, `pick = "agent"`) choose; kept saved seats are not among them."""
+        return len(self.picked) - len(self.kept)
+
+    @property
+    def fill_candidates(self) -> tuple[str, ...]:
+        return tuple(p for p in self.candidates if p not in self.kept)
 
     def saved(self) -> Saved:
         return Saved(self.required, self.picked, self.label_seats)
@@ -464,6 +474,7 @@ class RosterPick:
             "label_seats": list(self.label_seats),
             "skipped": [list(pair) for pair in self.skipped],
             "error": self.error,
+            "kept": list(self.kept),
         }
 
 
@@ -524,11 +535,19 @@ def select_roster(
     if len(required) + len(candidates) < min_seats:
         error = f"council roster below min_seats ({len(required) + len(candidates)} personas, min_seats = {min_seats})"
         return RosterPick(required=required, candidates=candidates, picked=(), error=error, **common)
-    open_places = n - len(required)
-    chosen = tuple(candidates[:open_places])
+    # saved optional seats rejoin ahead of any new candidate and are kept whatever the fill-up count: they drop
+    # only by the rules of their class (unseatable, cost), so a later council's bounds apply to the merged roster
+    kept = tuple(p for p in _unique(saved.optional) if p not in required)
+    fill = tuple(p for p in candidates if p not in kept)
+    open_places = max(0, n - len(required) - len(kept))
+    chosen = fill[:open_places]
     if picks is not None and len(picks) == open_places and len(set(picks)) == len(picks):
-        if all(pick in candidates for pick in picks):
+        if all(pick in fill for pick in picks):
             chosen = tuple(picks)
+    chosen = (*kept, *chosen)
+    if len(required) + len(chosen) > max_seats:
+        error = f"council roster needs {len(required) + len(chosen)} seats, max_seats = {max_seats}"
+        return RosterPick(required=required, candidates=candidates, picked=chosen, error=error, kept=kept, **common)
     seated = {*required, *chosen}
     label_rosters = [
         roster
@@ -552,6 +571,7 @@ def select_roster(
         label_rosters=tuple(r.name for r in label_rosters),
         label_seats=tuple(label_seats),
         skipped=tuple(skipped),
+        kept=kept,
         **common,
     )
 
