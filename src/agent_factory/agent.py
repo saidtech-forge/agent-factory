@@ -91,7 +91,9 @@ def run_role(
         raise ValueError("a council seat needs its seat id (seat=<persona> or seat=advisory<k>-<persona>)")
     if skills is None:
         rerank = _reranker(cfg, store, ticket, role, cycle, seat)
-        selection = skill_search.select(cfg, store, ticket, role, cycle, seat=seat, rerank=rerank)
+        selection = skill_search.select(
+            cfg, store, ticket, role, cycle, seat=seat, limit=jev.skills_limit(ticket), rerank=rerank
+        )
         if selection is not None and jev.enabled(cfg):
             _record_skills(store, ticket, role, cycle, seat, selection)
     else:
