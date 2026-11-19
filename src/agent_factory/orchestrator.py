@@ -453,14 +453,16 @@ class Orchestrator:
         failures = [
             f"{role} ({outcome}: {verdict})" for role, outcome, verdict in results if outcome not in ("ok", "wait")
         ]
-        waits = sorted(verdict for _, outcome, verdict in results if outcome == "wait")
-        if waits and not failures:
-            return self.wait_for_group(store, ticket, "review panel", waits[-1])
         if failures:
             return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
-        changes = [role for role, _, verdict in results if verdict == "CHANGES"]
+        # a requested change is honoured even while another reviewer waits for its group: the waiting reviewer
+        # runs again on the next build anyway
+        changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
         if changes:
             return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
+        waits = sorted(verdict for _, outcome, verdict in results if outcome == "wait")
+        if waits:
+            return self.wait_for_group(store, ticket, "review panel", waits[-1])
         self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
 
     def step_signoff(self, store: Any, ticket: Any) -> None:

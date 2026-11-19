@@ -172,10 +172,14 @@ def _run_group(
 
 
 def _log_text(path: Path) -> str:
+    """The stdout and stderr sections of an attempt log, without the header (argv, cwd), which can carry the
+    prompt and paths: only what the CLI printed may classify a failure."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    marker = "\n--- stdout ---\n"
+    return text.split(marker, 1)[1] if marker in text else ""
 
 
 def _attempt_slot(

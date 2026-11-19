@@ -111,6 +111,24 @@ def test_every_member_cooling_returns_wait_until_the_earliest_comes_back(project
     assert store.last_event(ticket.id, "group.wait")["data"]["until"] == until
 
 
+def test_only_the_cli_output_classifies_a_failure_not_the_prompt_in_the_log_header(project):
+    # a ticket about "401 Unauthorized" handling, passed as an argument, lands in the log's argv header
+    text = (
+        "[runtimes.argfail]\n"
+        f"argv = ['{EXE}', '{CLI}', '{{prompt}}']\nprompt = \"argument\"\n"
+        'env = { FAKE_AGENT_MODE = "fail", FAKE_AGENT_STDERR = "boom" }\n'
+        f"[groups.g]\nmembers = [{member('a', 'argfail')}]\n"
+        '[roles.reviewer-correctness]\ngroup = "g"\n'
+    )
+    cfg = parse_config(project, text)
+    with Store(project, max_cycles=3) as store:
+        ticket = store.create_ticket("adhoc", "1", "Return 401 Unauthorized on a bad token", "Handle HTTP 401.")
+        outcome, _ = agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
+        assert outcome == "invalid" and store.member_health() == {}
+        log = Path(store.artifact_dir(ticket.id), "logs").glob("*.log")
+        assert any("401" in path.read_text(encoding="utf-8").split("--- stdout ---")[0] for path in log)
+
+
 def test_auth_failures_block_members_and_end_in_no_member(project):
     cfg, store, ticket = setup_role(project, member("a", "locked"))
     outcome, reason = agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
@@ -204,6 +222,18 @@ def test_groups_reset_wakes_tickets_waiting_on_that_group_only(project, fake_gh_
     store.reset_member_health("a", "coders")
     assert ext_groups.wake_waiting(store, "coders") == [ticket.id]
     assert store.get(ticket.id).next_check_at is None and store.get(other.id).next_check_at is not None
+
+
+def test_a_requested_change_wins_over_a_waiting_reviewer(project, fake_gh_state):
+    groups_toml = f"[groups.rev]\nmembers = [{member('a', 'flaky')}]\n"
+    scenario = {
+        "triager": ["VERDICT: ACCEPT risk=medium surfaces=none\n\nOk."],
+        "implementer": [GOOD],
+        "reviewer-correctness": ["VERDICT: CHANGES\n\n- feature.txt: wrong word"],
+    }
+    code, store, ticket = orchestrate(project, scenario, groups_toml, {"reviewer-tests": "rev"}, once=False)
+    moves = [e["data"]["to"] for e in store.events(ticket.id, "move")]
+    assert moves[:5] == ["plan", "implement", "verify", "review", "implement"]
 
 
 def test_an_auth_blocked_group_goes_to_needs_owner(project, fake_gh_state):
