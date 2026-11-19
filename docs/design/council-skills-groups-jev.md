@@ -1770,6 +1770,7 @@ The council itself, the tally and every phase decision stay built-in; no connect
 enabled = false
 base_url = "https://mos.example.internal:8100"
 token_env = "FORGE_MOS_TOKEN"       # scoped, expiring service token (D2); read per call, never stored
+token_keyring = "agent-factory"      # optional: keyring service read when the variable is empty (needs `keyring`)
 project_id = "00000000-0000-0000-0000-000000000000"
 timeout_seconds = 10
 use = ["jev", "skills", "council-mirror", "escalations", "allowance"]
@@ -1870,6 +1871,51 @@ skill is description-only. Source id `mahmoud-os`, trust `reference` by default.
 | MOS → AF | decision status | only with `accept_decisions = true` |
 | never | tokens, diffs, ticket bodies (unless `send_body`), logs, credentials | — |
 
+### 9.8 As built (Phase 5, 2026-11-19)
+
+Code: `connectors/__init__.py` (`load`, `forge connector`), `connectors/base.py` (HTTP client, token, circuit,
+outbox), `connectors/mahmoud_os.py` (the five uses and `OPERATIONS`, the list of every Mahmoud OS call). Decisions
+made while building, all within 9.2-9.7:
+
+- **Token.** Read per call from `token_env`, else from `keyring.get_password(token_keyring, token_env)` when
+  `token_keyring` is set and the optional `keyring` package is installed. The D2 service token does not exist in
+  Mahmoud OS yet (checked at `6cdf8e8`: `auth.py` still accepts only Clerk JWTs and the development `x-user-id`), so
+  today the connector works with a Clerk session token, which expires within minutes; a 401 then opens the circuit
+  as designed. No redirect is followed (urllib would forward the `Authorization` header to the new host); every error
+  text is redacted before it reaches an event; `base_url` must be http(s) without credentials or a query.
+- **Fail closed.** A connector route is accepted only by the order check of 9.2, recorded as `route.connector
+  {template, builtin, accepted}`, and joined (`ext/jev.py` `connector_route`); a mapped template is used only for
+  `tier = "automated"`. A remote decision acts only when `escalations` is in `use`, `accept_decisions = true`, and the
+  ticket is still in the same needs-owner entry (the move event that entered it, not a timestamp) with the same
+  `resume_phase`; anything malformed is no decision. No decision status is read without `accept_decisions`.
+- **Offline-safe writes.** Escalations, council mirrors and allowance releases go through an outbox kept as
+  append-only events (`connector.queued`, `.progress`, `.delivered`, `.failed`, `.abandoned`), flushed between run
+  iterations. Retryable failures (connection refused, 429, 502-504) stay queued for at most 5 counted failures; an
+  auth failure defers without counting; a create whose outcome is unknown (timeout after sending, other 5xx) is
+  abandoned, never repeated, because Mahmoud OS has no idempotency key on these routes. Council PATCH steps and
+  releases are idempotent (409 and 404 count as done), and a mirror resumes after its last accepted step.
+- **When.** Each `forge run` iteration starts with one pass: queue an escalation for every needs-owner entry that has
+  none, queue a release for every landed or declined ticket that holds a reservation, flush, then poll decisions.
+  `forge connector sync` runs the same pass outside a run (refused while a live run holds the lock). Skills are
+  synced into `.forge/state/connectors/mahmoud-os/skills/` before the index rescan; the `mahmoud-os` source reads
+  that copy only while the connector is enabled with `skills` in `use` (list `mahmoud-os` in `[skills] sources`), and
+  a failed sync empties it. The reservation is taken when triage accepts the ticket, for the route's `budget.usd`
+  (or `[budget] ticket_usd`) times `units_per_usd` (default 100); a 422 sends the ticket to `needs-owner` as budget
+  exhausted.
+- **Council mirror.** `MahmoudOS.mirror_council(store, ticket, outcome, ballots, key)` queues the 9.5 sequence (at most
+  12 seats, ballots carry `Ballot.text`). Nothing calls it yet: the council step arrives with P4.6 and calls it there.
+- **Contract.** `tests/fixtures/mahmoud_os/openapi.json` vendors exactly the `OPERATIONS` and their schemas from
+  Mahmoud OS `6cdf8e8` (`python scripts/refresh_mos_openapi.py --mos-repo <checkout>` or `--source <file|url>`;
+  `--check` reports drift). The stub API in `tests/fixtures/mos_stub.py` validates every request and response against
+  it, and the contract tests check every request body the connector builds. CI makes no live call;
+  `scripts/mos_live_smoke.py` is an opt-in read-only smoke test (`FORGE_MOS_SMOKE_URL`, `FORGE_MOS_TOKEN`, optional
+  `FORGE_MOS_PROJECT_ID`) that validates live responses against the same subset.
+- **CLI, doctor, board.** `forge connector test [--json]` probes health, the project, the workflows (and that every
+  mapped workflow name exists), skills and the ledger, read-only; `forge connector status [--json]`; `forge connector
+  sync`. Doctor warns, never fails (no token, plain http to another host, keyring missing, `skills` without the
+  source, `allowance` without `ledger_id`, a mapping while JEV is off). The board has a connector panel (fallbacks per
+  use, circuit, outbox, accepted and ignored routes, remote decisions).
+
 ---
 
 ## 10. Component layout
@@ -1926,8 +1972,8 @@ flowchart LR
     classDef inpr fill:#fef3c7,stroke:#d97706,color:#78350f
     classDef progress fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
     classDef designed fill:#f1f5f9,stroke:#94a3b8,stroke-dasharray:5 5,color:#334155
-    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,ORCH,PROTO,ROLES,RT,SKILLS,STATE available
-    class MOS,P4_1,P4_2,P4_3,P4_4 designed
+    class AGENT,BOARD,BUDGET,CLI,GROUPS,JEV,LAND,MOS,ORCH,PROTO,ROLES,RT,SKILLS,STATE available
+    class P4_1,P4_2,P4_3,P4_4 designed
     %% factory-status:end
 ```
 
@@ -2017,7 +2063,8 @@ underscore (`P4_1` = P4.1), because mermaid node ids cannot contain a dot.
 ### Phase 5: Mahmoud OS connector (6 tasks)
 
 Phase 5 also depends on the separate Mahmoud OS task that adds the scoped, expiring service token (owner decision D2);
-M1 starts only after that task ships.
+M1 starts only after that task ships. Built on 2026-11-19 ahead of that task (owner's request), against any bearer
+token Mahmoud OS accepts today; see 9.8.
 
 | ID | Title | Files | Depends on | Acceptance tests |
 |---|---|---|---|---|
