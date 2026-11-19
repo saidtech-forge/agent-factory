@@ -794,7 +794,14 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (RUN_LOCK, owner, self._pid, self._host, stamp, stamp),
             )
-            self._log(db, None, "lock-acquired", {"owner": owner, "pid": self._pid, "host": self._host})
+            # The last attempt id before this run: run budgets count attempts after it (timestamps have 1 s precision).
+            after = db.execute("SELECT COALESCE(MAX(id), 0) FROM attempts").fetchone()[0]
+            self._log(
+                db,
+                None,
+                "lock-acquired",
+                {"owner": owner, "pid": self._pid, "host": self._host, "after_attempt": int(after)},
+            )
             return True
 
     def heartbeat(self) -> None:

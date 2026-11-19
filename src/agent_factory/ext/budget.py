@@ -117,6 +117,30 @@ def run_started_at(store: Any) -> datetime | None:
     return from_iso(lock["acquired_at"]) if lock else None
 
 
+def run_boundary(store: Any) -> int | None:
+    """Last attempt id before the current `forge run` took the lock, recorded in its `lock-acquired` event (None
+    outside a run, or for a lock taken by a forge that did not record it)."""
+    if store.lock_info() is None:
+        return None
+    acquired = store.events(None, "lock-acquired")
+    after = acquired[-1]["data"].get("after_attempt") if acquired else None
+    return int(after) if isinstance(after, int) else None
+
+
+def run_spent(store: Any, reserve: float = 0.0) -> float:
+    """USD of this run's attempts: those started after the run took the lock (running ones count at `reserve`).
+    Membership is by attempt id, so a run restarted within the second of the last one starts at zero."""
+    boundary = run_boundary(store)
+    if boundary is None:
+        return spent_since(store, run_started_at(store), reserve)
+    total = sum(
+        reserve if row.get("ended_at") is None else (row.get("cost_usd") or 0.0)
+        for row in store.attempts()
+        if row["id"] > boundary
+    )
+    return round(total, 6)
+
+
 def spent_since(store: Any, since: datetime | None, reserve: float = 0.0) -> float:
     """USD of the attempts since `since`; attempts still running count at `reserve` each (released on finish)."""
     if since is None:
@@ -161,9 +185,9 @@ def reset_latch(store: Any) -> None:
 
 
 def _run_block(store: Any, caps: Any, started: datetime | None, now: datetime, reserve: float) -> Block | None:
-    run_spent = spent_since(store, started, reserve)
-    if run_spent + reserve > caps.run_usd:
-        return Block("run", f"run budget exhausted: ${run_spent:.2f} of ${caps.run_usd:.2f} this run")
+    spent = run_spent(store, reserve) if started is not None else 0.0
+    if spent + reserve > caps.run_usd:
+        return Block("run", f"run budget exhausted: ${spent:.2f} of ${caps.run_usd:.2f} this run")
     day_spent = spent_since(store, now - timedelta(hours=24), reserve)
     if day_spent + reserve > caps.daily_usd:
         return Block("day", f"daily budget exhausted: ${day_spent:.2f} of ${caps.daily_usd:.2f} in 24 h")
@@ -213,7 +237,7 @@ def report(cfg: Any, store: Any, ticket_id: str | None, now: datetime) -> dict[s
         )
     return {
         "enforced": enforced(cfg),
-        "run_usd": {"spent": spent_since(store, run_started_at(store)), "limit": caps.run_usd},
+        "run_usd": {"spent": run_spent(store), "limit": caps.run_usd},
         "daily_usd": {"spent": spent_since(store, now - timedelta(hours=24)), "limit": caps.daily_usd},
         "tickets": rows,
     }

@@ -387,27 +387,6 @@ def decide_route(cfg: Any, store: Any, ticket: Any, triage_text: str) -> dict[st
     return snapshot
 
 
-GATED = ("signoff", "land")  # phases that come after the review panel and the signoff gate have passed
-
-
-def _gates(effective: Mapping[str, Any]) -> tuple[Any, ...]:
-    weights = effective.get("weights") or {}
-    gate_weights = sorted((role, w) for role, w in weights.items() if role.startswith("reviewer") or role == "signer")
-    return sorted(effective.get("panel_extra") or []), effective.get("signoff", "signer"), gate_weights
-
-
-def _reopen_gates(store: Any, ticket: Any, name: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
-    """A route whose review panel, signoff or gate weights changed sends a ticket past review back to review:
-    approvals given under the old route do not count for the new one, and landing never re-checks them."""
-    past_review = ticket.phase in GATED or (ticket.phase == "needs-owner" and ticket.resume_phase in GATED)
-    if _gates(old) == _gates(new) or not past_review:
-        return
-    note = f"rerouted to {name}: review and signoff run again"
-    if ticket.phase != "needs-owner":
-        ticket = store.move(ticket.id, "needs-owner", note, resume_phase="review")
-    store.move(ticket.id, "review", note)
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # J3: applying the route
 
@@ -429,6 +408,14 @@ def task_weight(cfg: Any, role: str, ticket: Any) -> str:
     route = getattr(ticket, "route", None)
     weight = ((route or {}).get("effective", {}).get("weights") or {}).get(role) if route else None
     return weight or groups.task_weight(cfg, role, ticket)
+
+
+def skills_limit(ticket: Any) -> int | None:
+    """Skills per step (6.4 `skills_max`) from the route snapshot; None (no route, or the template left it out) keeps
+    `[skills] max_per_role`."""
+    route = getattr(ticket, "route", None)
+    value = (route or {}).get("effective", {}).get("skills_max") if route else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def panel_for(cfg: Any, ticket: Any) -> list[str]:
@@ -623,17 +610,24 @@ def reroute(cfg: Any, store: Any, ticket: Any, name: str, force: bool = False) -
 
 
 GATED = ("signoff", "land")  # phases that come after the review panel and the signoff gate have passed
+GATE_ROLES = ("signer", "council")  # with every `reviewer*` role: the roles whose approvals a ticket lands on
+
+
+def _gate_role(role: str) -> bool:
+    return role.startswith("reviewer") or role in GATE_ROLES
 
 
 def _gates(effective: Mapping[str, Any]) -> tuple[Any, ...]:
     weights = effective.get("weights") or {}
-    gate_weights = sorted((role, w) for role, w in weights.items() if role.startswith("reviewer") or role == "signer")
-    return sorted(effective.get("panel_extra") or []), effective.get("signoff", "signer"), gate_weights
+    gate_weights = sorted((role, w) for role, w in weights.items() if _gate_role(role))
+    gate_groups = sorted((role, g) for role, g in (effective.get("groups") or {}).items() if _gate_role(role))
+    return sorted(effective.get("panel_extra") or []), effective.get("signoff", "signer"), gate_weights, gate_groups
 
 
 def _reopen_gates(store: Any, ticket: Any, name: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
-    """A route whose review panel, signoff or gate weights changed sends a ticket past review back to review:
-    approvals given under the old route do not count for the new one, and landing never re-checks them."""
+    """A route whose review panel, signoff, gate weights or reviewer/signer/council groups changed sends a ticket
+    past review back to review: approvals given under the old route do not count for the new one, and landing never
+    re-checks them."""
     past_review = ticket.phase in GATED or (ticket.phase == "needs-owner" and ticket.resume_phase in GATED)
     if _gates(old) == _gates(new) or not past_review:
         return

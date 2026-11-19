@@ -8,6 +8,7 @@ import dataclasses
 import itertools
 import random
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -408,6 +409,26 @@ def test_a_run_hold_latches_for_the_rest_of_the_run(tmp_path):
         assert budget.preflight(cfg, store, a) is None  # a new run starts unheld
 
 
+def test_a_run_restarted_within_the_same_second_starts_its_meter_at_zero(tmp_path, monkeypatch):
+    frozen = datetime(2026, 11, 19, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr("agent_factory.state.utcnow", lambda: frozen)
+    cfg = parse_config(tmp_path, "[budget]\nrun_usd = 0.3\nreserve_per_attempt_usd = 0.25\n")
+    with Store(tmp_path, max_cycles=3) as store:
+        assert store.acquire_run_lock("first run")
+        t = store.create_ticket("adhoc", "1", "t", "b")
+        attempt = store.start_attempt(t.id, "implementer", "fake", None)
+        store.finish_attempt(attempt, 0, "ok", None, cost_usd=0.25, cost_source="estimated")
+        assert budget.run_spent(store) == 0.25 and budget.preflight(cfg, store, t, frozen).scope == "run"
+        store.release_run_lock()
+        assert store.acquire_run_lock("second run")  # same second: timestamps cannot tell the runs apart
+        assert store.lock_info()["acquired_at"] == store.attempts(t.id)[0]["ended_at"]
+        budget.reset_latch(store)
+        assert budget.run_spent(store) == 0.0 and budget.preflight(cfg, store, t, frozen) is None
+        assert budget.report(cfg, store, None, frozen)["run_usd"]["spent"] == 0.0
+        store.start_attempt(t.id, "implementer", "fake", None)
+        assert budget.run_spent(store, 0.25) == 0.25  # this run's own attempts still count
+
+
 def test_attempt_cost_sources(tmp_path):
     cfg = parse_config(tmp_path, "")
     priced = SimpleNamespace(price={"input_per_mtok": 2.0, "output_per_mtok": 8.0})
@@ -475,6 +496,23 @@ def test_rerouting_a_ticket_waiting_to_land_reopens_review(cfg, tmp_path):
         store.move(t.id, "needs-owner", "merge conflict", resume_phase="land")
         jev.reroute(cfg, store, store.get(t.id), "standard")
         assert store.get(t.id).phase == "review"
+
+
+@pytest.mark.parametrize("role", ["signer", "reviewer-*"])
+def test_a_group_only_reroute_reopens_review(tmp_path, role):
+    templates = "".join(
+        f'[jev.templates.{name}]\norder = {order}\ngroups = {{ "{role}" = "{group}" }}\n'
+        for name, order, group in (("old", 1, "reviewers"), ("new", 0, "signers"))
+    )
+    cfg = parse_config(tmp_path, GROUPS + "[jev]\ndefault_template = 'old'\n" + templates)
+    old, new = (jev.template_entry(cfg.jev, cfg.jev.templates[n], facts()) for n in ("old", "new"))
+    assert old["weights"] == new["weights"] and old["signoff"] == new["signoff"]  # only the group differs
+    store, t = routed_store(tmp_path, cfg, "old")
+    with store:
+        walk(store, t.id, "plan", "implement", "verify", "review", "signoff", "land")
+        joined = jev.reroute(cfg, store, store.get(t.id), "new")
+        assert joined["effective"]["groups"] == {role: "signers"}
+        assert store.get(t.id).phase == "review"  # the new group's approval is asked before landing
 
 
 def test_reroute_refuses_a_looser_template_without_force(cfg, tmp_path):

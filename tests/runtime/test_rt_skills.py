@@ -124,6 +124,16 @@ def test_skill_search_off_and_explicit_empty_skills_change_nothing(setup):
     assert store.attempt_skills() == [] and store.events(None, "skills.selected") == []
 
 
+@pytest.mark.parametrize(("skills_max", "expected"), [(0, 0), (1, 1), (None, 2)])
+def test_the_routes_skills_max_limits_selection(setup, skills_max, expected):
+    _, build, _ = setup
+    cfg, store, ticket = build("claude")
+    routed = dataclasses.replace(ticket, route={"effective": {"skills_max": skills_max}})
+    assert agent.run_role(cfg, store, routed, "reviewer-security", 1) == ("ok", "PASS")
+    (event,) = store.events(ticket.id, "skills.selected")
+    assert len(event["data"]["skills"]) == expected  # None keeps `[skills] max_per_role`
+
+
 def test_explicit_skill_records_are_delivered_as_given(setup):
     _, build, calls = setup
     cfg, store, ticket = build("claude")
