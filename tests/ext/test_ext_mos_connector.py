@@ -276,6 +276,30 @@ def test_the_built_in_floor_is_walked_and_the_stricter_end_wins(project):
     assert jev.upgrade_hops(snap, jev.Diffstat(1, 9, ("a",)))[0] == "high"  # only the mapped chain fires
 
 
+def test_when_both_chains_fire_the_winning_template_keeps_its_own_limits(project):
+    text = (
+        "[groups.weak]\nmembers = [{ name = 'w', runtime = 'claude', model = 'haiku' }]\n"
+        "[groups.strong]\nmembers = [{ name = 's', runtime = 'claude', model = 'opus' }]\n"
+        "[jev]\ndefault_template = 'lean'\n"
+        "[jev.templates.lean]\norder = 30\nupgrade_if = { lines_changed = 10 }\nupgrade_to = 'top'\n"
+        "[jev.templates.mid]\norder = 20\nupgrade_if = { files_changed = 5 }\nupgrade_to = 'highest'\n"
+        "[jev.templates.top]\norder = 5\nbudget = { usd = 1.0, attempts = 10 }\nmax_cycles = 1\nskills_max = 1\n"
+        "groups = { signer = 'weak' }\n"
+        "[jev.templates.highest]\norder = 1\nbudget = { usd = 2.5, attempts = 50 }\nmax_cycles = 3\nskills_max = 6\n"
+        "groups = { signer = 'strong' }\n"
+    )
+    cfg = parse_config(project, text)
+    store = Store(project, max_cycles=3)
+    ticket = store.create_ticket("adhoc", "1", "docs: a", "body")
+    builtin = jev.build_snapshot(cfg, jev.Choice("lean", "default"), facts())
+    snap = jev.connector_route(cfg, store, ticket, facts(), builtin, "mid")
+    current, effective, hops = jev.upgrade_hops(snap, jev.Diffstat(50, 9, ("a",)))
+    assert current == "highest" and [h["to"] for h in hops] == ["highest", "top"]
+    assert effective["template"] == "highest"
+    assert effective["budget"] == {"usd": 2.5, "attempts": 50} and effective["max_cycles"] == 3
+    assert effective["groups"] == {"signer": "strong"} and effective["skills_max"] == 6
+
+
 def test_each_chain_keeps_its_own_upgrade_cursor_across_cycles(project):
     text = (
         "[jev]\ndefault_template = 'lean'\n"

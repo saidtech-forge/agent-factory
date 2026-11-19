@@ -657,7 +657,8 @@ def upgrade_hops(snapshot: Mapping[str, Any], stat: Diffstat) -> tuple[str, dict
     mapped, effective, hops = _walk(templates, start, stat, dict(snapshot["effective"]), "mapped")
     reached, effective, more = _walk(templates, floor["template"], stat, effective, "built-in")
     current = min((snapshot["template"], mapped, reached), key=lambda name: templates[name]["order"])
-    return current, {**effective, "template": current}, hops + more
+    # scrutiny is joined from both chains; budget, max_cycles, groups and skills_max are the winning template's
+    return current, join(effective, effective_of(current, templates[current])), hops + more
 
 
 def upgrade(cfg: Any, store: Any, ticket: Any, stat: Diffstat | None = None) -> list[dict[str, Any]]:
