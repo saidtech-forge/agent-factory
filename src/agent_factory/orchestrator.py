@@ -27,6 +27,7 @@ from typing import Any
 
 from agent_factory import agent, roles
 from agent_factory.ext import groups
+from agent_factory.ext import skills as skill_search
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -153,6 +154,8 @@ class Orchestrator:
                 self.main_store.event(None, "preflight.warn", {"doctor_exit": preflight})
             for name in groups.clear_unavailable(self.cfg, self.main_store):
                 self.say(f"forge run: agent-group member {name} is available again")
+            if skill_search.settings_of(self.cfg).enabled:
+                skill_search.ensure_index(self.cfg, self.main_store, rescan=True)
             while not self.stop.is_set():
                 self.pull_sources()
                 actionable = self.actionable()

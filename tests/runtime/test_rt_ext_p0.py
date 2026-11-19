@@ -124,12 +124,15 @@ def test_run_role_on_a_member_uses_its_runtime_model_and_records_it(claude_proje
     assert store.last_event(ticket.id, "attempt.ok")["data"]["member"] == "claude-opus"
 
 
-def test_run_role_refuses_skills_until_delivery_exists(claude_project):
+def test_run_role_delivers_given_skill_records_and_records_them(claude_project):
     cfg, store, ticket, calls = claude_project
-    skill = protocols.SkillRecord("tdd", "claude", "test first", "0" * 64)
-    with pytest.raises(ValueError, match="S3"):
-        agent.run_role(cfg, store, ticket, "reviewer-correctness", 1, skills=[skill])
-    assert store.attempts(ticket.id) == []
+    skill = protocols.SkillRecord(
+        "tdd", "claude", "test first", "0" * 64, body="Red, green, refactor.", trust="instructions"
+    )
+    assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1, skills=[skill]) == ("ok", "PASS")
+    assert "### Skill: tdd (source claude; instructions)\nRed, green, refactor." in calls()[0]["stdin"]
+    (row,) = store.attempt_skills(ticket.id)
+    assert (row["name"], row["delivery"], row["sha256"]) == ("tdd", "prompt", "0" * 64)
 
 
 # ---------------------------------------------------------------- P0.5 roles

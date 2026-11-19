@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessOutcome, int_or_none
+from agent_factory.runtimes.base import READ_ONLY, WRITE, Adapter, Invocation, ProcessOutcome, int_or_none
 
 # Read-only roles get only file-reading tools. Removing tools (--tools) is what actually holds: an allow-list alone
 # was bypassed on this host by user-level settings, see docs/RUNTIMES-facts.md.
@@ -59,6 +59,9 @@ class ClaudeRuntime(Adapter):
         argv = [exe, "-p", "--output-format", "json", "--no-session-persistence", *self.capability_args(capability)]
         if model:
             argv += ["--model", model]
+        if capability == WRITE and self.overrides.get("exclusive_skills"):
+            # P2, opt-in: only the skills forge put in the prompt apply (verified: no Skill-tool skills remain)
+            argv.append("--disable-slash-commands")
         return Invocation(argv=argv, stdin_path=prompt_path)
 
     def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
