@@ -14,7 +14,7 @@ from rt_support import make_project
 
 from agent_factory import cli, sources
 from agent_factory.config import parse_config
-from agent_factory.ext import jev
+from agent_factory.ext import engine, jev
 from agent_factory.orchestrator import EXIT_DONE, EXIT_WAITING, Orchestrator
 from agent_factory.state import Store
 
@@ -230,6 +230,62 @@ def test_a_reviewer_violation_outranks_a_budget_hold(project):
     assert code == EXIT_WAITING and store.events(ticket.id, "budget.blocked")
 
 
+def test_reviews_passed_before_a_budget_hold_are_not_run_again(project):
+    extra = GROUPS.replace("[council]\n", "") + (
+        "[jev]\ndefault_template = 'wide'\n[jev.templates.wide]\norder = 1\n"
+        "panel_extra = ['reviewer-tests', 'reviewer-security']\n"
+        "[budget]\nrun_usd = 1.25\nunknown_attempt_usd = 0.25\nreserve_per_attempt_usd = 0.25\n"
+    )
+    code, store, ticket, cfg = run(project, {"implementer": [GOOD]}, extra, title="Add feature")
+    assert code == EXIT_WAITING and ticket.phase == "review"  # two reviewers passed, the third was held
+    first = [a["role"] for a in store.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+    assert len(first) == 2
+    assert Orchestrator(cfg, make_deps(3), 1, None).run(once=False) == EXIT_DONE
+    reviews = [a["role"] for a in store.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+    assert sorted(reviews) == ["reviewer-correctness", "reviewer-security", "reviewer-tests"]  # each exactly once
+    assert store.get(ticket.id).phase == "landed"
+
+
+WIDE_HELD = (
+    "[jev]\ndefault_template = 'wide'\n[jev.templates.wide]\norder = 1\n"
+    "panel_extra = ['reviewer-tests', 'reviewer-security']\n"
+    "[jev.templates.strict]\norder = 0\npanel_extra = ['reviewer-tests', 'reviewer-security']\n"
+    "[budget]\nrun_usd = 1.25\nunknown_attempt_usd = 0.25\nreserve_per_attempt_usd = 0.25\n"
+)
+
+
+def test_a_reroute_during_review_asks_every_reviewer_again(project):
+    extra = GROUPS.replace("[council]\n", "") + WIDE_HELD
+    code, store, ticket, cfg = run(project, {"implementer": [GOOD]}, extra, title="Add feature", write=True)
+    assert ticket.phase == "review"  # two reviewers passed under `wide`, the third was held
+    store.close()
+    assert cli.main(["--project", str(project), "reroute", ticket.id, "--template", "strict"]) == 0
+    roomy = parse_config(project, config_text(project, {}, extra.replace("run_usd = 1.25", "run_usd = 5")))
+    with Store(project) as again:
+        code = Orchestrator(roomy, make_deps(3), 1, None).run(once=False)
+        current = again.get(ticket.id)
+        assert code == EXIT_DONE, (current.phase, current.note)
+        reviews = [a["role"] for a in again.attempts(ticket.id) if a["role"].startswith("reviewer-")]
+        assert len(reviews) == 5  # the approvals given under `wide` are asked again under `strict`
+
+
+def test_requested_changes_are_honoured_before_a_budget_hold(project, monkeypatch):
+    cfg = parse_config(project, config_text(project, {}, "[jev]\n"))
+    runner = Orchestrator(cfg, make_deps(3), 1, None)
+    store = make_deps(3).Store(project)
+    ticket = store.create_ticket("adhoc", "1", "Add feature", "Please make feature.txt say good.")
+    for phase in ("plan", "implement", "verify", "review"):
+        ticket = store.move(ticket.id, phase)
+    verdicts = {"reviewer-correctness": ("ok", "CHANGES"), "reviewer-tests": ("budget-hold", "run budget exhausted")}
+    monkeypatch.setattr(engine, "review_panel", lambda cfg, store, t, paths: list(verdicts))
+    monkeypatch.setattr(runner, "changed_paths", lambda t: [])
+    monkeypatch.setattr(runner, "_review_one", lambda ticket_id, role, cycle: (role, *verdicts[role]))
+    runner.step_review(store, ticket)
+    current = store.get(ticket.id)
+    assert current.phase == "implement" and "requested changes: reviewer-correctness" in current.note
+    assert runner.held == "run budget exhausted"  # the hold still stops new attempts this run
+
+
 def test_a_router_violation_is_not_swallowed(project):
     text = config_text(project, {"router": [{"write": "router-was-here.txt", "text": "VERDICT: ABSTAIN\n\nx"}]}, TIED)
     cfg = parse_config(project, text)
@@ -298,11 +354,16 @@ def test_a_classifier_pick_outside_the_tie_is_ignored(project, answer):
 
 def test_forge_route_and_reroute(project, capsys):
     scenario = {"triager": [DOCS_XS], "implementer": [GOOD]}
-    code, store, ticket, _ = run(project, scenario, GROUPS + TEMPLATES, write=True)
+    code, store, ticket, cfg = run(project, scenario, GROUPS + TEMPLATES, write=True)
+    waiting = store.create_ticket("adhoc", "2", "Another", "b")  # a ticket still in flight on the same route
+    jev.save_route(cfg, store, waiting, ticket.route)
     store.close()
     assert cli.main(["--project", str(project), "route", ticket.id, "--explain"]) == 0
     out = capsys.readouterr().out
     assert "VERDICT: ROUTE template=lean source=rules-specific" in out and "lean" in out and "match" in out
+    assert cli.main(["--project", str(project), "reroute", ticket.id, "--template", "critical"]) == 1
+    assert "landed; a finished ticket cannot be rerouted" in capsys.readouterr().err
+    ticket = waiting
     assert cli.main(["--project", str(project), "reroute", ticket.id, "--template", "critical"]) == 0
     assert "routed to critical (joined)" in capsys.readouterr().out
     # a looser template is refused without --force (exit 1), accepted with it

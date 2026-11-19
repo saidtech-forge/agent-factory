@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, roles
-from agent_factory.ext import engine, groups, jev
+from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -142,6 +142,7 @@ class Orchestrator:
         if not self.main_store.acquire_run_lock(owner):
             self.say("forge run: another run holds the project lock; exiting")
             return EXIT_ENV
+        budget.reset_latch(self.main_store)  # a new run starts unheld, even within the second of the last one
         restore = self._install_signal_handlers()
         try:
             self.recover_interrupted()
@@ -527,6 +528,22 @@ class Orchestrator:
         outcome, verdict = agent.run_role(self.cfg, store, store.get(ticket_id), role, cycle)
         return role, outcome, verdict
 
+    @staticmethod
+    def passed_reviews(store: Any, ticket: Any, cycle: int) -> set[str]:
+        """Reviewers that already passed since the ticket last entered review in this cycle, under the same route: a
+        budget hold or a group wait leaves the ticket in review, and the next build runs only the unfinished
+        reviewers. A reroute changes the route hash, so every approval given under the old route is asked again."""
+        entries = [e["id"] for e in store.events(ticket.id, "move") if e["data"].get("to") == "review"]
+        since = entries[-1] if entries else 0
+        route = (ticket.route or {}).get("sha256")
+        return {
+            role
+            for event in store.events(ticket.id, "review.panel")
+            if event["id"] > since and event["data"].get("cycle") == cycle and event["data"].get("route") == route
+            for role, outcome, verdict in event["data"]["results"]
+            if outcome == "ok" and verdict == "PASS"
+        }
+
     def step_review(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
         if jev.enabled(self.cfg):
@@ -535,9 +552,14 @@ class Orchestrator:
             panel = jev.panel_for(self.cfg, ticket)
         if not panel:
             return self.needs_owner(store, ticket, f"no reviewers configured for risk {ticket.risk or 'medium'}")
-        with ThreadPoolExecutor(max_workers=len(panel), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
-            results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), panel))
-        store.event(ticket.id, "review.panel", {"cycle": cycle, "results": [list(r) for r in results]})
+        passed = self.passed_reviews(store, ticket, cycle)
+        todo = [role for role in panel if role not in passed]
+        if not todo:
+            return self.advance_to(store, ticket, "signoff", note=f"review {cycle} passed: {', '.join(panel)}")
+        with ThreadPoolExecutor(max_workers=len(todo), thread_name_prefix=f"forge-review-{ticket.id}") as pool:
+            results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), todo))
+        route = (ticket.route or {}).get("sha256")
+        store.event(ticket.id, "review.panel", {"cycle": cycle, "route": route, "results": [list(r) for r in results]})
         held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
         failures = [
             f"{role} ({outcome}: {verdict})"
@@ -549,15 +571,10 @@ class Orchestrator:
         if failures:
             # a failed reviewer (a read-only violation above all) outranks a budget refusal of another reviewer
             return self.needs_owner(store, ticket, "review attempt failed: " + "; ".join(failures))
-        if held:
-            return None
-        over = [f"{role}: {verdict}" for role, outcome, verdict in results if outcome == "budget"]
-        if over:
-            return self.needs_owner(store, ticket, over[0])
-        # a requested change is honoured even while another reviewer waits for its group: the waiting reviewer
-        # runs again on the next build anyway
+        # a requested change is honoured even while another reviewer is held by the budget or waits for its group:
+        # those reviewers run again on the next cycle's review anyway
         changes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "CHANGES"]
-        passes = [role for role, outcome, verdict in results if outcome == "ok" and verdict == "PASS"]
+        passes = passed | {role for role, outcome, verdict in results if outcome == "ok" and verdict == "PASS"}
         if changes and passes and jev.enabled(self.cfg) and cycle >= store.get(ticket.id).max_cycles:
             # a split panel at the cycle limit is a council trigger (7.4) when the rules say so
             split = engine.council_needed(self.cfg, store, ticket, self.changed_paths(ticket), review="split-at-limit")
@@ -569,6 +586,11 @@ class Orchestrator:
                 )
         if changes:
             return self.back_to_implement(store, ticket, f"review {cycle} requested changes: {', '.join(changes)}")
+        if held:
+            return None
+        over = [f"{role}: {verdict}" for role, outcome, verdict in results if outcome == "budget"]
+        if over:
+            return self.needs_owner(store, ticket, over[0])
         waits = sorted(verdict for _, outcome, verdict in results if outcome == "wait")
         if waits:
             return self.wait_for_group(store, ticket, "review panel", waits[-1])
