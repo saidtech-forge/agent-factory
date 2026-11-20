@@ -37,14 +37,15 @@ from agent_factory.runtimes import WRITE
 
 CACHE_SECONDS = 300.0
 PROBE_TIMEOUT_S = 30
-# shell words that are not programs on PATH
+# shell words that are not programs on PATH, and keywords after which a command follows
 _BUILTINS = frozenset(
-    "! . : [ [[ alias cd command echo eval exec exit export false for if printf pwd read return set shift source"
-    " test then true type ulimit umask unset while do done fi else elif case esac in time".split()
+    ". : [ [[ alias cd command echo eval exec exit export false printf pwd read return set shift source test true"
+    " type ulimit umask unset fi done esac in for select function case".split()
 )
+_KEYWORDS = frozenset("if then else elif do while until ! time { }".split())
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SEPARATORS = re.compile(r"&&|\|\||[;|&\n()]")
-_FD_REDIRECT = re.compile(r"\d*[<>]&\d*-?|&>>?")
+_SEPARATOR_TOKENS = frozenset({";", "&", "&&", "|", "||", "|&", "(", ")", ";;"})
+_REDIRECTS = frozenset({">", ">>", "<", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 
 _passed: dict[tuple[str, ...], float] = {}
 _cache_lock = threading.Lock()
@@ -178,24 +179,44 @@ def _absolute(name: str) -> bool:
     return os.path.isabs(name) or PureWindowsPath(name).is_absolute()
 
 
+def _unquote(token: str) -> str:
+    if "'" not in token and '"' not in token:
+        return token
+    try:
+        parts = shlex.split(token)
+    except ValueError:
+        return ""
+    return parts[0] if parts else ""
+
+
 def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
-    """Programs the verify commands start (first word of every simple command), then `extra`. Shell builtins,
-    words with expansions and paths relative to the checkout are skipped."""
+    """Programs the verify commands start (first word of every simple command), then `extra`. Tokenised like a
+    shell (quotes kept whole, so `python -c 'a; b'` is one command); shell builtins, words with expansions, paths
+    relative to the checkout and commands with unbalanced quotes are skipped: preflight never refuses on a guess."""
     names: list[str] = []
     for command in commands:
-        for segment in _SEPARATORS.split(_FD_REDIRECT.sub(" ", command)):
-            try:
-                words = shlex.split(segment, posix=True)
-            except ValueError:
-                continue
-            while words and _ASSIGNMENT.match(words[0]):  # `VAR=value cmd`
-                words.pop(0)
-            if not words or words[0] in _BUILTINS or any(c in words[0] for c in "$`*?"):
-                continue
-            name = words[0]
-            if ("/" in name or "\\" in name) and not _absolute(name):
-                continue
-            names.append(name)
+        lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        at_start, target = True, False
+        for token in tokens:
+            if target:  # the file of a redirection
+                target = False
+            elif token in _SEPARATOR_TOKENS:
+                at_start = True
+            elif token in _REDIRECTS:
+                target = True
+            elif at_start and not (_ASSIGNMENT.match(token) or token in _KEYWORDS):
+                at_start = False
+                name = _unquote(token)
+                if name in _BUILTINS or any(c in name for c in "$`*?") or not name:
+                    continue
+                if ("/" in name or "\\" in name) and not _absolute(name):
+                    continue
+                names.append(name)
     return list(dict.fromkeys([*names, *extra]))
 
 
@@ -250,9 +271,16 @@ def _runtime(cfg: Any, runtime: Any, name: str) -> Refusal | None:
     auth = [str(a) for a in overrides.get("auth_argv") or []]
     if auth:
         exe = shutil.which(auth[0]) or auth[0]
+        # the environment the attempt itself gets (`[runtimes.<name>] env`), so the probe checks the same login
+        env = {**os.environ, **{str(k): str(v) for k, v in dict(overrides.get("env") or {}).items()}}
         try:
             proc = subprocess.run(
-                [exe, *auth[1:]], capture_output=True, timeout=PROBE_TIMEOUT_S, check=False, stdin=subprocess.DEVNULL
+                [exe, *auth[1:]],
+                capture_output=True,
+                timeout=PROBE_TIMEOUT_S,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                env=env,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return Refusal("runtime", f"runtime {name}: auth check could not run ({exc})", "unavailable")

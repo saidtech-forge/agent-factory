@@ -220,6 +220,19 @@ def test_a_passing_auth_check_lets_the_attempt_run(project):
     assert not store.events(ticket.id, "preflight.failed")
 
 
+def test_the_auth_check_runs_with_the_runtime_env(project):
+    # the login lives in the runtime's own env table, like the attempt it guards
+    probe = "import os, sys; sys.exit(0 if os.environ.get('FORGE_P11_TOKEN') == 'yes' else 'Not logged in')"
+    table = (
+        f"[runtimes.envauth]\nargv = ['{EXE}', '{CLI}', '{{prompt_file}}']\n"
+        f"auth_argv = ['{EXE}', '-c', \"{probe}\"]\n"
+        'env = { FAKE_AGENT_MODE = "reply", FORGE_P11_TOKEN = "yes" }\n'
+    )
+    cfg, store, ticket = setup(project, table + '[roles.reviewer-correctness]\nruntime = "envauth"\n')
+    assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1) == ("ok", "PASS")
+    assert not store.events(ticket.id, "preflight.failed")
+
+
 def test_preflight_can_be_turned_off(project):
     cfg, store, ticket = setup(
         project, runtime_table("gone", binary=GONE) + '[roles.reviewer-correctness]\nruntime = "gone"\n'
@@ -242,11 +255,16 @@ def test_preflight_config_is_validated(project):
 def test_verify_tools_takes_the_program_of_every_simple_command():
     commands = [
         "uv run --with pytest python -m pytest -q",
-        "CI=1 npm test && npm run lint || echo failed; make check | tee log",
+        "CI=1 npm test && npm run lint || echo failed; make check 2>&1 | tee log",
         "./scripts/check.sh",
         "test -f README.md",
         '"C:/Program Files/x/tool.exe" --flag',
         "$TOOL run",
+        "python -c 'import sys; assert True; print(\"ok\")' > out.txt",  # separators inside quotes are data
+        "if [ -f x ]; then cargo test; fi",
+        "for f in a b; do ruff check $f; done",
+        "echo ';' notaprogram",
+        "broken 'quote",  # unbalanced: skipped, never a guess
     ]
     assert preflight.verify_tools(commands, ["extra"]) == [
         "uv",
@@ -254,6 +272,9 @@ def test_verify_tools_takes_the_program_of_every_simple_command():
         "make",
         "tee",
         "C:/Program Files/x/tool.exe",
+        "python",
+        "cargo",
+        "ruff",
         "extra",
     ]
 
