@@ -19,7 +19,10 @@ list the merged pull requests of each release.
 - In `shared-prefix`, council round 2 reads each round-1 ballot as a summary (verdict line and at most five points).
 - `forge ab prompts --tickets N --runtime R [--source fixtures|recorded --from <project>]` replays tickets through both
   layouts and writes `prompt-ab.csv` and `prompt-ab.md` (normalised prompt / cache-read / cache-write / output tokens,
-  USD, latency, verdict agreement). Attempt events record the layout used.
+  USD, latency, verdict agreement). Attempt events record the layout used. Like a production reviewer, every replayed
+  call is checked for read-only: a call after which the ticket worktree or the scratch project differs is recorded as
+  `read-only-violation` (no verdict, left out of agreement and cost), the checkout is restored before the next call,
+  and a second violation stops that ticket.
 - Design 7.3.3 records owner decision W8 and the guards that replace "persona before data".
 
 ## [0.2.0] - 2026-11-19

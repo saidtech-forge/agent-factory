@@ -350,6 +350,49 @@ def plan_calls(cfg: Any, ticket: Any, seats: int, steps: Sequence[str]) -> list[
 
 Runner = Callable[[str, Path, Path], Any]
 
+VIOLATION = "read-only-violation"  # the detail of a call after which a watched checkout differed (never a verdict)
+NOT_RESTORED = "checkout not restored"
+MAX_VIOLATIONS = 2  # a case whose runtime keeps editing the checkout is stopped at the second violation
+
+
+def is_violation(row: dict[str, Any]) -> bool:
+    return str(row.get("detail", "")).startswith(VIOLATION)
+
+
+def case_aborted(rows: Sequence[dict[str, Any]]) -> bool:
+    """A case stops once a checkout could not be restored or the runtime violated read-only again."""
+    flagged = [r for r in rows if is_violation(r)]
+    return len(flagged) >= MAX_VIOLATIONS or any(NOT_RESTORED in str(r["detail"]) for r in flagged)
+
+
+def checkout_state(path: Path) -> tuple[str | None, str]:
+    """(branch, commit) a checkout is on, to put it back after a call that moved or committed."""
+    from agent_factory import gitops
+
+    branch = gitops.git(path, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip() or None
+    head = gitops.git(path, "rev-parse", "--verify", "--quiet", "HEAD", check=False).stdout.strip()
+    return branch, head
+
+
+def restore_checkouts(states: dict[Path, tuple[str | None, str]], before: dict[str, str]) -> bool:
+    """Put every checkout back on its pre-call branch and commit, without tracked or untracked changes (ignored files,
+    the forge state, stay). True when each checkout then matches its pre-call snapshot again."""
+    from agent_factory import agent, gitops
+
+    try:
+        for path, (branch, head) in states.items():
+            if not head:
+                return False
+            if branch:
+                gitops.git(path, "checkout", "-q", "-f", branch.removeprefix("refs/heads/"))
+            else:
+                gitops.git(path, "checkout", "-q", "-f", "--detach", head)
+            gitops.git(path, "reset", "-q", "--hard", head)
+            gitops.git(path, "clean", "-q", "-ffd")
+        return not agent.changed_since(before, list(states))
+    except (gitops.GitError, OSError):
+        return False
+
 
 def run_case(
     cfg: Any,
@@ -367,6 +410,7 @@ def run_case(
     *,
     stop: Callable[[Sequence[dict[str, Any]]], bool] = lambda _rows: False,
 ) -> list[dict[str, Any]]:
+    from agent_factory import agent
     from agent_factory.ext import budget
     from agent_factory.runtimes import READ_ONLY
 
@@ -375,20 +419,30 @@ def run_case(
     first: dict[str, str] = {}
     positions: dict[str, int] = {}
     worktree = Path(ticket.worktree)
+    watched = list(dict.fromkeys([worktree, Path(cfg.project_root)]))  # what `_attempt_slot` watches for a reviewer
     for call in calls:
-        if stop(rows):
+        if stop(rows) or case_aborted(rows):
             break
         prompt = roles.build_prompt(layout_cfg, store, ticket, call.role, 1, persona=call.persona, change=case.change)
         positions[call.fanout] = positions.get(call.fanout, 0) + 1
         head = first.setdefault(call.fanout, prompt)
         label = f"{case.name}-{layout}-{call.fanout}{positions[call.fanout]}-{call.seat or call.role}"
         log_path = logs / f"{label}.log"
+        states = {path: checkout_state(path) for path in watched}
+        before = agent.snapshots(watched)
         started = time.perf_counter()
         result = runtime.run(prompt, worktree, READ_ONLY, model, profile, timeout_s, log_path)
         latency = time.perf_counter() - started
         context = {"persona": call.seat} if call.role == "council" else None
-        # like a production attempt (agent.py): a timed-out or failed run is never a verdict, whatever it printed
-        if result.timed_out:
+        changed = agent.changed_since(before, watched)
+        restored = True
+        if changed:
+            restored = restore_checkouts(states, before)  # the next call, and the other layout, see clean code
+        # like a production attempt (agent.py): a changed checkout, a timed-out or a failed run is never a verdict
+        if changed:
+            ok = False
+            verdict = f"{VIOLATION}{'' if restored else f' ({NOT_RESTORED})'}: changed {', '.join(changed)}"
+        elif result.timed_out:
             ok, verdict = False, f"no result within {timeout_s}s"
         elif result.exit_code != 0:
             ok, verdict = False, f"{runtime.name} exited with {result.exit_code}"
@@ -450,6 +504,8 @@ def _usd(rows: Sequence[dict[str, Any]]) -> str:
 
 
 def summary(rows: Sequence[dict[str, Any]], runtime: str, source: str, tickets: int) -> str:
+    violations = [r for r in rows if is_violation(r)]
+    rows = [r for r in rows if not is_violation(r)]  # a call that changed the checkout is no verdict and no cost sample
     lines = [
         f"# Prompt layout A/B: {runtime}, {tickets} ticket(s), {source}",
         "",
@@ -481,6 +537,8 @@ def summary(rows: Sequence[dict[str, Any]], runtime: str, source: str, tickets: 
         + (f" ({100 * agree / compared:.0f}%)." if compared else "."),
         f"- USD shared-prefix vs persona-first: {delta}.",
         f"- Unpriced calls: {sum(1 for r in rows if r['cost_source'] == 'unpriced')}.",
+        f"- Read-only violations: {len(violations)} call(s) changed a read-only checkout (put back before the next"
+        " call); they are left out of the table, the agreement and the USD comparison.",
         "- Calls run one after another; the layout order alternates per ticket. Token counts are normalised per CLI"
         " (Claude and OpenCode: prompt = input + cache read + cache write; Codex and Hermes: prompt = input).",
     ]
@@ -555,6 +613,9 @@ def run_ab(
                 )  # fmt: skip
                 rows += new
                 log(f"{case.name} {layout}: {len(new)} calls, ${_sum(new, 'usd'):.4f}")
+                if case_aborted(new):
+                    log(f"{case.name}: stopped, the runtime changed the read-only checkout ({VIOLATION})")
+                    break
     return rows
 
 

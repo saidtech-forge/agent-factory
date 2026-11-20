@@ -435,6 +435,69 @@ def test_a_failed_or_timed_out_call_is_never_a_valid_verdict(tmp_path):
     assert prompt_ab.agreement(rows) == (0, 0)
 
 
+EDITOR = r"""
+import pathlib, sys
+
+prompt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+target = pathlib.Path(sys.argv[2]) / "app" / "csv_export.py"
+seen = pathlib.Path(sys.argv[3])
+times = int(sys.argv[4])
+with seen.open("a", encoding="utf-8") as handle:
+    handle.write(str(target.read_text(encoding="utf-8").count("edited by the runtime")) + "\n")
+if times < 0 or len(seen.read_text(encoding="utf-8").split()) <= times:
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write("# edited by the runtime\n")
+sys.stdout.write("VERDICT: " + ("APPROVE" if "FORGE-ROLE: signer" in prompt else "PASS") + "\n\nok")
+"""
+
+
+def editing_runtime(tmp_path: Path, times: int | None):
+    """A command runtime that edits the tracked `app/csv_export.py` of its checkout (`times` calls, or every call),
+    printing the verdict of a valid reply; it records how many edits it found in the file at the start of each call."""
+    script = tmp_path / "editor.py"
+    seen = tmp_path / "seen.txt"
+    script.write_text(EDITOR, encoding="utf-8", newline="\n")
+    tail = f"{lit(str(seen))}, {lit(str(-1 if times is None else times))}"
+    argv = f"[{lit(sys.executable)}, {lit(str(script))}, '{{prompt_file}}', '{{cwd}}', {tail}]"
+    return f"[runtimes.editor]\nargv = {argv}\n", seen
+
+
+def test_a_runtime_that_edits_the_checkout_never_yields_a_verdict(tmp_path):
+    project = make_project(tmp_path)
+    config, seen = editing_runtime(tmp_path, None)
+    rows = prompt_ab.run_ab(
+        parse_config(project, config), prompt_ab.fixture_cases(1), "editor", steps=("review",), work=tmp_path / "ab"
+    )
+    # the edit is caught on the first call, undone, and the second violation stops the ticket (the other layout too)
+    assert len(rows) == 2 and not any(row["valid"] or row["verdict"] for row in rows)
+    assert all(row["detail"].startswith("read-only-violation: changed ") for row in rows)
+    assert prompt_ab.agreement(rows) == (0, 0)
+    worktree = tmp_path / "ab" / "project" / ".forge" / "state" / "worktrees" / "T1"
+    assert "edited by the runtime" not in (worktree / "app" / "csv_export.py").read_text(encoding="utf-8")
+    assert run_git(worktree, "status", "--porcelain") == ""
+    assert "Read-only violations: 2 call(s)" in prompt_ab.summary(rows, "editor", "fixtures", 1)
+    assert set(seen.read_text(encoding="utf-8").split()) == {"0"}  # every call found the clean file
+
+
+def test_after_a_read_only_violation_the_other_layout_runs_on_clean_code(tmp_path):
+    project = make_project(tmp_path)
+    config, seen = editing_runtime(tmp_path, 1)  # only the first call edits the checkout
+    rows = prompt_ab.run_ab(
+        parse_config(project, config), prompt_ab.fixture_cases(1), "editor", steps=("review",), work=tmp_path / "ab"
+    )
+    assert len(rows) == 6  # correctness, tests, signer, in both layouts
+    bad = [row for row in rows if not row["valid"]]
+    assert len(bad) == 1 and bad[0]["detail"].startswith("read-only-violation") and bad[0]["verdict"] == ""
+    assert (bad[0]["layout"], bad[0]["position"]) == (roles.PERSONA_FIRST, 1)
+    assert set(seen.read_text(encoding="utf-8").split()) == {"0"}  # no call, in either layout, saw the edit
+    worktree = tmp_path / "ab" / "project" / ".forge" / "state" / "worktrees" / "T1"
+    assert "edited by the runtime" not in (worktree / "app" / "csv_export.py").read_text(encoding="utf-8")
+    assert run_git(worktree, "status", "--porcelain") == ""
+    assert prompt_ab.agreement(rows) == (2, 2)  # the violating call's pair is left out
+    text = prompt_ab.summary(rows, "editor", "fixtures", 1)
+    assert "Read-only violations: 1 call(s)" in text and "2 of 2 calls valid in both" in text
+
+
 def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     source = make_project(tmp_path / "src")
     for branch in ("forge/T3", "forge/T5"):  # the reviewed code; a ticket without its branch cannot be replayed
