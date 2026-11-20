@@ -118,6 +118,7 @@ def test_a_config_without_the_new_tables_is_unchanged(tmp_path):
         "sources": {},
         "review_panel": {},
         "signer_alternate": None,
+        "prompt_layout": "persona-first",
     }
 
 

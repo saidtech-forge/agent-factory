@@ -33,13 +33,19 @@ def _cwd_for(cfg: Any, ticket: Any) -> Path:
     return Path(cfg.project_root)
 
 
-def _snapshots(paths: list[Path]) -> dict[str, str]:
+def snapshots(paths: list[Path]) -> dict[str, str]:
     from agent_factory import gitops
 
     # Parallel reviewers snapshot the same worktree; without this, `git status` takes index.lock opportunistically
     # and a concurrent snapshot can fail or differ spuriously.
     os.environ.setdefault("GIT_OPTIONAL_LOCKS", "0")
     return {str(p): gitops.snapshot(p) for p in paths}
+
+
+def changed_since(before: dict[str, str], paths: list[Path]) -> list[str]:
+    """The watched checkouts whose snapshot differs from `before`: the read-only guard of a call (`_attempt_slot`
+    here, and the A/B harness in `ext/prompt_ab.py`)."""
+    return [p for p, snap in snapshots(paths).items() if before[p] != snap]
 
 
 def write_artifact(store: Any, ticket_id: str, name: str, text: str) -> Path:
@@ -418,7 +424,7 @@ def _attempt_slot(
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
     while used[0] < max_attempts:
-        before = _snapshots(watched)
+        before = snapshots(watched)
         with budget.ADMISSION:  # preflight and start are one step: parallel attempts see each other's reservation
             block = budget.preflight(cfg, store, ticket) if enforce else None
             if block is None:
@@ -438,7 +444,7 @@ def _attempt_slot(
             store.finish_attempt(attempt_id, None, "error", None, cost_usd=cost_usd, cost_source=cost_source)
             store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
             raise
-        changed = [p for p, snap in _snapshots(watched).items() if before[p] != snap]
+        changed = changed_since(before, watched)
         failure = None
         if changed:
             outcome, detail = "violation", f"read-only role changed {', '.join(changed)}"
@@ -480,6 +486,7 @@ def _attempt_slot(
                 "model": settings.model,
                 "detail": detail,
                 "log": str(log_path),
+                "layout": roles.prompt_layout(cfg),
                 **({"member": member.name} if member is not None else {}),
                 **({"weight": weight} if weight is not None else {}),
                 **({"seat": seat} if seat else {}),

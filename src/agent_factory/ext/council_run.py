@@ -801,6 +801,47 @@ def convene(cfg: Any, store_factory: Callable[[], Any], ticket: Any, request: Re
     return vote(cfg, store_factory, store, ticket, sitting, request, library, list(seats), pick)
 
 
+SUMMARY_POINTS = 5
+SUMMARY_POINT_CHARS = 300
+
+
+def ballot_summary(text: str) -> str:
+    """A round-1 ballot as round 2 reads it in the shared-prefix layout (owner decision W8): the verdict line (verdict,
+    persona, scope) and at most five points, the `Reason:` line and the `- ` findings first, else the first line of
+    the summary. Each point is cut at 300 characters."""
+    lines = text.replace("\r\n", "\n").strip().split("\n")
+    body = [line.strip() for line in lines[1:] if line.strip()]
+    reasons = [line for line in body if line.lower().startswith("reason:")]
+    findings = [line for line in body if line.startswith("- ")]
+    points = [*reasons, *findings] or body[:1]
+    out = [lines[0].strip(), *(f"- {p.removeprefix('- ')}"[:SUMMARY_POINT_CHARS] for p in points[:SUMMARY_POINTS])]
+    if len(points) > SUMMARY_POINTS:
+        out.append(f"(+{len(points) - SUMMARY_POINTS} more points in the full ballot)")
+    return "\n".join(out)
+
+
+def round_one_section(cfg: Any, store: Any, ticket: Any, sitting: Sitting, seats: Sequence[Seat]) -> tuple[str, str]:
+    """What every round-2 seat reads: the round-1 ballots labelled by persona, members withheld. One text for every
+    seat of the round, so it belongs to their shared ticket pack; in the shared-prefix layout each ballot is reduced
+    to `ballot_summary`."""
+    summarise = roles.prompt_layout(cfg) == roles.SHARED_PREFIX
+    first = rows_of(store, ticket.id, sitting, 1)
+    texts = []
+    for seat in seats:
+        row = first.get(seat.seat)
+        name = f"{sitting.prefix}{seat.seat}"
+        path = Path(store.artifact_dir(ticket.id)) / roles.artifact_name("council", sitting.cycle, seat=name)
+        body = path.read_text(encoding="utf-8").strip() if row and path.is_file() else "(no valid ballot)"
+        if summarise and row and path.is_file():
+            body = ballot_summary(body)
+        texts.append(f"### {seat.seat} ({seat.persona})\n{body}")
+    heading = "Round-1 ballots (labelled by persona, members withheld)"
+    if summarise:
+        heading = "Round-1 ballots, summarised: verdict line and at most 5 points each (labelled by persona, members"
+        heading += " withheld)"
+    return heading, "\n\n".join(texts)
+
+
 def vote(
     cfg: Any,
     store_factory: Callable[[], Any],
@@ -828,15 +869,7 @@ def vote(
         todo = [seat for seat in seats if seat.seat not in done]
         sections: list[tuple[str, str]] = []
         if round_no == 2:
-            first = rows_of(store, ticket.id, sitting, 1)
-            texts = []
-            for seat in seats:
-                row = first.get(seat.seat)
-                name = f"{sitting.prefix}{seat.seat}"
-                path = Path(store.artifact_dir(ticket.id)) / roles.artifact_name("council", sitting.cycle, seat=name)
-                body = path.read_text(encoding="utf-8") if row and path.is_file() else "(no valid ballot)"
-                texts.append(f"### {seat.seat} ({seat.persona})\n{body.strip()}")
-            sections = [("Round-1 ballots (labelled by persona, members withheld)", "\n\n".join(texts))]
+            sections = [round_one_section(cfg, store, ticket, sitting, seats)]
 
         def one(seat: Seat, round_no: int = round_no, sections=sections) -> tuple[Seat, str, str, Any]:
             local = store_factory()
