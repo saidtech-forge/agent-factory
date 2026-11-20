@@ -4,7 +4,8 @@
 Every call is recorded as one JSON file in <state-dir>/calls/ (argv, stdin, cwd). The reply comes from the
 scripted responses in <state-dir>/responses/*.json: the most specific matching response wins (longest argv
 prefix, then most `contains` tokens), ties go to the earliest file; a response with `times` is used at most that
-many times. Without a match the fake exits 1, like gh does on an unknown request.
+many times, and `sleep` delays the reply by that many seconds. Without a match the fake exits 1, like gh does on
+an unknown request.
 """
 
 import json
@@ -59,6 +60,7 @@ def main():
         return 1
     path, spec, used_file, used = chosen
     used_file.write_text(str(used + 1))
+    time.sleep(float(spec.get("sleep", 0)))
     sys.stdout.write(spec.get("stdout", ""))
     sys.stderr.write(spec.get("stderr", ""))
     return int(spec.get("exit_code", 0))

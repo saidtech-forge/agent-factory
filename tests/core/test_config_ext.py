@@ -124,6 +124,10 @@ def test_a_config_without_the_new_tables_is_unchanged(tmp_path):
         "preflight_enabled": True,
         "preflight_tools": [],
         "preflight_lock_wait_seconds": 5,
+        # context economy P1.6 defaults
+        "land_poll_seconds": 30,
+        "land_poll_max_seconds": 300,
+        "land_watch_seconds": 0,
     }
 
 
