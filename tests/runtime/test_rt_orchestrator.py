@@ -19,7 +19,7 @@ import pytest
 from rt_harness import Doctor, agent_calls, gh_calls, kinds, make_config, make_deps, moves
 from rt_support import HERE, make_project, run_git
 
-from agent_factory import land, orchestrator
+from agent_factory import orchestrator
 from agent_factory.orchestrator import EXIT_DONE, EXIT_ENV, EXIT_ERROR, EXIT_WAITING, Orchestrator
 from agent_factory.runtimes.base import kill_tree
 from agent_factory.state import Store, pid_alive
@@ -136,7 +136,7 @@ def test_max_cycles_goes_to_needs_owner(project):
 
 def test_pending_checks_wait_without_busy_looping_then_land(project, fake_gh_state):
     script_checks(fake_gh_state, PENDING, PASS)
-    code, store, ticket, cfg, deps = start(project, {"implementer": [GOOD]})
+    code, store, ticket, cfg, deps = start(project, {"implementer": [GOOD]}, land_poll_seconds=300)
     assert code == EXIT_WAITING and ticket.phase == "land" and "checks are pending" in ticket.note
     due = datetime.fromisoformat(ticket.next_check_at)
     assert due > datetime.now(UTC) + timedelta(minutes=4)
@@ -149,10 +149,10 @@ def test_pending_checks_wait_without_busy_looping_then_land(project, fake_gh_sta
 
 
 def test_wait_flag_sleeps_until_the_next_land_check(project, fake_gh_state, monkeypatch):
-    monkeypatch.setattr(land, "POLL_MINUTES", 0.03)
     monkeypatch.setattr(orchestrator, "HEARTBEAT_SECONDS", 0.5)
     script_checks(fake_gh_state, PENDING, PENDING, PASS)
-    code, store, ticket, _, _ = start(project, {"implementer": [GOOD]}, wait=True)
+    poll = {"land_poll_seconds": 1, "land_poll_max_seconds": 2}
+    code, store, ticket, _, _ = start(project, {"implementer": [GOOD]}, wait=True, **poll)
     assert code == EXIT_DONE and ticket.phase == "landed"
     verdicts = [e["data"]["verdict"] for e in store.events(ticket.id, "land")]
     assert verdicts == ["WAIT", "WAIT", "LANDED"]
