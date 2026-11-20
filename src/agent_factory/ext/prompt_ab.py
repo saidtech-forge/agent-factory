@@ -164,6 +164,11 @@ def fixture_cases(count: int) -> list[Case]:
             "build-1.md": f"VERDICT: READY\n\nImplemented {topic} in app/{slug}.py with tests; all checks pass.\n",
             "verify-1.md": "VERDICT: PASS\n\nAll configured checks passed.\n",
         }
+        # the review panel's own artifacts, so the signer and the council judge with the evidence production gives them
+        panel = [*roles.DEFAULT_PANEL[risk], *(r for s in surfaces for r in roles.DEFAULT_PANEL.get(s, []))]
+        for reviewer in dict.fromkeys(panel):
+            name = reviewer.removeprefix("reviewer-")
+            artifacts[f"review-1-{name}.md"] = f"VERDICT: PASS\n\n{name.capitalize()} review: every criterion holds.\n"
         files = {f"app/{slug}.py": _module(topic, index), f"tests/test_{slug}.py": _tests(topic)}
         cases.append(Case(f"F{index}", f"{title} (fixture {index})", request, risk, surfaces, artifacts, files))
     return cases
@@ -199,7 +204,14 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
         if not (folder / f"build-{cycle}.md").is_file():
             continue
         names = ("triage.md", "plan.md", f"build-{cycle}.md", f"verify-{cycle}.md")
-        artifacts = {n: (folder / n).read_text(encoding="utf-8") for n in names if (folder / n).is_file()}
+        reviews_of_cycle = sorted(p.name for p in folder.glob(f"review-{cycle}-*.md"))
+        artifacts = {
+            # replayed as cycle 1; the signer and the council get the recorded reviews and signoff, the same in both
+            # layouts, as production gives them the reviews and signoff of their cycle
+            re.sub(rf"^(build|verify|review)-{cycle}(?=[-.])", r"\1-1", n): (folder / n).read_text(encoding="utf-8")
+            for n in (*names, *reviews_of_cycle, "signoff.md")
+            if (folder / n).is_file()
+        }
         try:
             risk, surfaces = roles.triage_fields(artifacts["triage.md"])
         except roles.VerdictError:
@@ -246,9 +258,8 @@ def stage(cfg: Any, store: Any, case: Case) -> Any:
     ticket = store.create_ticket("ab", case.name, case.title, case.request)
     ticket = store.update(ticket.id, risk=case.risk, surfaces=list(case.surfaces))
     adir = Path(store.artifact_dir(ticket.id))
-    for name, text in case.artifacts.items():
-        cycle_free = re.sub(r"-\d+\.md$", "-1.md", name)  # replay the last cycle as cycle 1
-        (adir / cycle_free).write_text(text, encoding="utf-8", newline="\n")
+    for name, text in case.artifacts.items():  # named for cycle 1 (recorded_cases renames the replayed cycle)
+        (adir / name).write_text(text, encoding="utf-8", newline="\n")
     worktree = gitops.ensure_worktree(cfg, ticket)
     if case.files:
         for path, text in case.files.items():

@@ -396,6 +396,10 @@ def test_the_ab_harness_replays_fixtures_through_both_layouts(tmp_path):
         if r["layout"] == roles.SHARED_PREFIX
     }
     assert all(first[key] < shared[key] for key in first)  # council seats share only the role template
+    signers = [p.read_text(encoding="utf-8") for p in (tmp_path / "ab" / "logs").glob("F1-*-signer.prompt.md")]
+    assert len(signers) == 2 and all(
+        "### review-1-correctness.md" in p and "### review-1-tests.md" in p for p in signers
+    )
     text = prompt_ab.summary(rows, "fake", "fixtures", 2)
     csv_path, md_path = prompt_ab.write_outputs(rows, tmp_path / "out", text)
     with csv_path.open(encoding="utf-8", newline="") as handle:
@@ -447,15 +451,39 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
         "Diff:\n+recorded line\n<<<END CHANGE-0123456789ab>>>\n",
         encoding="utf-8",
     )
-    (case,) = prompt_ab.recorded_cases(source, 5)
+    (folder / "signoff.md").write_text("VERDICT: APPROVE\n\nRecorded signoff.", encoding="utf-8")
+    # T5 was reviewed in cycle 2: its cycle-2 build, verify and reviews are replayed as cycle 1
+    later = source / ".forge" / "state" / "tickets" / "T5"
+    (later / "logs").mkdir(parents=True)
+    recorded = {
+        **ARTIFACTS,
+        "build-2.md": "VERDICT: READY\n\nSecond build.",
+        "verify-2.md": "VERDICT: PASS\n\nok",
+        "review-2-tests.md": "VERDICT: PASS\n\nRecorded tests review.",
+    }
+    for name, text in recorded.items():
+        (later / name).write_text(text, encoding="utf-8")
+    (later / "logs" / "signer-c2-7.prompt.md").write_text(
+        "- Title: Second\n<<<BEGIN CHANGE-0123456789ab>>>\nDiff:\n+second\n<<<END CHANGE-0123456789ab>>>\n",
+        encoding="utf-8",
+    )
+    case, second = prompt_ab.recorded_cases(source, 5)
     assert (case.name, case.title, case.risk, case.surfaces) == ("T3", "Add export", "high", ("security", "ui"))
     assert case.change == "Diff:\n+recorded line" and set(case.artifacts) == {
-        "triage.md", "plan.md", "build-1.md", "verify-1.md"}  # fmt: skip
+        "triage.md", "plan.md", "build-1.md", "verify-1.md", "review-1-correctness.md", "signoff.md"}  # fmt: skip
+    assert (second.name, second.change) == ("T5", "Diff:\n+second")
+    assert second.artifacts["build-1.md"] == "VERDICT: READY\n\nSecond build."
+    assert second.artifacts["review-1-tests.md"] == "VERDICT: PASS\n\nRecorded tests review."
+    assert "review-1-correctness.md" not in second.artifacts  # a review of another cycle never leaks in
     project = make_project(tmp_path / "p")
     rows = prompt_ab.run_ab(make_config(project, {}), [case], "fake", seats=1, work=tmp_path / "ab")
     assert rows and all(row["valid"] for row in rows)
-    prompts = list((tmp_path / "ab" / "logs").glob("*.prompt.md"))
-    assert prompts and all("+recorded line" in p.read_text(encoding="utf-8") for p in prompts)
+    prompts = {p.name: p.read_text(encoding="utf-8") for p in (tmp_path / "ab" / "logs").glob("*.prompt.md")}
+    assert prompts and all("+recorded line" in text for text in prompts.values())
+    # the signer and the council judge with the recorded reviews (and the council with the signoff) in both layouts
+    later_roles = {n: t for n, t in prompts.items() if "signer" in n or "council" in n}
+    assert len(later_roles) == 4 and all("### review-1-correctness.md" in t for t in later_roles.values())
+    assert all("Recorded signoff." in t for n, t in later_roles.items() if "council" in n)
 
 
 def test_forge_ab_prompts_writes_the_csv_and_the_summary(tmp_path, capsys):
