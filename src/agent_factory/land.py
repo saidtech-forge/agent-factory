@@ -3,14 +3,20 @@
 
 Outcomes: "landed", "wait" (stay in `land` with `next_check_at`), "back-to-implement" or "needs-owner".
 `try_land` applies the outcome to the store itself and writes `land.md`.
+
+Re-checks back off (context economy P1.6): the n-th WAIT on the same head schedules the next check after
+`[land] poll_seconds * 2**n`, capped at `poll_max_seconds` (30 s -> 5 min by default). A new head starts at
+`poll_seconds` again. With `watch_seconds > 0` pending checks are first watched with `gh pr checks --watch` for at
+most that long (never past the wait deadline); the landing decision is still taken from a fresh `checks()` query.
 """
 
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from agent_factory.github import GitHub, GitHubError
+from agent_factory.github import GitHub, GitHubError, gh_binary
 from agent_factory.gitops import (
     GitError,
     ensure_worktree,
@@ -27,14 +33,25 @@ from agent_factory.verify import run_verify
 if TYPE_CHECKING:
     from agent_factory.config import Config
 
-POLL_MINUTES = 5
+
+def poll_delay(cfg: Config, waits: int) -> timedelta:
+    """Delay before the next landing check after `waits` earlier WAITs on the same head."""
+    first, cap = cfg.land_poll_seconds, cfg.land_poll_max_seconds
+    return timedelta(seconds=min(cap, first * 2 ** min(waits, 16)))
 
 
 class _Lander:
-    def __init__(self, cfg: Config, store: Store, gh: GitHub, ticket: Ticket, now: datetime) -> None:
-        self.cfg, self.store, self.gh, self.ticket, self.now = cfg, store, gh, ticket, now
+    def __init__(self, cfg: Config, store: Store, gh: GitHub, ticket: Ticket, now: datetime | None) -> None:
+        self.cfg, self.store, self.gh, self.ticket = cfg, store, gh, ticket
+        self.fixed_now = now  # an injected clock (tests) stays fixed; otherwise every decision reads the time anew
+        self.now = now or utcnow()
 
-    def report(self, verdict: str, reasons: list[str]) -> None:
+    def clock(self) -> datetime:
+        """The current time: syncing, verifying and watching take minutes, so deadlines and the next check are
+        computed from the time they are decided, not from the start of the landing check."""
+        return self.fixed_now or utcnow()
+
+    def report(self, verdict: str, reasons: list[str], **extra: object) -> None:
         out_dir = artifact_path(self.cfg.project_root, self.ticket.id)
         out_dir.mkdir(parents=True, exist_ok=True)
         head = self.ticket.head_sha or "unknown"
@@ -45,7 +62,7 @@ class _Lander:
             *(f"- {reason}" for reason in reasons),
         ]
         (out_dir / "land.md").write_text("\n".join(body) + "\n", encoding="utf-8", newline="\n")
-        self.store.event(self.ticket.id, "land", {"verdict": verdict, "reasons": reasons, "head": head})
+        self.store.event(self.ticket.id, "land", {"verdict": verdict, "reasons": reasons, "head": head, **extra})
 
     def landed(self, reasons: list[str]) -> str:
         self.report("LANDED", reasons)
@@ -66,15 +83,39 @@ class _Lander:
         return "back-to-implement" if moved.phase == "implement" else "needs-owner"
 
     def wait(self, reasons: list[str]) -> str:
-        deadline = from_iso(self.ticket.phase_entered_at) + timedelta(minutes=self.cfg.land_wait_minutes)
-        if self.now >= deadline:
+        deadline, now = self.deadline(), self.clock()
+        if now >= deadline:
             return self.escalate(
                 [f"still waiting after {self.cfg.land_wait_minutes} minutes", *reasons], verdict="ESCALATE"
             )
-        next_check = min(self.now + timedelta(minutes=POLL_MINUTES), deadline)
-        self.report("WAIT", [*reasons, f"next check at {to_iso(next_check)}"])
+        next_check = min(now + poll_delay(self.cfg, self.waits_on_head()), deadline)
+        delay = round((next_check - now).total_seconds())
+        self.report("WAIT", [*reasons, f"next check at {to_iso(next_check)}"], next_check_s=delay)
         self.store.update(self.ticket.id, next_check_at=to_iso(next_check), note="Waiting: " + "; ".join(reasons))
         return "wait"
+
+    def deadline(self) -> datetime:
+        return from_iso(self.ticket.phase_entered_at) + timedelta(minutes=self.cfg.land_wait_minutes)
+
+    def waits_on_head(self) -> int:
+        """WAITs reported on the ticket's current head since it last entered `land` (the backoff exponent)."""
+        events = self.store.events(self.ticket.id)
+        entered = max((i for i, e in enumerate(events) if e["kind"] == "move"), default=-1)
+        head = self.ticket.head_sha or "unknown"
+        return sum(
+            e["kind"] == "land" and e["data"].get("verdict") == "WAIT" and e["data"].get("head") == head
+            for e in events[entered + 1 :]
+        )
+
+    def watched(self, head: str) -> bool:
+        """Block on `gh pr checks --watch` (P1.6, opt-in) for at most `watch_seconds`, never past the deadline.
+        True when a watch ran: the caller then queries the checks again, whether or not gh returned in time."""
+        limit = min(self.cfg.land_watch_seconds, (self.deadline() - self.clock()).total_seconds())
+        if limit < 1 or not shutil.which(gh_binary()):
+            return False
+        finished = self.gh.watch_checks(self.ticket.pr, limit)
+        self.store.event(self.ticket.id, "land.watch", {"head": head, "seconds": round(limit), "finished": finished})
+        return True
 
     def verified(self, head: str) -> bool:
         return any(
@@ -125,6 +166,8 @@ class _Lander:
             if cfg.review_bot:
                 gh.request_review_bot(ticket.pr, head)
             checks = gh.checks(ticket.pr)
+            if checks["state"] == "pending" and self.watched(head):
+                checks = gh.checks(ticket.pr)
             if checks["state"] == "failure":
                 back.append(f"failing checks: {', '.join(checks['failing'])}")
             elif checks["state"] == "pending":
@@ -180,4 +223,4 @@ def try_land(cfg: Config, store: Store, gh: GitHub, ticket: Ticket, *, now: date
     current = store.get(ticket.id)
     if current.phase != "land":
         raise ValueError(f"{current.id} is in {current.phase}, not land")
-    return _Lander(cfg, store, gh, current, now or utcnow()).run()
+    return _Lander(cfg, store, gh, current, now).run()

@@ -1,13 +1,14 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 import dataclasses
+import time
 from datetime import timedelta
 
 import pytest
 
 from agent_factory.github import GitHub
 from agent_factory.gitops import ensure_worktree, push_branch
-from agent_factory.land import POLL_MINUTES, try_land
-from agent_factory.state import from_iso, to_iso
+from agent_factory.land import poll_delay, try_land
+from agent_factory.state import from_iso, to_iso, utcnow
 
 PR = 11
 BOT = {"login": "chatgpt-codex-connector[bot]", "request": "@codex review"}
@@ -144,7 +145,7 @@ def test_pending_checks_wait_with_next_check_at(landing):
     assert landing.land(minutes_in_land=10) == "wait"
     ticket = landing.current
     assert ticket.phase == "land"
-    expected = from_iso(ticket.phase_entered_at) + timedelta(minutes=10 + POLL_MINUTES)
+    expected = from_iso(ticket.phase_entered_at) + timedelta(minutes=10, seconds=30)  # first re-check: 30 s
     assert ticket.next_check_at == to_iso(expected)
     assert "checks are pending" in ticket.note
     assert landing.land_md().startswith("VERDICT: WAIT\n")
@@ -155,7 +156,7 @@ def test_next_check_never_passes_the_wait_deadline(landing):
     landing.pr_view()
     landing.checks([{"name": "test", "bucket": "pending"}])
     landing.threads(0)
-    assert landing.land(minutes_in_land=58) == "wait"
+    assert landing.land(minutes_in_land=59.8) == "wait"  # 12 s left, less than the first 30 s delay
     ticket = landing.current
     assert ticket.next_check_at == to_iso(from_iso(ticket.phase_entered_at) + timedelta(minutes=60))
 
@@ -361,3 +362,134 @@ def test_cached_verify_does_not_cover_edits_made_while_waiting(landing):
     assert landing.land() == "back-to-implement"
     assert not landing.fake_gh.calls("pr", "merge")
     assert "verify failed after syncing" in landing.current.note
+
+
+# ---------------------------------------------------------------- adaptive landing check (context economy P1.6)
+
+
+def _pending(landing):
+    landing.pr_view()
+    landing.checks([{"name": "test", "bucket": "pending"}])
+    landing.threads(0)
+
+
+def _delays(landing, minutes, cfg=None):
+    """Land once at each minute mark; the seconds from each check to the next_check_at it scheduled."""
+    out = []
+    for minute in minutes:
+        assert landing.land(cfg, minutes_in_land=minute) == "wait"
+        ticket = landing.current
+        out.append((from_iso(ticket.next_check_at) - from_iso(ticket.phase_entered_at)).total_seconds() - minute * 60)
+    return out
+
+
+def test_poll_delay_doubles_from_30_seconds_to_a_5_minute_cap(landing):
+    assert [poll_delay(landing.cfg, n).total_seconds() for n in range(7)] == [30, 60, 120, 240, 300, 300, 300]
+
+
+def test_repeated_waits_on_one_head_back_off_exponentially(landing):
+    _pending(landing)
+    assert _delays(landing, [1, 2, 4, 7, 12, 18]) == [30, 60, 120, 240, 300, 300]
+    events = landing.store.events(landing.ticket.id, "land")
+    assert [e["data"]["next_check_s"] for e in events] == [30, 60, 120, 240, 300, 300]
+
+
+def test_the_backoff_is_configurable(landing):
+    _pending(landing)
+    cfg = dataclasses.replace(landing.cfg, land_poll_seconds=5, land_poll_max_seconds=20)
+    assert _delays(landing, [1, 2, 3, 4], cfg) == [5, 10, 20, 20]
+
+
+def test_a_new_head_restarts_the_backoff(landing):
+    _pending(landing)
+    assert _delays(landing, [1, 2]) == [30, 60]
+    landing.repo.write("feature.txt", "feature v2\n", cwd=landing.path)
+    landing.repo.commit("fix: second head (T1)", cwd=landing.path)  # the PR still reports the old head: forge pushes
+    assert _delays(landing, [3]) == [30]
+    assert "pushed" in landing.current.note
+
+
+def test_a_new_entry_into_land_restarts_the_backoff(landing):
+    _pending(landing)
+    assert _delays(landing, [1, 2]) == [30, 60]
+    landing.store.move(landing.ticket.id, "needs-owner", "paused")
+    landing.store.move(landing.ticket.id, "land", "owner resumed")
+    assert _delays(landing, [1]) == [30]
+
+
+def test_watch_wakes_on_finished_checks_and_lands_without_waiting(landing):
+    landing.pr_view(times=1)
+    landing.pr_view(state="MERGED", draft=False)
+    landing.checks([{"name": "test", "bucket": "pending"}], times=1)
+    landing.checks([{"name": "test", "bucket": "pass"}])
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch")
+    landing.threads(0)
+    landing.fake_gh.respond("pr", "ready")
+    landing.fake_gh.respond("pr", "merge")
+    cfg = dataclasses.replace(landing.cfg, land_watch_seconds=120)
+    assert landing.land(cfg) == "landed"
+    (watch,) = landing.fake_gh.calls("pr", "checks", str(PR), "--watch")
+    # required_checks = "required" and the PR has required checks: the watch covers exactly those
+    assert watch["argv"] == ["pr", "checks", str(PR), "--watch", "--interval", "10", "--required"]
+    (event,) = landing.store.events(landing.ticket.id, "land.watch")
+    assert event["data"]["finished"] is True and event["data"]["head"] == landing.head
+
+
+def test_the_watch_covers_all_checks_when_the_policy_is_all(landing):
+    _pending(landing)
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch")
+    cfg = dataclasses.replace(landing.cfg, land_watch_seconds=60, required_checks="all")
+    assert landing.land(cfg) == "wait"
+    (watch,) = landing.fake_gh.calls("pr", "checks", str(PR), "--watch")
+    assert "--required" not in watch["argv"]
+
+
+def test_a_watch_that_outlasts_watch_seconds_is_stopped_and_the_ticket_waits(landing):
+    _pending(landing)
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=20)
+    cfg = dataclasses.replace(landing.cfg, land_watch_seconds=1)
+    assert landing.land(cfg) == "wait"  # real clock: sync, verify and the watch all take time
+    ended = utcnow()
+    (event,) = landing.store.events(landing.ticket.id, "land.watch")
+    assert event["data"] == {"head": landing.head, "seconds": 1, "finished": False}
+    # the next check counts from when the WAIT was decided, not from the start of the landing check
+    assert from_iso(landing.current.next_check_at) >= ended + timedelta(seconds=28)
+
+
+def test_watch_checks_kills_gh_after_the_timeout(landing):
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=30)
+    started = time.monotonic()
+    assert GitHub(dataclasses.replace(landing.cfg, required_checks="all")).watch_checks(PR, 1) is False
+    assert time.monotonic() - started < 20, "gh is killed after the timeout, not waited for"
+
+
+def test_checks_are_queried_again_after_a_watch_that_timed_out(landing):
+    landing.pr_view(times=1)
+    landing.pr_view(state="MERGED", draft=False)
+    landing.checks([{"name": "test", "bucket": "pending"}], times=2)  # the first query and the watch's probe
+    landing.checks([{"name": "test", "bucket": "pass"}])
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=20)
+    landing.threads(0)
+    landing.fake_gh.respond("pr", "ready")
+    landing.fake_gh.respond("pr", "merge")
+    assert landing.land(dataclasses.replace(landing.cfg, land_watch_seconds=1)) == "landed"
+    assert landing.store.last_event(landing.ticket.id, "land.watch")["data"]["finished"] is False
+
+
+def test_watch_is_off_by_default_and_never_runs_past_the_wait_deadline(landing):
+    _pending(landing)
+    assert landing.land(minutes_in_land=1) == "wait"
+    cfg = dataclasses.replace(landing.cfg, land_watch_seconds=600)
+    assert landing.land(cfg, minutes_in_land=59.99) == "wait"  # 0.6 s left: below one second, no watch
+    assert not landing.fake_gh.calls("pr", "checks", str(PR), "--watch")
+
+
+def test_land_poll_settings_are_validated(tmp_path):
+    from agent_factory.config import ConfigError, parse_config
+
+    cfg = parse_config(tmp_path, "[land]\npoll_seconds = 10\npoll_max_seconds = 90\nwatch_seconds = 120\n")
+    assert (cfg.land_poll_seconds, cfg.land_poll_max_seconds, cfg.land_watch_seconds) == (10, 90, 120)
+    with pytest.raises(ConfigError, match="poll_max_seconds must be >= land.poll_seconds"):
+        parse_config(tmp_path, "[land]\npoll_seconds = 60\npoll_max_seconds = 30\n")
+    with pytest.raises(ConfigError, match="poll_seconds must be >= 1"):
+        parse_config(tmp_path, "[land]\npoll_seconds = 0\n")
