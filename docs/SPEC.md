@@ -122,8 +122,9 @@ checks, deterministically and without a model call: for the implementer, that it
 accept a new file, that the git dir holds no `index.lock` (a lock is never removed while any git process is alive; the
 refusal names their process ids; with no git process running it is stale, removed and logged as
 `preflight.lock-removed`) and that every program a verify command cannot succeed without (plus `[preflight] tools`)
-resolves in the verify shell (commands with `||`, `&`, subshells or `if`/`for`/`while`, and anything after a `PATH=`
-assignment, `export`, `cd` or `source`, are not inferred, so preflight never refuses on a guess); for every role, that
+resolves in the verify shell (an unquoted newline separates commands like `;`; commands with `||`, `&`, subshells,
+`if`/`for`/`while` or a here-document, anything after a `PATH=` assignment, `export`, `cd` or `source`, and every
+command cmd.exe runs are not inferred, so preflight never refuses on a guess); for every role, that
 the runtime answers its version probe and, when `[runtimes.<name>] auth_argv` is set, that this login check exits 0. A
 refusal creates no attempt row and no cost and is recorded as `preflight.failed` with the check and the reason. A
 runtime refusal counts as that member's infra failure (`unavailable` or `auth`), so an agent group moves to its next

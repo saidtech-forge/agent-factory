@@ -394,7 +394,7 @@ def check_verify_tools(cfg: Any) -> list[Check]:
 
     if not getattr(cfg, "preflight_enabled", True):
         return []
-    names = preflight.verify_tools(cfg.verify_commands, getattr(cfg, "preflight_tools", []))
+    names = preflight.verify_tools(cfg.verify_commands, getattr(cfg, "preflight_tools", []), cfg.shell)
     if not names:
         return []
     missing = preflight.missing_tools(cfg.shell, names)

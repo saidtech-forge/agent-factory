@@ -285,6 +285,45 @@ def test_verify_tools_takes_only_the_programs_a_command_cannot_succeed_without()
     assert preflight.verify_tools(["npm test", "npm run lint && tee x"], ["extra"]) == ["npm", "tee", "extra"]
 
 
+def test_a_newline_separates_commands_like_the_shell_does():
+    required = {
+        # only the last line decides the exit status: the first program may be missing
+        'forge-optional-missing-p11 --version\npython -c "pass"': ["python"],
+        "flake8 .\r\nmypy src\r\n": ["mypy"],
+        "npm ci &&\n  npm test": ["npm"],  # a newline after `&&` or `|` continues the command
+        "make check |\n  tee log": ["tee"],
+        "ruff check . \\\n  --fix && \\\n  mypy src": ["ruff", "mypy"],  # backslash-newline joins the lines
+        "python -c 'import sys\nsys.exit(0)'": ["python"],  # a quoted newline is data
+        "lint-a # see b; c\npytest -q": ["pytest"],  # a comment ends at the newline, its `;` is data
+        "pytest -q  # unit tests": ["pytest"],
+        "a-b#c --flag": ["a-b#c"],  # `#` inside a word starts no comment
+    }
+    nothing = [
+        "python - <<EOF\nimport sys\nEOF",  # a here-document body is data, not commands
+        "lint-a # don't\npytest -q",  # a quote inside a comment: not parsed, never a guess
+        "pytest -q\nforge-optional-missing-p11 || true",
+        "make check\n&& pytest",  # an operator at the start of a line: not parsed
+    ]
+    assert {c: preflight.required_programs(c) for c in required} == required
+    assert {c: preflight.required_programs(c) for c in nothing} == dict.fromkeys(nothing, [])
+
+
+def test_no_program_is_inferred_from_commands_that_cmd_runs():
+    # cmd.exe has another grammar (`&` runs both sides, a newline ends the command line): POSIX inference
+    # would guess, so only `[preflight] tools` are required there
+    inferred = ["forge-missing-tool-p11"] if os.name != "nt" else []  # off Windows, shell "cmd" runs /bin/sh
+    assert preflight.verify_tools(["forge-missing-tool-p11 -q"], ["extra"], "cmd") == [*inferred, "extra"]
+
+
+def test_a_multiline_verify_command_whose_first_line_may_fail_is_not_refused(project, monkeypatch):
+    monkeypatch.setenv("FAKE_AGENT_REPLY", READY)
+    commands = [f'forge-optional-missing-p11 --version\n"{EXE}" -c "pass"']
+    cfg, store, ticket = setup(project, '[roles.implementer]\nruntime = "good"\n', verify_commands=commands)
+    agent.run_role(cfg, store, ticket, "implementer", 1)
+    assert agent_called(project) and not store.events(ticket.id, "preflight.failed")
+    assert len(store.attempts(ticket.id)) == 1
+
+
 def test_missing_tools_checks_absolute_paths_and_the_shell_path(tmp_path):
     present = tmp_path / "tool.exe"
     present.write_text("", encoding="utf-8")

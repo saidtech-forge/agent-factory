@@ -196,6 +196,45 @@ def _unquote(token: str) -> str:
     return parts[0] if parts else ""
 
 
+def _shell_tokens(command: str) -> list[str] | None:
+    """The command's words and operators, with every unquoted newline as `;`, or None when it cannot be split
+    safely (unbalanced quotes, a here-document, a quote inside a comment, an operator that starts a line).
+    A backslash-newline joins lines; a newline after `&&`, `||` or `|` continues the command; an unquoted word
+    that starts with `#` starts a comment that ends at the newline."""
+    lexer = shlex.shlex(re.sub(r"\\\r?\n", " ", command), posix=False, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        raw = list(lexer)
+    except ValueError:
+        return None
+    tokens: list[str] = []
+    comment = False
+    for token in raw:
+        if comment:
+            if "'" in token or '"' in token:
+                return None
+            if "\n" not in token:
+                continue
+            comment = False
+            token = token[token.index("\n") :]
+        if token.startswith("#"):
+            comment = True
+            continue
+        if "\n" not in token or token[0] not in "();<>|&\n":
+            tokens.append(token)
+            continue
+        operator = token.replace("\n", "")
+        if not operator:
+            tokens.append(";")
+        elif token.startswith("\n"):
+            return None
+        else:
+            tokens.append(operator)
+    return None if "<<" in tokens else tokens
+
+
 def _simple_commands(tokens: Sequence[str]) -> list[tuple[list[str], str]]:
     """(words, separator after it) of every simple command; redirections and their targets dropped."""
     out: list[tuple[list[str], str]] = []
@@ -219,20 +258,19 @@ def _simple_commands(tokens: Sequence[str]) -> list[tuple[list[str], str]]:
 
 def required_programs(command: str) -> list[str]:
     """Programs a verify command cannot succeed without starting, so preflight never refuses on a guess:
-    - the command is tokenised like a shell (quotes kept whole: `python -c 'a; b'` is one command);
+    - the command is tokenised like a shell (quotes kept whole: `python -c 'a; b'` is one command; an unquoted
+      newline separates commands like `;`, see `_shell_tokens`);
     - only the last `;`-separated part decides its exit status, and only the last command of a pipeline;
       the commands of an `&&` chain must all succeed;
-    - a command with optional or conditional parts (`||`, `&`, subshells, `if`/`for`/`while`/`case`, ...) or
-      unbalanced quotes yields nothing;
+    - a command with optional or conditional parts (`||`, `&`, subshells, `if`/`for`/`while`/`case`, ...),
+      a here-document or unbalanced quotes yields nothing;
     - after a `PATH=` assignment or a builtin that changes resolution (`export`, `cd`, `source`, ...) nothing
       more is inferred: the parent's PATH no longer says what the shell finds;
     - builtins, words with expansions and paths relative to the checkout are skipped."""
-    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        commands = _simple_commands(list(lexer))
-    except ValueError:
+    tokens = _shell_tokens(command)
+    if tokens is None:
         return []
+    commands = _simple_commands(tokens)
 
     def program(words: list[str]) -> tuple[list[str], str]:
         """(leading `VAR=value` words, the program) of a simple command."""
@@ -264,9 +302,14 @@ def required_programs(command: str) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
-    """The programs the verify commands require (`required_programs`), then `extra` (`[preflight] tools`)."""
-    return list(dict.fromkeys([*(n for command in commands for n in required_programs(command)), *extra]))
+def verify_tools(commands: Sequence[str], extra: Sequence[str] = (), shell: str | None = None) -> list[str]:
+    """The programs the verify commands require (`required_programs`), then `extra` (`[preflight] tools`).
+    `required_programs` reads POSIX shell grammar: when cmd.exe runs the verify commands (`verify.shell_command`
+    returns a cmd line), only `extra` is required."""
+    from agent_factory.verify import shell_command
+
+    inferred = [] if isinstance(shell_command(shell, ""), str) else [n for c in commands for n in required_programs(c)]
+    return list(dict.fromkeys([*inferred, *extra]))
 
 
 def missing_tools(shell: str | None, names: Sequence[str]) -> list[str]:
@@ -289,13 +332,14 @@ def missing_tools(shell: str | None, names: Sequence[str]) -> list[str]:
 
 
 def _tools(cfg: Any) -> Refusal | None:
-    names = verify_tools(list(getattr(cfg, "verify_commands", None) or []), getattr(cfg, "preflight_tools", []))
+    shell = getattr(cfg, "shell", None)
+    names = verify_tools(list(getattr(cfg, "verify_commands", None) or []), getattr(cfg, "preflight_tools", []), shell)
     if not names:
         return None
-    key = ("tools", str(getattr(cfg, "shell", None)), *names)
+    key = ("tools", str(shell), *names)
     if _cached(key):
         return None
-    missing = missing_tools(getattr(cfg, "shell", None), names)
+    missing = missing_tools(shell, names)
     if missing:
         return Refusal("tools", f"required tool(s) not found: {', '.join(missing)}", data={"missing": missing})
     _remember(key)
