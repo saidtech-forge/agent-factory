@@ -13,8 +13,9 @@ list the merged pull requests of each release.
   signer of a low-risk ticket at the `light` weight, i.e. the cheapest capable member of its group. Medium and high
   risk, the `security` surface, `security`/`safety` labels and sign-offs with a council keep the route's weight; a
   high-risk or security ticket keeps it whatever a project's table says (`signoff.floor`). A light signer whose answer
-  is invalid or ESCALATE is re-run once at the route weight, with the reason recorded (`signoff.escalated`,
-  `signoff-light.md`). Sign-off is never skipped. Projects override the table with `[jev.decisions.signoff-weight]`.
+  is invalid, times out or is ESCALATE is re-run once at the route weight, with the reason recorded
+  (`signoff.escalated`, `signoff-light.md`). Sign-off is never skipped. Projects override the table with
+  `[jev.decisions.signoff-weight]`.
 - Telemetry: attempt events record the task `weight` a group member was chosen for; `forge budget [--json]` shows
   signer attempts and USD by ticket risk and weight (`signer_by_risk`).
 

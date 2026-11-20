@@ -267,7 +267,7 @@ then = "needs-owner"
 # its group); every other ticket keeps the weight frozen in its route (`route`). Sign-off is never skipped. A project
 # replaces this table wholesale; its values stay ["light", "route"]. Whatever the table says, a high-risk or
 # security-surface ticket keeps the route weight (rule `signoff.floor`, applied in code), and a light signer whose
-# answer is invalid or ESCALATE is asked again once at the route weight (`signoff.escalate.*`).
+# answer is invalid, times out or is ESCALATE is asked again once at the route weight (`signoff.escalate.*`).
 [jev.decisions.signoff-weight]
 impact = "safety"
 semantics = "first-match"

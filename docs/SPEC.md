@@ -192,7 +192,7 @@ Four optional extensions build on the lifecycle above without adding phases or t
   $25 per run and $50 per day, with at most 60 attempts per ticket. With an agent group on the signer, a low-risk
   ticket signs off on the group's cheapest capable member (`signoff-weight`, owner decision W9); medium and high
   risk, the `security` surface and `security`/`safety` labels keep the full weight, and a light signer that answers
-  invalidly or ESCALATEs is checked once at the full weight. Sign-off itself is never skipped.
+  invalidly, times out or ESCALATEs is checked once at the full weight. Sign-off itself is never skipped.
 - **Council** (`[council]`): on configured triggers, read-only persona seats (architect, product owner, security
   engineer, ...) vote on whether a ticket may land; code tallies the ballots, and a persona vetoes only inside its
   own mandate.

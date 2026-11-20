@@ -7,8 +7,9 @@ skipped. Three things hold whatever the table says:
 
 - the floor: a high-risk or security-surface ticket (now, or when it was routed) keeps the route weight (rule
   `signoff.floor`);
-- the escalation guard: a light signer whose answer is invalid or ESCALATE (it disagrees with the review panel that
-  passed the ticket) is asked again once at the route weight, and the reason is recorded (`signoff.escalate.*`);
+- the escalation guard: a light signer whose answer is invalid, times out or is ESCALATE (it disagrees with the
+  review panel that passed the ticket) is asked again once at the route weight, and the reason is recorded
+  (`signoff.escalate.*`);
 - only a grouped signer is affected: without a signer group there is no member to choose, so nothing changes.
 
 Everything is read back from the ticket's events since it last entered `signoff`, so a resumed step (after a crash, a
@@ -28,6 +29,7 @@ from agent_factory.ext import engine, vocab
 DECISION = "signoff-weight"
 LIGHT, ROUTE = vocab.SIGNOFF_WEIGHTS
 ESCALATE = "ESCALATE"
+FAILED = ("invalid", "timeout")  # light step outcomes that are re-run at the route weight (never a violation)
 LIGHT_ARTIFACT = "signoff-light.md"  # a light signer's ESCALATE answer, kept when the route-weight signer re-signs
 
 
@@ -61,8 +63,8 @@ def state(store: Any, ticket_id: str) -> State:
         elif kind == "attempt.ok":
             verdict = data.get("detail")
             trigger = ESCALATE if light and verdict == ESCALATE else None
-        elif kind == "role.failed" and light and data.get("outcome") == "invalid":
-            trigger = "invalid"
+        elif kind == "role.failed" and light and data.get("outcome") in FAILED:
+            trigger = data["outcome"]
     return State(verdict, escalated, trigger)
 
 
@@ -124,9 +126,10 @@ def choose(cfg: Any, store: Any, ticket: Any, mode: str, route_weight: str) -> s
 
 
 def trigger(outcome: str, verdict: str) -> str | None:
-    """Why a light signer's result must be checked by the route-weight signer, or None when it stands."""
-    if outcome == "invalid":
-        return "invalid"
+    """Why a light signer's result must be checked by the route-weight signer, or None when it stands. A step that
+    ended invalid or timed out (after its validity retry) is a light model failing the task, like an ESCALATE."""
+    if outcome in FAILED:
+        return outcome
     if outcome == "ok" and verdict == ESCALATE:
         return ESCALATE
     return None
@@ -139,7 +142,7 @@ def escalate(store: Any, ticket: Any, why: str, route_weight: str, detail: str =
         shutil.copyfile(folder / "signoff.md", folder / LIGHT_ARTIFACT)
     member = _last_member(store, ticket.id)
     data = {"reason": why, "member": member, "from": LIGHT, "to": route_weight, "detail": (detail or "")[:300]}
-    rule = "signoff.escalate.invalid" if why == "invalid" else "signoff.escalate.verdict"
+    rule = "signoff.escalate.verdict" if why == ESCALATE else f"signoff.escalate.{why}"
     engine.record_only(store, store.get(ticket.id), DECISION, ROUTE, rule, data)
     store.event(ticket.id, "signoff.escalated", data)
 

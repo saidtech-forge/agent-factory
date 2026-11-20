@@ -708,7 +708,7 @@ convenience, never scrutiny.
 | `member` | 5.3 | group, policy, task weight, health, cursor, implementer | member, `wait`, `needs-owner` | policy order after the tier and diversity filters; no candidate → WAIT or `needs-owner` (5.4) | low | `strict-default` → WAIT |
 | `failure-action` | 5.4, SPEC §4 | outcome kind (invalid, timeout, violation, infra), failure class, attempt number, role, cost so far | `retry`, `next-member`, `wait`, `needs-owner` | first-match: violation → `needs-owner`; infra class with a healthy member → `next-member`, else `wait`; invalid or timeout on attempt 1 and spend below 80 % of the ticket budget → `retry`; catch-all `needs-owner` | safety | `strict-default` → `needs-owner` |
 | `wait-backoff` | 5.4, `land` | failure class, parsed reset time, consecutive waits, phase | `next_check_at` | first-match: parsed `resets in` → that time; `rate_limit` → `rate_limit_minutes × 2^(n−1)`, at most 240 min; `credit` → `credit_hours`; `land` → the existing land poll; catch-all 15 min | low | `llm` → 15 min |
-| `signoff-weight` | 6.9.8 (W9), `signoff` | risk, surfaces, labels, template, signoff mode, the route's signer weight | `light`, `route` | first-match: `security`/`safety` label, `security` surface, risk medium/high, council signoff → `route`; risk low → `light`; catch-all `route`. In code, whatever the table says: high risk or `security` surface → `route` (`signoff.floor`); a light signer that is invalid or ESCALATEs → `route` once (`signoff.escalate.*`) | safety (replaced wholesale, values fixed) | `strict-default` → `route` |
+| `signoff-weight` | 6.9.8 (W9), `signoff` | risk, surfaces, labels, template, signoff mode, the route's signer weight | `light`, `route` | first-match: `security`/`safety` label, `security` surface, risk medium/high, council signoff → `route`; risk low → `light`; catch-all `route`. In code, whatever the table says: high risk or `security` surface → `route` (`signoff.floor`); a light signer that is invalid, times out or ESCALATEs → `route` once (`signoff.escalate.*`) | safety (replaced wholesale, values fixed) | `strict-default` → `route` |
 
 `ask` moves the ticket `triage → needs-input` (the transition a triager ASK uses) with a tool-written question listing
 the missing items, so an obviously incomplete request costs no model call; `proceed` never skips the triager.
@@ -977,13 +977,14 @@ re-judged tickets that a single reviewer had already passed as low risk; a read-
 - **Floor in code.** Whatever a project's table says, a ticket that is high risk or has the `security` surface, now
   or in the facts it was routed with (the templates whose weights got the 6.4 high-risk floor), keeps `route`; the
   decision is recorded with rule `signoff.floor`.
-- **Escalation guard.** When a light signer's step ends `invalid` (after its validity retry) or it answers `ESCALATE`
-  (it disagrees with the review panel that passed the ticket), sign-off runs once more at the route weight. Before that
-  run the reason is recorded: decision `signoff-weight = route` with rule `signoff.escalate.invalid` or
-  `signoff.escalate.verdict`, event `signoff.escalated {reason, member, from, to, detail}`, and the light answer is kept
-  as `signoff-light.md`. The route-weight verdict is final: APPROVE lands, ESCALATE goes on to the appeal or the owner
-  as before. The state is read from the events since the ticket last entered `signoff`, so a crash, group wait or
-  budget hold between the two runs neither repeats the light signer nor loses the escalation.
+- **Escalation guard.** When a light signer's step ends `invalid` or `timeout` (after its validity retry) or it
+  answers `ESCALATE` (it disagrees with the review panel that passed the ticket), sign-off runs once more at the route
+  weight. Before that run the reason is recorded: decision `signoff-weight = route` with rule
+  `signoff.escalate.invalid`, `signoff.escalate.timeout` or `signoff.escalate.verdict`, event `signoff.escalated
+  {reason, member, from, to, detail}`, and an ESCALATE answer is kept as `signoff-light.md`. A violation is never
+  re-run (it goes to the owner as before). The route-weight verdict is final: APPROVE lands, ESCALATE goes on to the
+  appeal or the owner as before. The state is read from the events since the ticket last entered `signoff`, so a
+  crash, group wait or budget hold between the two runs neither repeats the light signer nor loses the escalation.
 - **Owner override.** A project replaces the table wholesale with its own `[jev.decisions.signoff-weight]`; validation
   keeps `semantics = "first-match"` and `values = ["light", "route"]`. To turn W9 off, give it only a catch-all
   `then = "route"`; to widen it, add rules that give `light` (the floor still applies).
@@ -2201,7 +2202,7 @@ Later owner decisions, recorded with their date:
 
 | # | Date | Decision | Where implemented |
 |---|---|---|---|
-| W9 | 2026-11-20 | "Cheaper model for low-risk sign-off; full model for medium/high risk." The signer of a ticket whose JEV-decided risk is `low` runs at the `light` weight (cheapest capable member of its group); medium and high risk, `security`/`safety` labels, the `security` surface, the high-risk floor, council sittings and appeals keep the current weight. Data-driven through the `signoff-weight` rule table (owner-overridable per project, replayable); a light signer that is invalid or ESCALATEs is re-run once at the route weight; sign-off is never skipped | 6.9.1, 6.9.8; `jev_rules.toml`, `ext/signoff.py`, `orchestrator.py`, `ext/budget.py` |
+| W9 | 2026-11-20 | "Cheaper model for low-risk sign-off; full model for medium/high risk." The signer of a ticket whose JEV-decided risk is `low` runs at the `light` weight (cheapest capable member of its group); medium and high risk, `security`/`safety` labels, the `security` surface, the high-risk floor, council sittings and appeals keep the current weight. Data-driven through the `signoff-weight` rule table (owner-overridable per project, replayable); a light signer that is invalid, times out or ESCALATEs is re-run once at the route weight; sign-off is never skipped | 6.9.1, 6.9.8; `jev_rules.toml`, `ext/signoff.py`, `orchestrator.py`, `ext/budget.py` |
 
 ### 11.3 Proposed defaults (proposed, owner may override)
 

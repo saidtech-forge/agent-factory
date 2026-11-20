@@ -218,7 +218,30 @@ def test_a_light_escalate_recorded_before_a_crash_still_gets_its_escalation(proj
     # a new entry into signoff starts over
     store.event(ticket.id, "move", {"from": "needs-owner", "to": "signoff", "note": ""})
     assert signoff.state(store, ticket.id) == signoff.State()
+    # a light step that timed out owes its escalation too; a violation never does
+    store.event(ticket.id, "signoff.weight", {"weight": "light", "route_weight": "heavy", "lightened": True})
+    store.event(ticket.id, "role.failed", {"role": "signer", "outcome": "violation"})
+    assert signoff.state(store, ticket.id).trigger is None
+    store.event(ticket.id, "role.failed", {"role": "signer", "outcome": "timeout"})
+    assert signoff.state(store, ticket.id) == signoff.State(None, False, "timeout")
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "verdict", "expected"),
+    [
+        ("ok", "APPROVE", None),
+        ("ok", "ESCALATE", "ESCALATE"),
+        ("invalid", "no verdict line", "invalid"),
+        ("timeout", "no result", "timeout"),
+        ("violation", "read-only role changed x", None),
+        ("wait", "2026-11-20T03:00:00Z", None),
+        ("budget", "budget exhausted", None),
+        ("no-member", "none", None),
+    ],
+)
+def test_only_an_escalate_an_invalid_or_a_timed_out_light_signer_is_re_run(outcome, verdict, expected):
+    assert signoff.trigger(outcome, verdict) == expected
 
 
 # ---------------------------------------------------------------- the owner's override
