@@ -27,6 +27,21 @@ list the merged pull requests of each release.
   ticket is skipped), in a clone of the source project put on its configured base branch.
 - Design 7.3.3 records owner decision W8 and the guards that replace "persona before data".
 
+### Low-risk sign-off (JEV, owner decision W9)
+
+- W9 (owner decision 2026-11-20): cheaper signer for low-risk sign-off. A new safety decision `signoff-weight`
+  (built-in table in `jev_rules.toml`, frozen in the route snapshot, replayable with `forge jev replay`) runs the
+  signer of a low-risk ticket at the `light` weight, i.e. the cheapest capable member of its group. Medium and high
+  risk, the `security` surface, `security`/`safety` labels and sign-offs with a council keep the route's weight; a
+  high-risk or security ticket keeps it whatever a project's table says (`signoff.floor`). A light signer whose answer
+  is invalid, times out or is ESCALATE is re-run once at the route weight, with the reason recorded
+  (`signoff.escalated`, `signoff-light.md`). Sign-off is never skipped. Projects override the table with
+  `[jev.decisions.signoff-weight]`.
+- Telemetry: attempt events record the task `weight` a group member was chosen for; `forge budget [--json]` shows
+  signer attempts and USD by ticket risk and weight (`signer_by_risk`).
+- Behaviour change: with `[jev]` and a signer group, low-risk tickets no longer sign off on the strongest member by
+  default. Add the catch-all override in [docs/QUICKSTART.md](docs/QUICKSTART.md) to keep the previous behaviour.
+
 ## [0.2.0] - 2026-11-19
 
 Builds the whole plan in [plans/council-skills-groups-jev-plan.md](plans/council-skills-groups-jev-plan.md): all 45

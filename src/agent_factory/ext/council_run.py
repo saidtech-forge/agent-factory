@@ -977,15 +977,12 @@ def vote(
 
 def signer_verdict(store: Any, ticket_id: str) -> str | None:
     """The verdict of a signer that ran since the ticket last entered `signoff` (7.4 "a signer ran" is read from the
-    record): a council that waits or resumes never runs the signer a second time."""
-    entries = [e["id"] for e in store.events(ticket_id, "move") if e["data"].get("to") == "signoff"]
-    since = entries[-1] if entries else 0
-    found = [
-        e["data"].get("detail")
-        for e in store.events(ticket_id, "attempt.ok")
-        if e["id"] > since and e["data"].get("role") == "signer"
-    ]
-    return found[-1] if found else None
+    record): a council that waits or resumes never runs the signer a second time. A light signer's answer that still
+    owes its escalation to the route-weight signer (W9) is not a verdict yet."""
+    from agent_factory.ext import signoff
+
+    found = signoff.state(store, ticket_id)
+    return found.verdict if found.trigger is None else None
 
 
 def request(store: Any, ticket: Any, trigger: str, **data: Any) -> None:

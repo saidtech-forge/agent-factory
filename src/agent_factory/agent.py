@@ -264,7 +264,19 @@ def _run_group(
             engine.record_only(store, ticket, "member", chosen.name, f"member.{selection.policy}", facts)
         settings = roles.RoleSettings(role, chosen.runtime, chosen.model, chosen.profile, timeout_s)
         outcome, detail, failure, attempt_id = _attempt_slot(
-            cfg, store, ticket, role, cycle, settings, chosen, used, True, cursor_role=role, seat=seat, **extra
+            cfg,
+            store,
+            ticket,
+            role,
+            cycle,
+            settings,
+            chosen,
+            used,
+            True,
+            cursor_role=role,
+            seat=seat,
+            weight=weight,
+            **extra,
         )
         if failure is None:
             return outcome, detail
@@ -364,8 +376,10 @@ def _attempt_slot(
     extra_prompt: str | None = None,
     max_attempts: int = MAX_ATTEMPTS,
     persona: str | None = None,
+    weight: str | None = None,
 ) -> tuple[str, str, groups.Failure | None, int | None]:
-    """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id)."""
+    """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id).
+    `weight` is the task weight a group member was chosen for; it is recorded on the attempt's events."""
     context = dict(verdict_context or {})
     if role == "council" and seat:
         context["persona"] = roles.seat_persona(seat)
@@ -376,6 +390,8 @@ def _attempt_slot(
         recorded.update(member=member.name, group_name=member.group or None)
     if cursor_role and member is not None:
         recorded["cursor_role"] = cursor_role
+    if weight is not None:
+        recorded["weight"] = weight
     runtime = get_runtime(cfg, settings.runtime)
     capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
     cwd = _cwd_for(cfg, ticket)
@@ -472,6 +488,7 @@ def _attempt_slot(
                 "log": str(log_path),
                 "layout": roles.prompt_layout(cfg),
                 **({"member": member.name} if member is not None else {}),
+                **({"weight": weight} if weight is not None else {}),
                 **({"seat": seat} if seat else {}),
             },
         )

@@ -217,6 +217,8 @@ def unpriced_sources(cfg: Any) -> list[str]:
 
 
 def report(cfg: Any, store: Any, ticket_id: str | None, now: datetime) -> dict[str, Any]:
+    from agent_factory.ext import signoff
+
     caps = cfg.budget
     tickets = [store.get(ticket_id)] if ticket_id else store.list()
     rows = []
@@ -240,6 +242,8 @@ def report(cfg: Any, store: Any, ticket_id: str | None, now: datetime) -> dict[s
         "run_usd": {"spent": run_spent(store), "limit": caps.run_usd},
         "daily_usd": {"spent": spent_since(store, now - timedelta(hours=24)), "limit": caps.daily_usd},
         "tickets": rows,
+        # W9: what sign-off costs per ticket risk and the weight its signer was chosen for
+        "signer_by_risk": signoff.cost_by_risk(store, tickets),
     }
 
 
@@ -284,6 +288,10 @@ def cmd_budget(args: argparse.Namespace) -> int:
             f"{row['ticket']:<7} {row['phase']:<12} ${row['usd']:.2f} of ${row['usd_limit']:.2f}  "
             f"{row['attempts']} of {row['attempts_limit']} attempts{unpriced}"
         )
+    if data["signer_by_risk"]:
+        print("signer cost by risk:")
+        for row in data["signer_by_risk"]:
+            print(f"  {row['risk']:<7} {row['weight']:<9} {row['attempts']} attempts  ${row['usd']:.2f}")
     return 0
 
 

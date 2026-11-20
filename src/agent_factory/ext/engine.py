@@ -43,6 +43,7 @@ TABLE_DRIVEN = (
     "council-needed",
     "failure-action",
     "wait-backoff",
+    "signoff-weight",
 )
 CONFIGURED_ELSEWHERE = {
     "route-template": "[jev.templates]",

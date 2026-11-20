@@ -604,11 +604,13 @@ class Store:
         group_name: str | None = None,
         cursor_role: str | None = None,
         identity: dict[str, Any] | None = None,
+        weight: str | None = None,
     ) -> int:
         """Record a new agent attempt. `member` and `group_name` name the agent-group member that runs it, if any;
         `cursor_role` also moves that group's round-robin cursor for the role, in the same transaction. `identity`
         (runtime, model, provider as executed) is kept in the `attempt-start` event, so later independence checks
-        never depend on config edited after the attempt."""
+        never depend on config edited after the attempt. `weight` (the task weight the member was chosen for) is kept
+        there too, for cost reports by weight (W9)."""
         with self._tx() as db:
             ticket_id = self._row(db, ticket_id)["id"]
             if cursor_role and member and group_name:
@@ -628,6 +630,8 @@ class Store:
                 data.update(member=member, group=group_name)
             if identity is not None:
                 data["identity"] = identity
+            if weight is not None:
+                data["weight"] = weight
             self._log(db, ticket_id, "attempt-start", data)
             return attempt_id
 

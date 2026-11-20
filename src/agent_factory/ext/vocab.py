@@ -82,7 +82,11 @@ DECISION_IMPACT: dict[str, str] = {
     "member": "low",
     "failure-action": "safety",
     "wait-backoff": "low",
+    "signoff-weight": "safety",
 }
+# `signoff-weight` values (W9): `light` = the cheapest capable member of the signer's group, `route` = the weight
+# frozen in the ticket's route. Least strict first, like every decision's values.
+SIGNOFF_WEIGHTS = ("light", "route")
 DECISION_DEFAULT_FALLBACK: dict[str, str] = {
     decision: "llm"
     if decision in ("ask-or-proceed", "ticket-type", "ticket-size", "role-tier", "wait-backoff")

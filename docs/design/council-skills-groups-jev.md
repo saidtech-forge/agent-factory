@@ -19,6 +19,9 @@ Owner decisions this design implements:
 4. Owner decision W8 of 2026-11-20 (context-economy design, issue #20) adds the `shared-prefix` prompt layout: shared
    ticket data first and the persona after it, behind `[prompts] layout`. It revises 7.3.3's "persona before data";
    11.2 records it with its guards.
+5. Owner decision W9 of 2026-11-20 (same cost review) makes sign-off cheaper for low-risk tickets: their signer runs on
+   the cheapest capable member of its group through the `signoff-weight` decision, with a floor and an escalation
+   guard; 6.9.8 specifies it and 11.2 records it.
 
 Clean-room note: this design is written from SPEC.md, the Agent Factory PR heads listed above, and the owner's own
 Mahmoud OS repository read only for concepts and API surfaces (cited as `MOS path:line` at commit `08c89ca`). No Mahmoud
@@ -711,6 +714,7 @@ convenience, never scrutiny.
 | `member` | 5.3 | group, policy, task weight, health, cursor, implementer | member, `wait`, `needs-owner` | policy order after the tier and diversity filters; no candidate → WAIT or `needs-owner` (5.4) | low | `strict-default` → WAIT |
 | `failure-action` | 5.4, SPEC §4 | outcome kind (invalid, timeout, violation, infra), failure class, attempt number, role, cost so far | `retry`, `next-member`, `wait`, `needs-owner` | first-match: violation → `needs-owner`; infra class with a healthy member → `next-member`, else `wait`; invalid or timeout on attempt 1 and spend below 80 % of the ticket budget → `retry`; catch-all `needs-owner` | safety | `strict-default` → `needs-owner` |
 | `wait-backoff` | 5.4, `land` | failure class, parsed reset time, consecutive waits, phase | `next_check_at` | first-match: parsed `resets in` → that time; `rate_limit` → `rate_limit_minutes × 2^(n−1)`, at most 240 min; `credit` → `credit_hours`; `land` → the existing land poll; catch-all 15 min | low | `llm` → 15 min |
+| `signoff-weight` | 6.9.8 (W9), `signoff` | risk, surfaces, labels, template, signoff mode, the route's signer weight | `light`, `route` | first-match: `security`/`safety` label, `security` surface, risk medium/high, council signoff → `route`; risk low → `light`; catch-all `route`. In code, whatever the table says: high risk or `security` surface → `route` (`signoff.floor`); a light signer that is invalid, times out or ESCALATEs → `route` once (`signoff.escalate.*`) | safety (replaced wholesale, values fixed) | `strict-default` → `route` |
 
 `ask` moves the ticket `triage → needs-input` (the transition a triager ASK uses) with a tool-written question listing
 the missing items, so an obviously incomplete request costs no model call; `proceed` never skips the triager.
@@ -958,6 +962,46 @@ itself; the report is read-only.
   default, the number sent to `needs-owner`, and fallback cost; each ticket card lists its decisions with rule ids.
 - CLI: `forge jev explain <ticket> [--decision <id>]` (inputs, matching rules, winner), `forge jev replay <ticket>`,
   `forge jev report`.
+
+#### 6.9.8 Low-risk sign-off weight (W9, owner decision 2026-11-20)
+
+The owner's choice of 2026-11-20 (W9): **"Cheaper model for low-risk sign-off; full model for medium/high risk."**
+Context: in the sandbox cost review (issue #20), 6 signer calls (15 % of attempts, $0.28 = 13 % of the reported cost)
+re-judged tickets that a single reviewer had already passed as low risk; a read-only review or sign step measured
+13,107 prompt tokens on claude, 26,280 on hermes and 86,994 on codex.
+
+- **Decision.** `signoff-weight` (6.9.1) is a built-in rule table in `jev_rules.toml`, values `light < route`. It is
+  decided at `signoff`, before a **grouped** signer runs, with inputs risk, surfaces, labels, template, the signoff
+  mode (`council-needed`: `signer`, `council` or `signer+council`) and the route's signer weight. Built-in rules
+  (first-match): `signoff.labelled` (a `security` or `safety` label), `signoff.security` (`security` surface),
+  `signoff.risk` (risk `medium` or `high`) and `signoff.council` (a council also signs off) keep `route`;
+  `signoff.low-risk` gives `light`; the catch-all `signoff.default` keeps `route`. `light` runs the signer at the
+  `light` task weight, i.e. the cheapest capable member of the signer's group (5.3, `cost_rank`); `route` keeps the
+  weight frozen in the ticket's route (6.4 rule 7). The route snapshot itself is not changed.
+- **Never skipped.** Only the member changes; the signer always runs, and the council, appeals (7.4) and council seats
+  are never affected (a seat is the `council` role, not the signer).
+- **Floor in code.** Whatever a project's table says, a ticket that is high risk or has the `security` surface, now
+  or in the facts it was routed with (the templates whose weights got the 6.4 high-risk floor), keeps `route`; the
+  decision is recorded with rule `signoff.floor`.
+- **Escalation guard.** When a light signer's step ends `invalid` or `timeout` (after its validity retry) or it
+  answers `ESCALATE` (it disagrees with the review panel that passed the ticket), sign-off runs once more at the route
+  weight. Before that run the reason is recorded: decision `signoff-weight = route` with rule
+  `signoff.escalate.invalid`, `signoff.escalate.timeout` or `signoff.escalate.verdict`, event `signoff.escalated
+  {reason, member, from, to, detail}`, and an ESCALATE answer is kept as `signoff-light.md`. A violation is never
+  re-run (it goes to the owner as before). The route-weight verdict is final: APPROVE lands, ESCALATE goes on to the
+  appeal or the owner as before. The state is read from the events since the ticket last entered `signoff`, so a
+  crash, group wait or budget hold between the two runs neither repeats the light signer nor loses the escalation.
+- **Owner override.** A project replaces the table wholesale with its own `[jev.decisions.signoff-weight]`; validation
+  keeps `semantics = "first-match"` and `values = ["light", "route"]`. To turn W9 off, give it only a catch-all
+  `then = "route"`; to widen it, add rules that give `light` (the floor still applies).
+- **Replay and audit.** The table is frozen in the route snapshot with the other rules, so `forge jev replay`
+  recomputes the decision from its recorded inputs; the floor and escalation rows are recorded (`by rule`, no rules
+  hash). A ticket routed before W9 has no such table in its snapshot and keeps `route` (`signoff.not-in-route`) until
+  `forge reroute`.
+- **Telemetry.** `attempt-start` and `attempt.<outcome>` events carry the `weight` a group member was chosen for (with
+  the member); `forge budget [--json]` adds `signer_by_risk`, signer attempts and USD per ticket risk and weight.
+- **Limit.** If the cheapest member is also the one the route weight picks (for example a group whose every member has
+  the same tier), W9 saves nothing and an escalation asks the same member again.
 
 ---
 
@@ -2196,6 +2240,7 @@ Task counts: Phase 0: 6, Phase 1: 6, Phase 2: 6, Phase 3: 12, Phase 4: 9, Phase 
 | D6 | Council seats are defined by **perspective and responsibility**, not by provider. In the owner's words: "about the Council can be same LLM provider but different rules and responsibility (for example architect, PA, BA, PM, ...) depends on the task or topic". Seats are personas from a data-driven library (built-in package data, project add/override in `.forge/council/personas/*.md`); deterministic roster rules choose them from the ticket's facts and JEV route; a persona vetoes only inside its mandate; the same provider and even the same model may fill several seats (`require_distinct_providers = false`). Confirmed by the owner: "PA" means product analyst or product owner, one persona `product-owner` (title "Product owner / product analyst", aliases `product-analyst` and `pa`); `business-analyst` and `project-manager` stay separate with non-overlapping mandates (7.3.1). **Supersedes** from the first revision: the council `diversity = "provider"` default and pairwise seat diversity (7.2, 7.3, 5.5), the `c-gemini` example seat (dropped; no seat needs a particular vendor), the Phase 4 task ids C1-C6 (now P4.1-P4.9), the fixed `seats = 3`, `escalate_is_veto` (replaced by `scoped_veto`), the `council_votes` table (now `council_seats`) and `council-<cycle>-<seat>.md` (now `council-<cycle>-<persona>.md`). D1 and D3 stand; D3's worked example now uses persona seats. The `[council] max_usd` default moves from $1.00 to $1.50 because rosters of four are common | 1.3, 5.3, 5.5, 7 (all), 8.6, 9.5, 10; tasks P0.1, P0.3, P0.5, P4.1-P4.9, M4 |
 | D7 | **JEV is the deterministic decision engine for every small decision.** In the owner's words: "use JEV to decide if we need the Council or not, also in skills, and in many parts that need small decisions based on input — there should be NO LLM calls for these decisions, only in case it can't be decided." Every decision point (6.9.1) is a declarative TOML rule table evaluated by pure Python, returning `{value, rule_id, decided_by}`; a constrained classifier runs only when no rule matches or a tie cannot be resolved, low-impact decisions only, on the cheapest tier under a hard cost cap, with the strict default on any invalid answer; safety decisions (council-needed, protected paths, risk bumps, panel, failure action) never use a model; every decision is audited and replayable from a stored rules hash; `forge jev report` proposes rules and never edits config. **Supersedes**: council triggers as a separate mechanism (now the short form of `council-needed`, which also gains protected, migration and money path rules), the optional router classifier and skill re-rank as independent features (now fallbacks of `route-template` and `skills`, both off by default) | 3, 6.1, 6.5, 6.9, 7.2, 7.3.2, 8.4; tasks J8-J12, P0.1, P0.3, P0.5, P4.5 |
 | W8 | **Prompt order (owner, 2026-11-20 01:26 KSA).** Verbatim choice: "Shared data first, persona after (with fenced data + fixed preamble); A/B test it" (context-economy design, issue #20, task P2.1). `[prompts] layout = "shared-prefix"` puts a fixed preamble, the project rules and the ticket pack before the role, persona and skills, with a per ticket-cycle HMAC nonce, full nonce redaction inside data, a restated instruction after the data and round-2 ballot summaries; `persona-first` stays the default until `forge ab prompts` proves the saving. **Supersedes** 7.3.3's rule "persona before data" (now one of two layouts, with the guards listed there) | 7.3.3, 7.5, 7.9; task P2.1 (context economy) |
+| W9 | **Sign-off weight (owner, 2026-11-20 01:27 KSA).** Verbatim choice: "Cheaper model for low-risk sign-off; full model for medium/high risk" (context-economy cost review, issue #20). The signer of a ticket whose JEV-decided risk is `low` runs at the `light` weight (cheapest capable member of its group); medium and high risk, `security`/`safety` labels, the `security` surface, the high-risk floor, council sittings and appeals keep the current weight. Data-driven through the `signoff-weight` rule table (owner-overridable per project, replayable); a light signer that is invalid, times out or ESCALATEs is re-run once at the route weight; sign-off is never skipped | 6.9.1, 6.9.8; `jev_rules.toml`, `ext/signoff.py`, `orchestrator.py`, `ext/budget.py` |
 
 ### 11.3 Proposed defaults (proposed, owner may override)
 
