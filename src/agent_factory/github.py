@@ -208,8 +208,11 @@ class GitHub:
 
     def watch_checks(self, pr: int, timeout_s: float) -> bool:
         """Block until the PR's checks finish (`gh pr checks --watch`) or `timeout_s` passes; True when gh returned
-        in time. Only a wake-up: the caller decides from a fresh `checks()` query."""
+        in time. Only a wake-up: the caller decides from a fresh `checks()` query. The watch covers the checks
+        `checks()` judges: the required ones in mode `required` (all of them when the PR has none), else all."""
         argv = [gh_binary(), "pr", "checks", str(pr), "--watch", "--interval", str(WATCH_INTERVAL_S)]
+        if self.cfg.required_checks == "required" and self._check_items(pr, required=True):
+            argv.append("--required")
         # no pipes: a killed .cmd shim would leave its child holding them open until it exits
         try:
             proc = subprocess.Popen(

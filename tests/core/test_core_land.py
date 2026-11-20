@@ -8,7 +8,7 @@ import pytest
 from agent_factory.github import GitHub
 from agent_factory.gitops import ensure_worktree, push_branch
 from agent_factory.land import poll_delay, try_land
-from agent_factory.state import from_iso, to_iso
+from agent_factory.state import from_iso, to_iso, utcnow
 
 PR = 11
 BOT = {"login": "chatgpt-codex-connector[bot]", "request": "@codex review"}
@@ -429,9 +429,19 @@ def test_watch_wakes_on_finished_checks_and_lands_without_waiting(landing):
     cfg = dataclasses.replace(landing.cfg, land_watch_seconds=120)
     assert landing.land(cfg) == "landed"
     (watch,) = landing.fake_gh.calls("pr", "checks", str(PR), "--watch")
-    assert watch["argv"] == ["pr", "checks", str(PR), "--watch", "--interval", "10"]
+    # required_checks = "required" and the PR has required checks: the watch covers exactly those
+    assert watch["argv"] == ["pr", "checks", str(PR), "--watch", "--interval", "10", "--required"]
     (event,) = landing.store.events(landing.ticket.id, "land.watch")
     assert event["data"]["finished"] is True and event["data"]["head"] == landing.head
+
+
+def test_the_watch_covers_all_checks_when_the_policy_is_all(landing):
+    _pending(landing)
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch")
+    cfg = dataclasses.replace(landing.cfg, land_watch_seconds=60, required_checks="all")
+    assert landing.land(cfg) == "wait"
+    (watch,) = landing.fake_gh.calls("pr", "checks", str(PR), "--watch")
+    assert "--required" not in watch["argv"]
 
 
 def test_a_watch_that_outlasts_watch_seconds_is_stopped_and_the_ticket_waits(landing):
@@ -439,14 +449,26 @@ def test_a_watch_that_outlasts_watch_seconds_is_stopped_and_the_ticket_waits(lan
     landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=20)
     cfg = dataclasses.replace(landing.cfg, land_watch_seconds=1)
     started = time.monotonic()
-    assert landing.land(cfg, minutes_in_land=2) == "wait"
+    assert landing.land(cfg) == "wait"  # real clock: sync, verify and the watch all take time
+    ended = utcnow()
     assert time.monotonic() - started < 15, "the watch is killed after watch_seconds"
     (event,) = landing.store.events(landing.ticket.id, "land.watch")
     assert event["data"] == {"head": landing.head, "seconds": 1, "finished": False}
-    # the next check counts from the end of the watch, not from the start of the landing check
-    ticket = landing.current
-    scheduled = from_iso(ticket.next_check_at) - from_iso(ticket.phase_entered_at)
-    assert scheduled >= timedelta(minutes=2, seconds=31)
+    # the next check counts from when the WAIT was decided, not from the start of the landing check
+    assert from_iso(landing.current.next_check_at) >= ended + timedelta(seconds=28)
+
+
+def test_checks_are_queried_again_after_a_watch_that_timed_out(landing):
+    landing.pr_view(times=1)
+    landing.pr_view(state="MERGED", draft=False)
+    landing.checks([{"name": "test", "bucket": "pending"}], times=2)  # the first query and the watch's probe
+    landing.checks([{"name": "test", "bucket": "pass"}])
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=20)
+    landing.threads(0)
+    landing.fake_gh.respond("pr", "ready")
+    landing.fake_gh.respond("pr", "merge")
+    assert landing.land(dataclasses.replace(landing.cfg, land_watch_seconds=1)) == "landed"
+    assert landing.store.last_event(landing.ticket.id, "land.watch")["data"]["finished"] is False
 
 
 def test_watch_is_off_by_default_and_never_runs_past_the_wait_deadline(landing):

@@ -13,7 +13,6 @@ most that long (never past the wait deadline); the landing decision is still tak
 from __future__ import annotations
 
 import shutil
-import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -42,8 +41,15 @@ def poll_delay(cfg: Config, waits: int) -> timedelta:
 
 
 class _Lander:
-    def __init__(self, cfg: Config, store: Store, gh: GitHub, ticket: Ticket, now: datetime) -> None:
-        self.cfg, self.store, self.gh, self.ticket, self.now = cfg, store, gh, ticket, now
+    def __init__(self, cfg: Config, store: Store, gh: GitHub, ticket: Ticket, now: datetime | None) -> None:
+        self.cfg, self.store, self.gh, self.ticket = cfg, store, gh, ticket
+        self.fixed_now = now  # an injected clock (tests) stays fixed; otherwise every decision reads the time anew
+        self.now = now or utcnow()
+
+    def clock(self) -> datetime:
+        """The current time: syncing, verifying and watching take minutes, so deadlines and the next check are
+        computed from the time they are decided, not from the start of the landing check."""
+        return self.fixed_now or utcnow()
 
     def report(self, verdict: str, reasons: list[str], **extra: object) -> None:
         out_dir = artifact_path(self.cfg.project_root, self.ticket.id)
@@ -77,13 +83,13 @@ class _Lander:
         return "back-to-implement" if moved.phase == "implement" else "needs-owner"
 
     def wait(self, reasons: list[str]) -> str:
-        deadline = self.deadline()
-        if self.now >= deadline:
+        deadline, now = self.deadline(), self.clock()
+        if now >= deadline:
             return self.escalate(
                 [f"still waiting after {self.cfg.land_wait_minutes} minutes", *reasons], verdict="ESCALATE"
             )
-        next_check = min(self.now + poll_delay(self.cfg, self.waits_on_head()), deadline)
-        delay = round((next_check - self.now).total_seconds())
+        next_check = min(now + poll_delay(self.cfg, self.waits_on_head()), deadline)
+        delay = round((next_check - now).total_seconds())
         self.report("WAIT", [*reasons, f"next check at {to_iso(next_check)}"], next_check_s=delay)
         self.store.update(self.ticket.id, next_check_at=to_iso(next_check), note="Waiting: " + "; ".join(reasons))
         return "wait"
@@ -102,15 +108,14 @@ class _Lander:
         )
 
     def watched(self, head: str) -> bool:
-        """Block on `gh pr checks --watch` (P1.6, opt-in) for at most `watch_seconds`, never past the deadline."""
-        limit = min(self.cfg.land_watch_seconds, (self.deadline() - self.now).total_seconds())
+        """Block on `gh pr checks --watch` (P1.6, opt-in) for at most `watch_seconds`, never past the deadline.
+        True when a watch ran: the caller then queries the checks again, whether or not gh returned in time."""
+        limit = min(self.cfg.land_watch_seconds, (self.deadline() - self.clock()).total_seconds())
         if limit < 1 or not shutil.which(gh_binary()):
             return False
-        started = time.monotonic()
         finished = self.gh.watch_checks(self.ticket.pr, limit)
-        self.now += timedelta(seconds=time.monotonic() - started)  # the next check counts from the watch's end
         self.store.event(self.ticket.id, "land.watch", {"head": head, "seconds": round(limit), "finished": finished})
-        return finished
+        return True
 
     def verified(self, head: str) -> bool:
         return any(
@@ -218,4 +223,4 @@ def try_land(cfg: Config, store: Store, gh: GitHub, ticket: Ticket, *, now: date
     current = store.get(ticket.id)
     if current.phase != "land":
         raise ValueError(f"{current.id} is in {current.phase}, not land")
-    return _Lander(cfg, store, gh, current, now or utcnow()).run()
+    return _Lander(cfg, store, gh, current, now).run()
