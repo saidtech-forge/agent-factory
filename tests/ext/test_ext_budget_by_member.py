@@ -128,13 +128,37 @@ def test_groupless_light_roles_compare_runtimes(tmp_path):
     assert budget.floor_warnings(standard, attempts(tmp_path)) == []
 
 
+def light_roles(cfg, rows=()) -> list[str]:
+    return [step.role for step in budget.light_steps(cfg, rows)]
+
+
 def test_light_roles(tmp_path):
-    assert budget.light_read_only_roles(parse_config(tmp_path, "")) == ["triager"]
-    ran = [{"role": "router"}]
-    assert budget.light_read_only_roles(parse_config(tmp_path, ""), ran) == ["triager", "router"]
+    assert light_roles(parse_config(tmp_path, "")) == ["triager"]
+    assert light_roles(parse_config(tmp_path, ""), [{"role": "router"}]) == ["triager", "router"]
     signer_group = "[groups.g]\nmembers = [{ name = 'a', runtime = 'claude' }]\n[roles.signer]\ngroup = 'g'\n"
-    assert "signer" not in budget.light_read_only_roles(parse_config(tmp_path, signer_group))
-    assert "signer" in budget.light_read_only_roles(parse_config(tmp_path, signer_group + "[jev]\n"))  # W9
+    assert "signer" not in light_roles(parse_config(tmp_path, signer_group))
+    assert "signer" in light_roles(parse_config(tmp_path, signer_group + "[jev]\n"))  # W9
+
+
+def test_template_weights_and_groups_are_checked(tmp_path):
+    """A JEV template that makes reviewers light and runs them in its own group (what `jev.route_group` executes)."""
+    ranks = {"claude": 1, "codex": 0, "hermes": 2, "opencode": 3}
+    template = (
+        "[jev]\ndefault_template = 'docs'\n"
+        "[jev.templates.docs]\norder = 5\nweight = { 'reviewer-*' = 'light' }\ngroups = { 'reviewer-*' = 'review' }\n"
+    )
+    text = group_config(ranks).replace("[roles.triager]\ngroup = 'review'\n", "") + template
+    cfg = parse_config(tmp_path, text)
+    fixture_db(tmp_path, cfg, grouped=True)
+    steps = budget.light_steps(cfg)
+    assert {(s.role, s.group.name, s.template) for s in steps if s.group} == {
+        (role, "review", "docs")
+        for role in ("reviewer-correctness", "reviewer-tests", "reviewer-security", "reviewer-experience")
+    }
+    warnings = budget.floor_warnings(cfg, attempts(tmp_path))
+    assert len(warnings) == 4 and all("(light in template docs, read-only) runs on codex-m" in w for w in warnings)
+    standard = text.replace("weight = { 'reviewer-*' = 'light' }\n", "")
+    assert budget.floor_warnings(parse_config(tmp_path, standard), attempts(tmp_path)) == []
 
 
 def test_doctor_reads_a_v1_database_read_only(tmp_path):

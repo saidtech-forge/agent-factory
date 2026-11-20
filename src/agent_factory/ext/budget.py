@@ -397,42 +397,60 @@ def member_report(cfg: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )  # fmt: skip
 
 
-def light_read_only_roles(cfg: Any, rows: list[dict[str, Any]] = ()) -> list[str]:
-    """Read-only roles that run at the `light` weight: `[jev.weight]` or a template says so, or (W9) the signer of a
-    low-risk ticket when JEV routes and the signer has a group. Extension roles count once they have run."""
+@dataclass(frozen=True)
+class LightStep:
+    """A read-only role that runs at the `light` weight, and the group it runs in (None: its own runtime)."""
+
+    role: str
+    group: Any = None
+    template: str | None = None  # the JEV template that makes it light or picks its group; None for the base config
+
+
+def _weight_of(table: dict[str, str], role: str) -> str | None:
+    return table.get(role) or (table.get("reviewer-*") if role.startswith("reviewer-") else None)
+
+
+def light_steps(cfg: Any, rows: list[dict[str, Any]] = ()) -> list[LightStep]:
+    """Read-only roles that run at the `light` weight, with the group each runs in: `[jev.weight]` with the role's
+    group, and every JEV template's weights and groups (as `jev.role_weight` and `jev.route_group` resolve them for a
+    ticket routed there); (W9) a signer with a group under JEV. Extension roles count once they have run."""
     from agent_factory import roles
-    from agent_factory.ext import groups
+    from agent_factory.ext import groups, jev
 
-    jev = getattr(cfg, "jev", None)
-    weights = getattr(jev, "weight", None) or {}
-    templates = [t.weight for t in (getattr(jev, "templates", None) or {}).values()]
-
-    def weight(table: dict[str, str], role: str) -> str | None:
-        return table.get(role) or (table.get("reviewer-*") if role.startswith("reviewer-") else None)
-
+    settings = getattr(cfg, "jev", None)
+    weights = getattr(settings, "weight", None) or {}
+    enabled = bool(getattr(settings, "enabled", False))
     ran = {row["role"] for row in rows}
-    found = []
+    found: dict[tuple[str, str | None], LightStep] = {}
+
+    def add(role: str, weight: str | None, group: Any, template: str | None) -> None:
+        if weight == "light" or (role == "signer" and enabled and group is not None):
+            found.setdefault((role, getattr(group, "name", None)), LightStep(role, group, template))
+
     for role in roles.ROLES:
         if role in roles.WRITE_ROLES or (role not in roles.LIFECYCLE_ROLES and role not in ran):
             continue
-        light = weight(weights, role) == "light" or any(weight(table, role) == "light" for table in templates)
-        if light or (role == "signer" and getattr(jev, "enabled", False) and groups.role_group(cfg, role)):
-            found.append(role)
-    return found
+        add(role, _weight_of(weights, role), groups.role_group(cfg, role), None)
+        if role in jev.OUTSIDE_ROUTE:
+            continue
+        for template in (getattr(settings, "templates", None) or {}).values():
+            name = _weight_of(dict(template.groups), role)
+            group = (getattr(cfg, "groups", None) or {}).get(name) if name else groups.role_group(cfg, role)
+            add(role, _weight_of(dict(template.weight), role) or _weight_of(weights, role), group, template.name)
+    return list(found.values())
 
 
-def light_member(cfg: Any, role: str) -> tuple[str, str, list[str] | None]:
-    """(group or "-", member or runtime) a light step of `role` runs on (its group's cheapest, health aside), and the
-    members it could use instead; for a role without a group, its runtime and None (any runtime measured without a
-    group)."""
+def light_member(cfg: Any, step: LightStep) -> tuple[str, str, list[str] | None]:
+    """(group or "-", member or runtime) a light step runs on (its group's cheapest, health aside), and the members
+    it could use instead; for a step without a group, its runtime and None (any runtime measured without a group)."""
     from agent_factory import roles
     from agent_factory.ext import groups
 
-    group = groups.role_group(cfg, role)
-    if group is None:
-        return "-", roles.role_settings(cfg, role).runtime, None
-    chosen = groups.select_member(cfg, group, role, "light", {}, utcnow()).member
-    return group.name, (chosen.name if chosen else group.members[0].name), [m.name for m in group.members]
+    if step.group is None:
+        return "-", roles.role_settings(cfg, step.role).runtime, None
+    chosen = groups.select_member(cfg, step.group, step.role, "light", {}, utcnow()).member
+    members = [m.name for m in step.group.members]
+    return step.group.name, (chosen.name if chosen else members[0]), members
 
 
 def floor_warnings(cfg: Any, rows: list[dict[str, Any]]) -> list[str]:
@@ -444,8 +462,8 @@ def floor_warnings(cfg: Any, rows: list[dict[str, Any]]) -> list[str]:
         if e["read_only_prompt_tokens"] is not None
     }
     warnings = []
-    for role in light_read_only_roles(cfg, rows):
-        group, used, options = light_member(cfg, role)
+    for step in light_steps(cfg, rows):
+        group, used, options = light_member(cfg, step)
         if options is None:
             options = [name for where, name in measured if where == "-"]
         floors = {name: measured[(group, name)] for name in options if (group, name) in measured}
@@ -456,10 +474,11 @@ def floor_warnings(cfg: Any, rows: list[dict[str, Any]]) -> list[str]:
             how = (
                 f"give {lowest} the lowest cost_rank in group {group}"
                 if group != "-"
-                else f"set [roles.{role}] runtime"
+                else f"set [roles.{step.role}] runtime"
             )
+            where = f" in template {step.template}" if step.template else ""
             warnings.append(
-                f"{role} (light, read-only) runs on {used}, the highest measured prompt floor"
+                f"{step.role} (light{where}, read-only) runs on {used}, the highest measured prompt floor"
                 f" ({floors[used]:,.0f} tokens per read-only attempt; {lowest}: {floors[lowest]:,.0f}): {how}"
                 " (see `forge budget --by-member`)"
             )
