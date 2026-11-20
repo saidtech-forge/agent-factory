@@ -252,36 +252,35 @@ def test_preflight_config_is_validated(project):
 # ---------------------------------------------------------------- verify tools (shared with doctor)
 
 
-def test_verify_tools_takes_the_program_of_every_simple_command():
-    commands = [
-        "uv run --with pytest python -m pytest -q",
-        "CI=1 npm test && npm run lint || echo failed; make check 2>&1 | tee log",
-        "./scripts/check.sh",
-        "test -f README.md",
-        '"C:/Program Files/x/tool.exe" --flag',
-        "$TOOL run",
-        "python -c 'import sys; assert True; print(\"ok\")' > out.txt",  # separators inside quotes are data
+def test_verify_tools_takes_only_the_programs_a_command_cannot_succeed_without():
+    required = {
+        "uv run --with pytest python -m pytest -q": ["uv"],
+        "CI=1 npm test && npm run lint": ["npm"],  # every command of an && chain must succeed
+        "cargo build && cargo test -q;": ["cargo"],
+        "make check 2>&1 | tee log": ["tee"],  # a pipeline's status is its last command's
+        "flake8 --version; mypy .": ["mypy"],  # only the last `;` part decides the exit status
+        '"C:/Program Files/x/tool.exe" --flag': ["C:/Program Files/x/tool.exe"],
+        "python -c 'import sys; assert True; print(\"ok\")' > out.txt": ["python"],  # quoted separators are data
+        "go vet ./... && cd web && vitest run": ["go"],  # after `cd` the parent's PATH says nothing
+    }
+    nothing = [
+        "python3 -m pytest || python -m pytest",  # an optional branch: either may be missing
+        "python -c 'pass' || forge-optional-fallback-p11 --check",
         "if [ -f x ]; then cargo test; fi",
         "for f in a b; do ruff check $f; done",
+        "(cd sub && cargo test)",
+        "slow-server & pytest",
+        "./scripts/check.sh",
+        "test -f README.md",
+        "$TOOL run",
         "echo ';' notaprogram",
-        "broken 'quote",  # unbalanced: skipped, never a guess
-        # the command changes how programs resolve: the rest is not checked against the parent's PATH
+        "broken 'quote",  # unbalanced: never a guess
         'PATH="$PWD/node_modules/.bin:$PATH" eslint .',
         "export PATH=$PWD/bin:$PATH && localtool --check",
-        "go vet ./... && cd web && vitest run",
     ]
-    assert preflight.verify_tools(commands, ["extra"]) == [
-        "uv",
-        "npm",
-        "make",
-        "tee",
-        "C:/Program Files/x/tool.exe",
-        "python",
-        "cargo",
-        "ruff",
-        "go",
-        "extra",
-    ]
+    assert {c: preflight.required_programs(c) for c in required} == required
+    assert {c: preflight.required_programs(c) for c in nothing} == dict.fromkeys(nothing, [])
+    assert preflight.verify_tools(["npm test", "npm run lint && tee x"], ["extra"]) == ["npm", "tee", "extra"]
 
 
 def test_missing_tools_checks_absolute_paths_and_the_shell_path(tmp_path):

@@ -10,8 +10,8 @@ list the merged pull requests of each release.
 
 - Every attempt is preflighted before budget is reserved or a runtime starts: for the implementer, a writable
   worktree and git dir, no `index.lock` (never removed while a git process is alive; the refusal names the process
-  ids; a stale lock with no git process running is removed and logged as `preflight.lock-removed`) and every verify
-  program (plus `[preflight] tools`) present in the verify shell; for every role, a reachable runtime and, with
+  ids; a stale lock with no git process running is removed and logged as `preflight.lock-removed`) and every program
+  a verify command cannot succeed without (plus `[preflight] tools`) present in the verify shell; for every role, a reachable runtime and, with
   `[runtimes.<name>] auth_argv`, a passing login check. No model call. A refusal starts no attempt and costs nothing;
   it is recorded as `preflight.failed`. A runtime refusal is the member's infra failure (`unavailable` / `auth`), so a
   group moves to its next member; other refusals end the step as `refused` (needs-owner). `[preflight] enabled = false`

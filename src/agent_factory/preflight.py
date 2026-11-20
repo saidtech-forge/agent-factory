@@ -8,7 +8,8 @@ attempt row, no price, no process. The caller records `preflight.failed` with th
 - index-lock: no `index.lock` in the checkout's git dir (write roles). A lock is never removed while any git
   process is alive: the refusal names their process ids. With no git process running it is stale; it is removed
   and `preflight.lock-removed` is recorded.
-- tools: the programs of the verify commands, plus `[preflight] tools`, resolve in the verify shell (write roles).
+- tools: the programs the verify commands cannot succeed without (`required_programs`), plus `[preflight] tools`,
+  resolve in the verify shell (write roles).
 - runtime: the runtime answers doctor's `available()` probe and, when `[runtimes.<name>] auth_argv` is set, that
   command exits 0. No model call. Runtime refusals carry a failure class (`unavailable`, `auth`), so an agent group
   moves to its next member; the other refusals are about the project, so no member could pass them.
@@ -29,6 +30,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -43,6 +45,9 @@ _BUILTINS = frozenset(
     " type ulimit umask unset fi done esac in for select function case".split()
 )
 _KEYWORDS = frozenset("if then else elif do while until ! time { }".split())
+# a command containing these runs some programs only conditionally: nothing is inferred from it
+_CONTROL = _KEYWORDS | {"for", "case", "select", "function"}
+_OPTIONAL_SEPARATORS = frozenset({"||", "&", "(", ")", ";;"})
 # builtins after which the parent's PATH no longer tells what the shell resolves
 _RESOLUTION_CHANGERS = frozenset(". alias cd eval export hash popd pushd source".split())
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -191,42 +196,75 @@ def _unquote(token: str) -> str:
     return parts[0] if parts else ""
 
 
-def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
-    """Programs the verify commands start (first word of every simple command), then `extra`. Tokenised like a
-    shell (quotes kept whole, so `python -c 'a; b'` is one command); shell builtins, words with expansions, paths
-    relative to the checkout and commands with unbalanced quotes are skipped: preflight never refuses on a guess.
-    Once a command changes how programs resolve (`PATH=...`, `export`, `cd`, `source`, ...), the rest of that
-    command is not checked: the parent's PATH no longer says what the shell will find."""
+def _simple_commands(tokens: Sequence[str]) -> list[tuple[list[str], str]]:
+    """(words, separator after it) of every simple command; redirections and their targets dropped."""
+    out: list[tuple[list[str], str]] = []
+    words: list[str] = []
+    target = False
+    for token in tokens:
+        if target:
+            target = False
+        elif token in _SEPARATOR_TOKENS:
+            out.append((words, token))
+            words = []
+        elif token in _REDIRECTS:
+            target = True
+        else:
+            words.append(token)
+    out.append((words, ""))
+    return out
+
+
+def required_programs(command: str) -> list[str]:
+    """Programs a verify command cannot succeed without starting, so preflight never refuses on a guess:
+    - the command is tokenised like a shell (quotes kept whole: `python -c 'a; b'` is one command);
+    - only the last `;`-separated part decides its exit status, and only the last command of a pipeline;
+      the commands of an `&&` chain must all succeed;
+    - a command with optional or conditional parts (`||`, `&`, subshells, `if`/`for`/`while`/`case`, ...) or
+      unbalanced quotes yields nothing;
+    - after a `PATH=` assignment or a builtin that changes resolution (`export`, `cd`, `source`, ...) nothing
+      more is inferred: the parent's PATH no longer says what the shell finds;
+    - builtins, words with expansions and paths relative to the checkout are skipped."""
+    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        commands = _simple_commands(list(lexer))
+    except ValueError:
+        return []
+
+    def program(words: list[str]) -> tuple[list[str], str]:
+        """(leading `VAR=value` words, the program) of a simple command."""
+        lead = list(takewhile(lambda w: bool(_ASSIGNMENT.match(w)), words))
+        rest = words[len(lead) :]
+        return lead, (_unquote(rest[0]) if rest else "")
+
+    if any(sep in _OPTIONAL_SEPARATORS for _, sep in commands) or any(
+        program(words)[1] in _CONTROL for words, _ in commands
+    ):
+        return []
+    # the part after the last `;` that still runs a command decides the exit status
+    last_part = max(
+        (i for i, (_, sep) in enumerate(commands) if sep == ";" and any(w for w, _ in commands[i + 1 :])),
+        default=-1,
+    )
     names: list[str] = []
-    for command in commands:
-        lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
-        lexer.whitespace_split = True
-        try:
-            tokens = list(lexer)
-        except ValueError:
+    for i, (words, sep) in enumerate(commands):
+        assignments, name = program(words)
+        if any(a.startswith("PATH=") for a in assignments) or name in _RESOLUTION_CHANGERS:
+            break
+        if i <= last_part or sep in ("|", "|&") or not name:
             continue
-        at_start, target = True, False
-        for token in tokens:
-            if target:  # the file of a redirection
-                target = False
-            elif token in _SEPARATOR_TOKENS:
-                at_start = True
-            elif token in _REDIRECTS:
-                target = True
-            elif at_start and _ASSIGNMENT.match(token):
-                if token.startswith("PATH="):
-                    break
-            elif at_start and token not in _KEYWORDS:
-                at_start = False
-                name = _unquote(token)
-                if name in _RESOLUTION_CHANGERS:
-                    break
-                if name in _BUILTINS or any(c in name for c in "$`*?") or not name:
-                    continue
-                if ("/" in name or "\\" in name) and not _absolute(name):
-                    continue
-                names.append(name)
-    return list(dict.fromkeys([*names, *extra]))
+        if name in _BUILTINS or any(c in name for c in "$`*?"):
+            continue
+        if ("/" in name or "\\" in name) and not _absolute(name):
+            continue
+        names.append(name)
+    return list(dict.fromkeys(names))
+
+
+def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
+    """The programs the verify commands require (`required_programs`), then `extra` (`[preflight] tools`)."""
+    return list(dict.fromkeys([*(n for command in commands for n in required_programs(command)), *extra]))
 
 
 def missing_tools(shell: str | None, names: Sequence[str]) -> list[str]:

@@ -121,8 +121,9 @@ Preflight before every paid attempt (context economy P1.1). Before an attempt re
 forge checks, deterministically and without a model call: for the implementer, that its worktree and the worktree's
 git dir accept a new file, that the git dir holds no `index.lock` (a lock is never removed while any git process is
 alive; the refusal names their process ids; with no git process running it is stale, removed and logged as
-`preflight.lock-removed`) and that every program the verify commands start (plus `[preflight] tools`) resolves in the
-verify shell; for every role, that the runtime answers its version probe and, when `[runtimes.<name>] auth_argv` is
+`preflight.lock-removed`) and that every program a verify command cannot succeed without (plus `[preflight] tools`)
+resolves in the verify shell (commands with `||`, `&`, subshells or `if`/`for`/`while`, and anything after a `PATH=`
+assignment, `export`, `cd` or `source`, are not inferred, so preflight never refuses on a guess); for every role, that the runtime answers its version probe and, when `[runtimes.<name>] auth_argv` is
 set, that this login check exits 0. A refusal creates no attempt row and no cost and is recorded as
 `preflight.failed` with the check and the reason. A runtime refusal counts as that member's infra failure
 (`unavailable` or `auth`), so an agent group moves to its next member and never back to the same one; any other
