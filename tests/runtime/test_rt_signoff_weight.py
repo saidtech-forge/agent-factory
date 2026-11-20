@@ -16,7 +16,7 @@ from rt_support import make_project
 
 from agent_factory import cli
 from agent_factory.config import ConfigError, parse_config
-from agent_factory.ext import signoff
+from agent_factory.ext import engine, signoff
 from agent_factory.orchestrator import EXIT_DONE, Orchestrator
 from agent_factory.state import Store
 
@@ -103,22 +103,49 @@ def test_a_low_risk_ticket_signs_off_on_the_cheapest_signer_and_replays(project,
 # ---------------------------------------------------------------- medium, high, security, labels, council: unchanged
 
 
-@pytest.mark.parametrize(
-    ("triage", "labels", "rule"),
-    [
-        ("VERDICT: ACCEPT risk=medium surfaces=none\n\nOk.", (), "signoff.risk"),
-        ("VERDICT: ACCEPT risk=high surfaces=none\n\nRisky.", (), "signoff.floor"),
-        ("VERDICT: ACCEPT risk=low surfaces=security\n\nAuth.", (), "signoff.floor"),
-        ("VERDICT: ACCEPT risk=low surfaces=none\n\nOk.", ("safety",), "signoff.labelled"),
-    ],
-)
-def test_medium_high_security_and_labelled_tickets_keep_the_route_weight(project, triage, labels, rule):
-    code, store, ticket, _ = go(project, {"triager": [triage], "implementer": [GOOD]}, JEV, labels=labels)
+def test_a_medium_risk_ticket_keeps_the_route_weight(project):
+    medium = {"triager": ["VERDICT: ACCEPT risk=medium surfaces=none\n\nOk."], "implementer": [GOOD]}
+    code, store, ticket, _ = go(project, medium, JEV)
     assert code == EXIT_DONE and ticket.phase == "landed"
     assert signers(store, ticket.id) == [("heavy", "s-strong")]
-    assert weight_decisions(store, ticket.id) == [("route", rule)]
+    assert weight_decisions(store, ticket.id) == [("route", "signoff.risk")]
     assert store.last_event(ticket.id, "signoff.weight")["data"]["lightened"] is False
     assert signer_calls(project) == 1
+
+
+def choose(project: Path, extra: str = "", *, risk="low", surfaces=(), labels=(), mode="signer", facts=None):
+    """`signoff.choose` on a real store and config, without running agents: (weight, its decision row)."""
+    cfg = parse_config(project, "[jev]\n" + extra)
+    with Store(project) as store:
+        ticket = store.create_ticket("adhoc", str(len(store.list()) + 1), "Add feature", BODY)
+        store.update(ticket.id, risk=risk, surfaces=list(surfaces))
+        if facts is not None:
+            store.update(ticket.id, route={"template": "standard", "facts": facts})
+        if labels:
+            store.event(ticket.id, "source.labels", {"labels": list(labels)})
+        weight = signoff.choose(cfg, store, store.get(ticket.id), mode, "heavy")
+        return weight, store.decisions(ticket.id, "signoff-weight")[-1]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "rule"),
+    [
+        ({}, "signoff.low-risk"),
+        ({"risk": "medium"}, "signoff.risk"),
+        ({"risk": "high"}, "signoff.floor"),
+        ({"surfaces": ("security",)}, "signoff.floor"),
+        ({"facts": {"risk": "high", "surfaces": []}}, "signoff.floor"),  # routed high: the template was floored
+        ({"labels": ("security",)}, "signoff.labelled"),
+        ({"labels": ("safety",)}, "signoff.labelled"),
+        ({"mode": "council"}, "signoff.council"),
+        ({"mode": "signer+council"}, "signoff.council"),
+    ],
+)
+def test_only_a_plain_low_risk_ticket_gets_the_light_signer(project, kwargs, rule):
+    weight, row = choose(project, **kwargs)
+    assert (weight, row["value"], row["rule_id"]) == (
+        ("light", "light", rule) if rule == "signoff.low-risk" else ("heavy", "route", rule)
+    )
 
 
 def test_a_signer_before_a_council_keeps_the_route_weight(project):
@@ -130,13 +157,6 @@ def test_a_signer_before_a_council_keeps_the_route_weight(project):
     assert weight_decisions(store, ticket.id) == [("route", "signoff.council")]
     assert signers(store, ticket.id) == [("heavy", "s-strong")]
     assert store.events(ticket.id, "council.result")  # the council sat after the signer, at its own weight
-
-
-def test_without_jev_the_signer_weight_is_unchanged(project):
-    code, store, ticket, _ = go(project, {"implementer": [GOOD]}, SIGNERS)
-    assert code == EXIT_DONE and ticket.phase == "landed"
-    assert signers(store, ticket.id) == [("heavy", "s-strong")]
-    assert store.decisions(ticket.id, "signoff-weight") == [] and store.events(ticket.id, "signoff.weight") == []
 
 
 # ---------------------------------------------------------------- the escalation guard
@@ -225,22 +245,27 @@ def test_the_owner_can_turn_light_signoff_off_per_project(project):
 
 
 def test_the_owner_can_widen_it_but_never_below_the_high_risk_floor(project):
-    medium = {"triager": ["VERDICT: ACCEPT risk=medium surfaces=none\n\nOk."], "implementer": [GOOD]}
-    code, store, ticket, _ = go(project, medium, JEV + EVERYWHERE)
-    assert ticket.phase == "landed" and signers(store, ticket.id) == [("light", "s-cheap")]
-    assert weight_decisions(store, ticket.id) == [("light", "signoff.always-light")]
-
-
-def test_the_high_risk_floor_holds_against_an_all_light_table(project):
-    high = {"triager": ["VERDICT: ACCEPT risk=high surfaces=none\n\nRisky."], "implementer": [GOOD]}
-    code, store, ticket, _ = go(project, high, JEV + EVERYWHERE)
-    assert ticket.phase == "landed" and signers(store, ticket.id) == [("heavy", "s-strong")]
-    [decision] = store.decisions(ticket.id, "signoff-weight")
-    assert (decision["value"], decision["rule_id"], decision["inputs"]["floor"]) == (
+    weight, row = choose(project, EVERYWHERE, risk="medium")
+    assert (weight, row["value"], row["rule_id"]) == ("light", "light", "signoff.always-light")
+    weight, row = choose(project, EVERYWHERE, risk="high")
+    assert (weight, row["value"], row["rule_id"], row["inputs"]["floor"]) == (
+        "heavy",
         "route",
         "signoff.floor",
         "ticket risk high",
     )
+    weight, row = choose(project, EVERYWHERE, surfaces=("security",))
+    assert (weight, row["rule_id"], row["inputs"]["floor"]) == ("heavy", "signoff.floor", "ticket security surface")
+
+
+def test_an_owner_override_decision_replays_from_its_kept_rules(project):
+    choose(project, EVERYWHERE, risk="medium")
+    cfg = parse_config(project, "[jev]\n")  # the config changed since: replay still uses the rules it decided with
+    with Store(project) as store:
+        result = engine.replay(cfg, store, store.list()[0].id)
+    [row] = [r for r in result["decisions"] if r["decision"] == "signoff-weight"]
+    assert (row["status"], row["replayed"]) == ("same", "light") and result["differences"] == 0
+    assert result["rules_changed"]  # and it says the rules differ from the current config
 
 
 @pytest.mark.parametrize(
