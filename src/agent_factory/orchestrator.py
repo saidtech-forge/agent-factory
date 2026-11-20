@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent_factory import agent, connectors, roles
-from agent_factory.ext import budget, council_run, engine, groups, jev
+from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
 from agent_factory.runtimes.base import stop_orphan
@@ -664,14 +664,14 @@ class Orchestrator:
         if self.cfg.council is None:
             if mode != "signer":
                 return self.needs_owner(store, ticket, self._no_council(ticket, mode, decided))
-            return self.signoff_by_signer(store, ticket, cycle)
+            return self.signoff_by_signer(store, ticket, cycle, mode)
         high = (ticket.risk or "") == "high"
         council_mode = self.cfg.council.mode
         why = (decided.rule_id if decided is not None and decided.rule_id else None) or f"route signoff {mode}"
         pending = council_run.pending_request(store, ticket.id)
         if mode == "signer+council":
             # both approvals are required whatever the mode or trigger: signer first, never appealed (7.2)
-            signed = self.run_signer(store, ticket, cycle)
+            signed = self.run_signer(store, ticket, cycle, mode)
             if signed is None:
                 return None
             if signed != "APPROVE":
@@ -687,7 +687,7 @@ class Orchestrator:
         if mode == "council" and council_mode == "replace-signer":
             request = council_run.Request(why, council_mode, spec_floor=high, signer_fallback=True)
             return self.sit(store, ticket, request)
-        signed = self.run_signer(store, ticket, cycle)
+        signed = self.run_signer(store, ticket, cycle, mode)
         if signed is None:
             return None
         if mode == "council" and council_mode == "in-addition":
@@ -703,12 +703,13 @@ class Orchestrator:
             return self.signer_escalated(store, ticket)
         return self.sit(store, ticket, council_run.Request("appeal", council_mode, spec_floor=high, appeal=True))
 
-    def run_signer(self, store: Any, ticket: Any, cycle: int) -> str | None:
+    def run_signer(self, store: Any, ticket: Any, cycle: int, mode: str = "signer") -> str | None:
         """The signer's verdict: the one recorded since the ticket entered signoff, else a new signer step. None when
-        the step already moved or parked the ticket (no independent signer, failure, wait)."""
-        recorded = council_run.signer_verdict(store, ticket.id)
-        if recorded is not None:
-            return recorded
+        the step already moved or parked the ticket (no independent signer, failure, wait). `mode` is how the ticket
+        signs off (`council-needed`); with JEV on, a grouped signer's weight is the `signoff-weight` decision (W9)."""
+        recorded = signoff.state(store, ticket.id)
+        if recorded.verdict is not None and recorded.trigger is None:
+            return recorded.verdict
         implementer = groups.actual_implementer(self.cfg, store, ticket) or groups.configured_implementer(self.cfg)
         try:
             signer_group = jev.route_group(self.cfg, ticket, "signer")
@@ -718,7 +719,7 @@ class Orchestrator:
         if signer_group is not None:
             # the signer group picks a member that differs from the implementer that actually ran (design 5.5)
             diverse_from = implementer if (ticket.risk or "") == "high" else None
-            outcome, verdict = agent.run_role(self.cfg, store, ticket, "signer", cycle, implementer=diverse_from)
+            outcome, verdict = self.run_grouped_signer(store, ticket, cycle, mode, diverse_from, recorded)
         else:
             settings = roles.signer_settings(self.cfg, ticket, implementer=implementer)
             if settings is None:
@@ -734,6 +735,29 @@ class Orchestrator:
             return None
         return verdict
 
+    def run_grouped_signer(
+        self, store: Any, ticket: Any, cycle: int, mode: str, diverse_from: Any, recorded: signoff.State
+    ) -> tuple[str, str]:
+        """W9: a low-risk ticket's signer runs at the `light` weight first; an invalid answer or an ESCALATE from it
+        is checked once by the signer at the route weight, with the reason recorded before that signer runs."""
+        route_weight = jev.task_weight(self.cfg, "signer", store.get(ticket.id))
+        if recorded.trigger is not None:  # a light signer already answered: the escalation it owes runs now
+            signoff.escalate(store, ticket, recorded.trigger, route_weight)
+        elif not recorded.escalated and jev.enabled(self.cfg):
+            weight = signoff.choose(self.cfg, store, ticket, mode, route_weight)
+            if weight != route_weight:
+                outcome, verdict = agent.run_role(
+                    self.cfg, store, store.get(ticket.id), "signer", cycle, implementer=diverse_from, weight=weight
+                )
+                why = signoff.trigger(outcome, verdict)
+                if why is None:
+                    return outcome, verdict
+                self.say(f"[{ticket.id}] light signer {why}; signing again at the {route_weight} weight")
+                signoff.escalate(store, ticket, why, route_weight, verdict)
+        return agent.run_role(
+            self.cfg, store, store.get(ticket.id), "signer", cycle, implementer=diverse_from, weight=route_weight
+        )
+
     def signer_reason(self, store: Any, ticket: Any) -> str:
         text = self.artifact(store, ticket, "signoff.md")
         reason = next((ln.strip() for ln in text.splitlines() if ln.strip().startswith("Reason:")), "")
@@ -742,8 +766,8 @@ class Orchestrator:
     def signer_escalated(self, store: Any, ticket: Any) -> None:
         return self.needs_owner(store, ticket, f"signer escalated: {self.signer_reason(store, ticket)}")
 
-    def signoff_by_signer(self, store: Any, ticket: Any, cycle: int) -> None:
-        signed = self.run_signer(store, ticket, cycle)
+    def signoff_by_signer(self, store: Any, ticket: Any, cycle: int, mode: str = "signer") -> None:
+        signed = self.run_signer(store, ticket, cycle, mode)
         if signed is None:
             return None
         if signed == "APPROVE":
@@ -801,7 +825,7 @@ class Orchestrator:
             return self.hold(ticket, result.reason)
         if result.status == "unaffordable" and request.signer_fallback and self.cfg.council.on_unaffordable == "signer":
             self.say(f"[{ticket.id}] council unaffordable ({result.reason}); the signer runs instead")
-            return self.signoff_by_signer(store, ticket, max(1, int(ticket.cycle or 0)))
+            return self.signoff_by_signer(store, ticket, max(1, int(ticket.cycle or 0)), "council")
         if result.status in (council_run.NOT_CONVENED, "unaffordable"):
             what = "appeal not convened" if appeal else "council not convened"
             return self.needs_owner(store, ticket, f"{before}{what}: {result.reason}")

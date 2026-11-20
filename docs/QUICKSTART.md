@@ -86,6 +86,25 @@ model = "gpt-5-codex"
 
 Signer independence compares the effective model: a role's own `model`, else `[runtimes.<name>] model`.
 
+With `[jev]` and an agent group on the signer (`[roles.signer] group = "..."`), a low-risk ticket signs off on the
+group's cheapest capable member and everything else on the route's weight (owner decision W9; design 6.9.8). To keep
+the full signer for every ticket of a project, replace the `signoff-weight` table:
+
+```toml
+[jev.decisions.signoff-weight]
+semantics = "first-match"
+values = ["light", "route"]    # fixed: light = cheapest capable member, route = the route's weight
+default = "route"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.always-full"
+when = {}
+then = "route"
+```
+
+High-risk and `security`-surface tickets keep the route's weight whatever the table says; `forge jev explain <ticket>
+--decision signoff-weight` shows the rule that decided, and `forge budget` shows signer cost by risk.
+
 ## 4. Check the environment
 
 ```bash

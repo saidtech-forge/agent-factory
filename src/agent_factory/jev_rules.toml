@@ -262,3 +262,46 @@ then = "retry"
 id = "failure.escalate"
 when = {}
 then = "needs-owner"
+
+# W9 (owner, 2026-11-20): the signer of a low-risk ticket runs at the `light` weight (the cheapest capable member of
+# its group); every other ticket keeps the weight frozen in its route (`route`). Sign-off is never skipped. A project
+# replaces this table wholesale; its values stay ["light", "route"]. Whatever the table says, a high-risk or
+# security-surface ticket keeps the route weight (rule `signoff.floor`, applied in code), and a light signer whose
+# answer is invalid or ESCALATE is asked again once at the route weight (`signoff.escalate.*`).
+[jev.decisions.signoff-weight]
+impact = "safety"
+semantics = "first-match"
+trust_labels = true                    # labels may only keep the route weight here, never lower it
+values = ["light", "route"]
+default = "route"
+fallback = "strict-default"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.labelled"
+when = { labels = ["security", "safety"] }
+then = "route"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.security"
+when = { surfaces = ["security"] }
+then = "route"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.risk"
+when = { risk = ["medium", "high"] }
+then = "route"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.council"
+when = { signoff = ["council", "signer+council"] }
+then = "route"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.low-risk"
+when = { risk = ["low"] }
+then = "light"
+
+[[jev.decisions.signoff-weight.rules]]
+id = "signoff.default"
+when = {}
+then = "route"

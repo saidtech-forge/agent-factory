@@ -84,8 +84,9 @@ def test_a_lean_ticket_runs_light_roles_on_the_cheapest_member_and_heavy_ones_on
         ("planner", "heavy", "t-strong"),
         ("implementer", "light", "c-cheap"),
         ("reviewer-correctness", "light", "c-cheap"),
-        ("signer", "heavy", "t-strong"),
+        ("signer", "light", "t-cheap"),  # W9: a low-risk ticket signs off on the cheapest signer
     ]
+    assert ticket.route["effective"]["weights"]["signer"] == "heavy"  # the route weight itself is unchanged
     route = store.last_event(ticket.id, "route.decided")["data"]
     assert (route["template"], route["source"]) == ("lean", "rules-specific")
     assert ticket.route["template"] == "lean" and ticket.max_cycles == 2

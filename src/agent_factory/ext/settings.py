@@ -822,6 +822,11 @@ def _decision(reader: Reader, decision: str, raw: Any, vocabularies: dict[str, t
             )
         if default != "needs-owner":
             raise reader.fail(f"{where}: the default must be needs-owner")
+    if decision == "signoff-weight":
+        if semantics != "first-match" or values != vocab.SIGNOFF_WEIGHTS:
+            raise reader.fail(
+                f'{where} must keep semantics = "first-match" and values = {list(vocab.SIGNOFF_WEIGHTS)} (W9)'
+            )
     return DecisionTable(
         decision=decision,
         impact=impact,

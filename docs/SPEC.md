@@ -187,9 +187,12 @@ Four optional extensions build on the lifecycle above without adding phases or t
 - **Skill search** (`[skills]`): the owner's installed skills are indexed, ranked deterministically per role and
   ticket, and delivered to the agent; every attempt records the skills it received.
 - **JEV** (`[jev]`, `[budget]`): pure rule tables decide every small decision (pipeline template, model tier per role,
-  review panel, whether a council is needed, retry or escalate, backoff). A constrained, capped classifier is asked
-  only when no rule decides, and only for low-impact decisions. Budgets default to $3 per ticket, $25 per run and $50
-  per day, with at most 60 attempts per ticket.
+  review panel, whether a council is needed, retry or escalate, backoff, the signer's weight). A constrained, capped
+  classifier is asked only when no rule decides, and only for low-impact decisions. Budgets default to $3 per ticket,
+  $25 per run and $50 per day, with at most 60 attempts per ticket. With an agent group on the signer, a low-risk
+  ticket signs off on the group's cheapest capable member (`signoff-weight`, owner decision W9); medium and high
+  risk, the `security` surface and `security`/`safety` labels keep the full weight, and a light signer that answers
+  invalidly or ESCALATEs is checked once at the full weight. Sign-off itself is never skipped.
 - **Council** (`[council]`): on configured triggers, read-only persona seats (architect, product owner, security
   engineer, ...) vote on whether a ticket may land; code tallies the ballots, and a persona vetoes only inside its
   own mandate.
