@@ -230,6 +230,25 @@ members = [
 ]
 ```
 
+Lowest-floor runtime for light read-only steps (P1.2). `forge budget --by-member [--json]` reports, per group member
+(per runtime for attempts without a group), the finished attempts, average prompt tokens over all and over read-only
+attempts (the member's prompt floor for a light review or sign step), cache-read share, USD, p50 seconds and, for a
+member with a `price`, the largest difference between its price table and a CLI-reported cost. Light steps run on a
+group's cheapest member, so give the lowest-floor member the lowest `cost_rank` in the groups light roles use.
+`forge doctor` warns (`prompt floor`) when a light read-only role runs on the member with the highest measured floor
+among at least two measured options.
+
+```toml
+[groups.light]
+members = [
+  { name = "claude-sonnet", runtime = "claude", model = "sonnet", cost_rank = 0 },
+  { name = "codex", runtime = "codex", cost_rank = 1 },
+]
+
+[roles.triager]
+group = "light"
+```
+
 Rules that bind every extension:
 1. Code decides; an agent may only choose among candidates the code computed, through a validated verdict line.
 2. Extensions may add scrutiny (reviewers, a council, lower cycles or budgets) and never remove a phase, a baseline

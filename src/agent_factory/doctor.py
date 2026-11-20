@@ -258,6 +258,22 @@ def check_budget(cfg: Any) -> list[Check]:
     ]
 
 
+def check_prompt_floor(cfg: Any) -> list[Check]:
+    """P1.2: warn when a light read-only role runs on the member with the highest measured prompt floor."""
+    from agent_factory.ext import budget
+
+    db = Path(cfg.project_root) / ".forge" / "state" / "forge.db"
+    if not db.is_file():
+        return []
+    try:
+        conn = open_db_readonly(db)
+        rows = [dict(row) for row in conn.execute("SELECT * FROM attempts")] if _columns(conn, "attempts") else []
+        conn.close()
+    except sqlite3.DatabaseError:
+        return []  # check_state reports an unreadable database
+    return [_warn("prompt floor", warning) for warning in budget.floor_warnings(cfg, rows)]
+
+
 def check_jev(cfg: Any) -> list[Check]:
     """List every JEV decision that can fall back, and why (6.9.1): a table without a catch-all, or a tie rule."""
     from agent_factory.ext import engine, jev
@@ -532,6 +548,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_runtimes(cfg)
         checks += check_groups(cfg)
         checks += check_budget(cfg)
+        checks += check_prompt_floor(cfg)
         checks += check_jev(cfg)
         checks += check_council(cfg)
         checks += check_skills(cfg)

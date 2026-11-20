@@ -251,3 +251,22 @@ forge show <ticket>          # phase = declined; check what was cleaned up
   `gh pr close <pr> --comment "Declined: <reason>" --delete-branch`.
 - Remove the leftover worktree if it still exists: `git worktree remove .forge/state/worktrees/<ticket>`.
 - For GitHub sources, the reason should be visible on the issue; add a comment if it is not.
+
+## 11. Light review steps cost too much
+
+**Symptom.** `forge doctor` warns `prompt floor`, or triage and light reviews or sign-offs cost more than expected.
+
+**Diagnose.** Every runtime adds a fixed prompt to a read-only step (system prompt, tool definitions, agent loop),
+whatever the ticket. On the sandbox, one `reviewer-correctness` step took 13,107 prompt tokens on claude, 26,280 on
+hermes and 86,994 on codex.
+
+```bash
+forge budget --by-member          # per member (or runtime): attempts, avg prompt, read-only floor, cache read, USD, p50 s
+forge budget --by-member --json   # same, machine-readable, with the doctor's floor warnings
+```
+
+**Fix.** Light steps run on the cheapest member of their group (lowest `cost_rank`). Give the member with the lowest
+`read-only` floor the lowest `cost_rank` in the groups that light roles use (by default the triager; reviewers set to
+`light` in `[jev.weight]`; the signer of a low-risk ticket under JEV, W9), or set `[roles.<role>] runtime` of a
+group-less light role to the lowest-floor runtime. Re-run `forge doctor`.
+
