@@ -8,7 +8,6 @@ Schema (every table and key is optional unless noted):
     [defaults]  runtime = "claude"; model = "..."; timeout_minutes = 30; concurrency = 1; max_cycles = 3
     [verify]    commands = ["..."]; protected = [".forge/**", ".github/workflows/**"]; shell = "bash"
     [land]      auto = false; wait_minutes = 60; required_checks = "required" | "all" | "none"
-                poll_seconds = 30; poll_max_seconds = 300; watch_seconds = 0   (adaptive landing check, P1.6)
     [land.review_bot]  login = "..."; request = "@codex review"
     [roles.<role>]     runtime = "..."; model = "..."; profile = "..."; timeout_minutes = 30
     [roles.defaults]   same keys as [roles.<role>]; refines [defaults] for every role
@@ -89,15 +88,7 @@ _SECTION_KEYS = {
     "project": {"base_branch"},
     "defaults": {"runtime", "model", "profile", "timeout_minutes", "concurrency", "max_cycles"},
     "verify": {"commands", "protected", "shell"},
-    "land": {
-        "auto",
-        "wait_minutes",
-        "required_checks",
-        "review_bot",
-        "poll_seconds",
-        "poll_max_seconds",
-        "watch_seconds",
-    },
+    "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
     "prompts": {"layout"},
     "preflight": {"enabled", "tools", "lock_wait_seconds"},
 }
@@ -143,9 +134,6 @@ class Config:
     budget: BudgetSettings = field(default_factory=BudgetSettings)
     connectors: dict[str, MahmoudOSConnector] = field(default_factory=dict)
     prompt_layout: str = "persona-first"
-    land_poll_seconds: int = 30
-    land_poll_max_seconds: int = 300
-    land_watch_seconds: int = 0
     weight_timeouts: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_WEIGHT_TIMEOUTS))
     preflight_enabled: bool = True
     preflight_tools: list[str] = field(default_factory=list)
@@ -391,10 +379,6 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             "request": reader.string(bot, "request", "land.review_bot", None),
         }
 
-    poll_seconds = reader.integer(land, "poll_seconds", "land", 30, 1)
-    poll_max_seconds = reader.integer(land, "poll_max_seconds", "land", 300, 1)
-    if poll_max_seconds < poll_seconds:
-        raise reader.fail("land.poll_max_seconds must be >= land.poll_seconds")
     preflight = sections["preflight"]
 
     prompt_layout = reader.string(sections["prompts"], "layout", "prompts", "persona-first")
@@ -431,9 +415,6 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         budget=ext.budget,
         connectors=ext.connectors,
         prompt_layout=prompt_layout,
-        land_poll_seconds=poll_seconds,
-        land_poll_max_seconds=poll_max_seconds,
-        land_watch_seconds=reader.integer(land, "watch_seconds", "land", 0, 0),
         weight_timeouts=weight_timeouts,
         preflight_enabled=reader.boolean(preflight, "enabled", "preflight", True),
         preflight_tools=reader.string_list(preflight, "tools", "preflight", []),

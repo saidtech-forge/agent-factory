@@ -22,14 +22,6 @@ list the merged pull requests of each release.
   run of 2026-11-18 it reports 9 of 41 (22.0%).
 - `forge doctor` fails when a verify program is missing (`verify tools`), the same check preflight runs.
 
-### Adaptive landing check (context economy P1.6)
-
-- Landing re-checks back off from `[land] poll_seconds` (30 s) doubling to `poll_max_seconds` (5 min) on the same
-  head, instead of a fixed 5 minutes; a new head or a new entry into `land` restarts at 30 s. The `land` event of a
-  WAIT records `next_check_s`.
-- `[land] watch_seconds > 0` first watches pending checks with `gh pr checks --watch` (bounded by the wait deadline,
-  event `land.watch`), so a landing can proceed as soon as CI finishes.
-
 ### Prompt layout and A/B harness (context economy P2.1, owner decision W8)
 
 - `[prompts] layout = "persona-first" | "shared-prefix"` (default `persona-first`, today's order). `shared-prefix`

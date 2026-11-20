@@ -162,18 +162,7 @@ All evaluated on the PR's current head immediately before merging:
 5. `land.auto = true` → merge with a normal merge commit (`--match-head-commit`), never admin override.
    `land.auto = false` → mark ready and move to `needs-owner` for a human merge.
 WAIT is a first-class outcome: the ticket stays in `land` with `next_check_at`; nothing busy-loops. After
-`land.wait_minutes` the ticket escalates to `needs-owner`. Re-checks back off (context economy P1.6): the n-th WAIT on
-the same head schedules the next check `poll_seconds * 2^n` later, capped at `poll_max_seconds` (30 s doubling to
-5 min by default); a new head or a new entry into `land` starts at `poll_seconds` again. With `watch_seconds > 0`
-pending checks are first watched with `gh pr checks --watch` for at most that long (never past the wait deadline);
-the decision still comes from a fresh checks query.
-
-```toml
-[land]
-poll_seconds = 30        # first re-check
-poll_max_seconds = 300   # backoff cap
-watch_seconds = 0        # > 0: block on `gh pr checks --watch` up to this long
-```
+`land.wait_minutes` the ticket escalates to `needs-owner`.
 
 ## 8. Orchestration
 
@@ -273,7 +262,6 @@ Package `agent_factory/` (src layout: `src/agent_factory/`). Owners in brackets:
 class Config: project_root: Path; base_branch: str; concurrency: int; max_cycles: int
     verify_commands: list[str]; protected: list[str]; shell: str | None
     land_auto: bool; land_wait_minutes: int; required_checks: str  # "required" | "all" | "none"
-    land_poll_seconds: int; land_poll_max_seconds: int; land_watch_seconds: int  # landing backoff (P1.6)
     weight_timeouts: dict[str, int]  # weight -> seconds cap for read-only steps (P1.1)
     preflight_enabled: bool; preflight_tools: list[str]; preflight_lock_wait_seconds: int  # (P1.1)
     review_bot: dict | None   # {"login": str, "request": str} or None

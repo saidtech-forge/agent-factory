@@ -149,7 +149,6 @@ class FakeGh:
         exit_code: int = 0,
         times: int | None = None,
         contains: tuple[str, ...] = (),
-        sleep: float = 0,
     ) -> None:
         """Script a reply for calls whose argv starts with `prefix` and includes every token in `contains`."""
         self._count += 1
@@ -162,7 +161,6 @@ class FakeGh:
             "stderr": stderr,
             "exit_code": exit_code,
             "times": times,
-            "sleep": sleep,
         }
         (folder / f"{self._count:04d}.json").write_text(json.dumps(spec), encoding="utf-8")
 
