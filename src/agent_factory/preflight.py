@@ -43,6 +43,8 @@ _BUILTINS = frozenset(
     " type ulimit umask unset fi done esac in for select function case".split()
 )
 _KEYWORDS = frozenset("if then else elif do while until ! time { }".split())
+# builtins after which the parent's PATH no longer tells what the shell resolves
+_RESOLUTION_CHANGERS = frozenset(". alias cd eval export hash popd pushd source".split())
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SEPARATOR_TOKENS = frozenset({";", "&", "&&", "|", "||", "|&", "(", ")", ";;"})
 _REDIRECTS = frozenset({">", ">>", "<", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"})
@@ -192,7 +194,9 @@ def _unquote(token: str) -> str:
 def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
     """Programs the verify commands start (first word of every simple command), then `extra`. Tokenised like a
     shell (quotes kept whole, so `python -c 'a; b'` is one command); shell builtins, words with expansions, paths
-    relative to the checkout and commands with unbalanced quotes are skipped: preflight never refuses on a guess."""
+    relative to the checkout and commands with unbalanced quotes are skipped: preflight never refuses on a guess.
+    Once a command changes how programs resolve (`PATH=...`, `export`, `cd`, `source`, ...), the rest of that
+    command is not checked: the parent's PATH no longer says what the shell will find."""
     names: list[str] = []
     for command in commands:
         lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
@@ -209,9 +213,14 @@ def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str
                 at_start = True
             elif token in _REDIRECTS:
                 target = True
-            elif at_start and not (_ASSIGNMENT.match(token) or token in _KEYWORDS):
+            elif at_start and _ASSIGNMENT.match(token):
+                if token.startswith("PATH="):
+                    break
+            elif at_start and token not in _KEYWORDS:
                 at_start = False
                 name = _unquote(token)
+                if name in _RESOLUTION_CHANGERS:
+                    break
                 if name in _BUILTINS or any(c in name for c in "$`*?") or not name:
                     continue
                 if ("/" in name or "\\" in name) and not _absolute(name):

@@ -265,6 +265,10 @@ def test_verify_tools_takes_the_program_of_every_simple_command():
         "for f in a b; do ruff check $f; done",
         "echo ';' notaprogram",
         "broken 'quote",  # unbalanced: skipped, never a guess
+        # the command changes how programs resolve: the rest is not checked against the parent's PATH
+        'PATH="$PWD/node_modules/.bin:$PATH" eslint .',
+        "export PATH=$PWD/bin:$PATH && localtool --check",
+        "go vet ./... && cd web && vitest run",
     ]
     assert preflight.verify_tools(commands, ["extra"]) == [
         "uv",
@@ -275,6 +279,7 @@ def test_verify_tools_takes_the_program_of_every_simple_command():
         "python",
         "cargo",
         "ruff",
+        "go",
         "extra",
     ]
 
