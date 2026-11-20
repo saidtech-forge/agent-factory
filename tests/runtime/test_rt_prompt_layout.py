@@ -436,7 +436,13 @@ def test_a_failed_or_timed_out_call_is_never_a_valid_verdict(tmp_path):
 
 
 def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
-    source = tmp_path / "source"
+    source = make_project(tmp_path / "src")
+    for branch in ("forge/T3", "forge/T5"):  # the reviewed code; a ticket without its branch cannot be replayed
+        run_git(source, "checkout", "-q", "-b", branch)
+        (source / "export.py").write_text(f"def export():\n    return '{branch}'\n", encoding="utf-8")
+        run_git(source, "add", "-A")
+        run_git(source, "commit", "-q", "-m", f"feat: export ({branch})")
+        run_git(source, "checkout", "-q", "main")
     folder = source / ".forge" / "state" / "tickets" / "T3"
     (folder / "logs").mkdir(parents=True)
     (source / ".forge" / "state" / "tickets" / "T4").mkdir()  # never reached review: skipped
@@ -468,7 +474,18 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
         "- Title: Second\n<<<BEGIN CHANGE-0123456789ab>>>\nDiff:\n+second\n<<<END CHANGE-0123456789ab>>>\n",
         encoding="utf-8",
     )
+    unbranched = source / ".forge" / "state" / "tickets" / "T6"  # reviewed, but its branch is gone: skipped
+    (unbranched / "logs").mkdir(parents=True)
+    for name, text in ARTIFACTS.items():
+        (unbranched / name).write_text(text, encoding="utf-8")
+    (unbranched / "logs" / "signer-c1-3.prompt.md").write_text(
+        "<<<BEGIN CHANGE-0123456789ab>>>\nDiff\n<<<END CHANGE-0123456789ab>>>\n", encoding="utf-8"
+    )
     case, second = prompt_ab.recorded_cases(source, 5)
+    assert (case.head, second.head) == (
+        run_git(source, "rev-parse", "forge/T3"),
+        run_git(source, "rev-parse", "forge/T5"),
+    )
     assert (case.name, case.title, case.risk, case.surfaces) == ("T3", "Add export", "high", ("security", "ui"))
     assert case.change == "Diff:\n+recorded line\nfeat: export (T3, github:42)" and set(case.artifacts) == {
         "triage.md", "plan.md", "build-1.md", "verify-1.md", "review-1-correctness.md", "signoff.md"}  # fmt: skip
@@ -489,6 +506,10 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     later_roles = {n: t for n, t in prompts.items() if "signer" in n or "council" in n}
     assert len(later_roles) == 4 and all("### review-1-correctness.md" in t for t in later_roles.values())
     assert all("Recorded signoff." in t for n, t in later_roles.items() if "council" in n)
+    # the agents ran in a clone at the ticket's branch, so they could read the reviewed code; the source is untouched
+    replayed = tmp_path / "ab" / "project" / ".forge" / "state" / "worktrees" / "T1" / "export.py"
+    assert "forge/T3" in replayed.read_text(encoding="utf-8")
+    assert run_git(source, "status", "--porcelain") == "" and run_git(source, "branch", "--show-current") == "main"
 
 
 def test_forge_ab_prompts_writes_the_csv_and_the_summary(tmp_path, capsys):

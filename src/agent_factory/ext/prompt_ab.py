@@ -4,8 +4,10 @@
 Replays tickets through both `[prompts] layout` values on one runtime and records, per call, the prompt size, the
 shared prefix with the first call of its fan-out, the normalised usage (prompt / cache-read / cache-write / fresh
 input / output tokens), USD, latency and the verdict. The tickets are a deterministic fixture set or the recorded
-tickets of a forge project (`--source recorded --from <project>`: their artifacts and the change block of their last
-recorded review prompt). Everything runs in a scratch project; nothing in the source project is written.
+tickets of a forge project (`--source recorded --from <project>`: the artifacts of the reviewed cycle, its reviews and
+signoff, the change block of the review prompt, and the code of the ticket's branch, so only tickets whose
+`forge/<id>` branch still exists are replayed). Everything runs in a scratch project (a local clone for recorded
+tickets); nothing in the source project is written.
 
 Per ticket and layout the calls are, in order: the review panel of the ticket's risk and surfaces, then the signer
 (one fan-out, `review`), then `--seats` council seats (fan-out `council`). Calls run one after another, so call 2..N
@@ -81,6 +83,8 @@ class Case:
     source: str = "ab"
     ref: str = ""
     tag: str | None = None  # the recorded commit tag (`<id>, <source>:<ref>`), rewritten to the scratch ticket's
+    repo: Path | None = None  # recorded tickets: the source project, cloned so the worktree holds the reviewed code
+    head: str | None = None  # the commit the ticket's branch points at in `repo`
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -224,9 +228,15 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
         title = m.group(1) if (m := _TITLE.search(text)) else folder.name
         source, ref = (m.group(1), m.group(2).strip()) if (m := _SOURCE.search(text)) else ("ab", folder.name)
         request = (folder / "source.md").read_text(encoding="utf-8") if (folder / "source.md").is_file() else title
+        # the reviewers read the code, not only the diff: replay only tickets whose branch still exists in the project
+        head = _rev(project, f"refs/heads/forge/{folder.name}") or _rev(
+            project, f"refs/remotes/origin/forge/{folder.name}"
+        )
+        if head is None:
+            continue
         cases.append(
             Case(folder.name, title, request, risk or "medium", tuple(surfaces), artifacts, change=change,
-                 source=source, ref=ref, tag=f"{folder.name}, {source}:{ref}")
+                 source=source, ref=ref, tag=f"{folder.name}, {source}:{ref}", repo=Path(project), head=head)
         )  # fmt: skip
         if len(cases) == count:
             break
@@ -241,9 +251,30 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
 
 
-def scratch_project(folder: Path) -> Path:
-    """An empty project with a local bare origin, like the one `forge init` expects."""
+def _rev(repo: Path, ref: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.stdout.strip() or None
+
+
+def scratch_project(folder: Path, source: Path | None = None) -> Path:
+    """An empty project with a local bare origin, like the one `forge init` expects; with `source`, a local clone of
+    that project instead (its origin is the source checkout, which is only read), so recorded tickets replay with
+    their code."""
     origin, project = folder / "origin.git", folder / "project"
+    if source is not None:
+        subprocess.run(
+            ["git", "clone", "-q", "--no-hardlinks", str(source), str(project)], check=True, capture_output=True
+        )
+        exclude = project / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n.forge/state/\n")
+        return project
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True, capture_output=True)
     (project / ".gitignore").write_text(".forge/state/\n", encoding="utf-8", newline="\n")
@@ -278,6 +309,8 @@ def stage(cfg: Any, store: Any, case: Case) -> tuple[Any, Case]:
     for name, text in case.artifacts.items():  # named for cycle 1 (recorded_cases renames the replayed cycle)
         (adir / name).write_text(text, encoding="utf-8", newline="\n")
     worktree = gitops.ensure_worktree(cfg, ticket)
+    if case.head:  # the code the recorded reviewers read: the ticket branch of the cloned source project
+        _git(worktree, "reset", "-q", "--hard", case.head)
     if case.files:
         for path, text in case.files.items():
             (worktree / path).parent.mkdir(parents=True, exist_ok=True)
@@ -488,9 +521,15 @@ def run_ab(
     from agent_factory.runtimes import get_runtime
     from agent_factory.state import Store
 
-    project = scratch_project(work)
+    sources = {case.repo for case in cases if case.repo is not None}
+    if len(sources) > 1:
+        raise ValueError("recorded tickets of one A/B run must come from one project")
+    project = scratch_project(work, next(iter(sources), None))
+    base = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     scratch_cfg = dataclasses.replace(
-        cfg, project_root=project, base_branch="main", verify_commands=[], prompt_layout=roles.PERSONA_FIRST
+        cfg, project_root=project, base_branch=base, verify_commands=[], prompt_layout=roles.PERSONA_FIRST
     )
     runtime = get_runtime(scratch_cfg, runtime_name)
     kind = roles.runtime_identity(scratch_cfg, runtime_name)
