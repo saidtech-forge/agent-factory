@@ -26,6 +26,13 @@ output (and a real run) for the version listed, as required by SPEC §5.
 | Auth check | Command `forge doctor` can run to confirm the CLI is logged in |
 | Known pitfalls | Windows quoting, exit codes, output buffering, timeouts |
 
+**Preflight auth check (`auth_argv`).** Before every attempt forge checks that the runtime answers its version
+probe. Set `[runtimes.<name>] auth_argv` to also run a cheap login check (no model call); a non-zero exit refuses the
+attempt with failure class `auth` (a group member is blocked until `forge groups reset`). Commands verified locally
+(exit 0 when logged in): `["codex", "login", "status"]` (codex-cli, "Logged in using ChatGPT") and
+`["claude", "auth", "status"]` (Claude Code, JSON with `"loggedIn": true`). Off by default: a CLI logged in through an
+API-key environment variable may report "not logged in" and still work.
+
 ## claude (Claude Code)
 
 **Status: pending verification.**

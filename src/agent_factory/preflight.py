@@ -1,0 +1,314 @@
+# Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
+"""Deterministic preflight before every paid attempt (context economy P1.1).
+
+`agent._attempt_slot` calls `check` before it reserves budget or starts a runtime. A refusal starts nothing: no
+attempt row, no price, no process. The caller records `preflight.failed` with the reason. Checks, in order:
+
+- worktree: the checkout and its git dir accept a new file (write roles).
+- index-lock: no `index.lock` in the checkout's git dir (write roles). A lock is never removed while any git
+  process is alive: the refusal names their process ids. With no git process running it is stale; it is removed
+  and `preflight.lock-removed` is recorded.
+- tools: the programs of the verify commands, plus `[preflight] tools`, resolve in the verify shell (write roles).
+- runtime: the runtime answers doctor's `available()` probe and, when `[runtimes.<name>] auth_argv` is set, that
+  command exits 0. No model call. Runtime refusals carry a failure class (`unavailable`, `auth`), so an agent group
+  moves to its next member; the other refusals are about the project, so no member could pass them.
+
+Passing tool and runtime probes are cached for CACHE_SECONDS: a probe per attempt would cost a process start.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+from agent_factory.opsutil import resolve_shell
+from agent_factory.runtimes import WRITE
+
+CACHE_SECONDS = 300.0
+PROBE_TIMEOUT_S = 30
+# shell words that are not programs on PATH
+_BUILTINS = frozenset(
+    "! . : [ [[ alias cd command echo eval exec exit export false for if printf pwd read return set shift source"
+    " test then true type ulimit umask unset while do done fi else elif case esac in time".split()
+)
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SEPARATORS = re.compile(r"&&|\|\||[;|&\n()]")
+_FD_REDIRECT = re.compile(r"\d*[<>]&\d*-?|&>>?")
+
+_passed: dict[tuple[str, ...], float] = {}
+_cache_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Refusal:
+    check: str
+    reason: str
+    failure_class: str | None = None  # set for runtime refusals: the agent group's failure class
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+def _cached(key: tuple[str, ...]) -> bool:
+    with _cache_lock:
+        at = _passed.get(key)
+        return at is not None and time.monotonic() - at < CACHE_SECONDS
+
+
+def _remember(key: tuple[str, ...]) -> None:
+    with _cache_lock:
+        _passed[key] = time.monotonic()
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _passed.clear()
+
+
+def check(
+    cfg: Any, store: Any, ticket_id: str, runtime: Any, runtime_name: str, capability: str, cwd: Path
+) -> Refusal | None:
+    """The first failing check before an attempt of `runtime` in `cwd`, or None when the attempt may start."""
+    if not getattr(cfg, "preflight_enabled", True):
+        return None
+    if capability == WRITE:
+        refusal = _checkout(cfg, store, ticket_id, Path(cwd)) or _tools(cfg)
+        if refusal is not None:
+            return refusal
+    return _runtime(cfg, runtime, runtime_name)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# worktree and index.lock
+
+
+def _git_dir(cwd: Path) -> Path | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--absolute-git-dir"],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT_S,
+            check=False,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
+
+
+def _unwritable(path: Path) -> str | None:
+    # not tempfile.mkstemp: on Windows it retries an ACL denial 10,000 times before it gives up
+    probe = path / f".forge-preflight-{os.getpid()}-{uuid.uuid4().hex}"
+    try:
+        os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        probe.unlink()
+    except OSError as exc:
+        return f"{path} is not writable ({exc.strerror or exc})"
+    return None
+
+
+def _checkout(cfg: Any, store: Any, ticket_id: str, cwd: Path) -> Refusal | None:
+    problem = _unwritable(cwd)
+    if problem:
+        return Refusal("worktree", problem, data={"path": str(cwd)})
+    git_dir = _git_dir(cwd)
+    if git_dir is None:
+        return Refusal("worktree", f"{cwd} is not a git checkout")
+    problem = _unwritable(git_dir)
+    if problem:
+        return Refusal("worktree", problem, data={"path": str(git_dir)})
+    return _index_lock(cfg, store, ticket_id, git_dir / "index.lock")
+
+
+def git_processes() -> list[int] | None:
+    """Process ids of the running git processes, or None when the process list cannot be read."""
+    try:
+        if os.name == "nt":
+            argv = ["tasklist", "/FI", "IMAGENAME eq git.exe", "/FO", "CSV", "/NH"]
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S, check=True).stdout
+            rows = [line.split('","') for line in out.splitlines() if line.lower().startswith('"git.exe"')]
+            return [int(row[1]) for row in rows if len(row) > 1 and row[1].isdigit()]
+        argv = ["ps", "-A", "-o", "pid=", "-o", "comm="]
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S, check=True).stdout
+        pairs = [line.split(None, 1) for line in out.splitlines() if line.strip()]
+        return [int(pid) for pid, *name in pairs if name and Path(name[0].strip()).name == "git"]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _index_lock(cfg: Any, store: Any, ticket_id: str, lock: Path) -> Refusal | None:
+    deadline = time.monotonic() + getattr(cfg, "preflight_lock_wait_seconds", 5)
+    while True:
+        if not lock.exists():
+            return None
+        holders = git_processes()
+        if holders == []:
+            try:
+                age = time.time() - lock.stat().st_mtime
+                lock.unlink()
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                return Refusal("index-lock", f"stale {lock} cannot be removed ({exc.strerror or exc})")
+            store.event(ticket_id, "preflight.lock-removed", {"path": str(lock), "age_s": round(age)})
+            return None
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    holder = f"live git process(es) {', '.join(map(str, holders))}" if holders else "an unknown process"
+    data = {"path": str(lock), "holders": holders}
+    return Refusal("index-lock", f"{lock} is held by {holder}; not removed", data=data)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# verify tools
+
+
+def _absolute(name: str) -> bool:
+    return os.path.isabs(name) or PureWindowsPath(name).is_absolute()
+
+
+def verify_tools(commands: Sequence[str], extra: Sequence[str] = ()) -> list[str]:
+    """Programs the verify commands start (first word of every simple command), then `extra`. Shell builtins,
+    words with expansions and paths relative to the checkout are skipped."""
+    names: list[str] = []
+    for command in commands:
+        for segment in _SEPARATORS.split(_FD_REDIRECT.sub(" ", command)):
+            try:
+                words = shlex.split(segment, posix=True)
+            except ValueError:
+                continue
+            while words and _ASSIGNMENT.match(words[0]):  # `VAR=value cmd`
+                words.pop(0)
+            if not words or words[0] in _BUILTINS or any(c in words[0] for c in "$`*?"):
+                continue
+            name = words[0]
+            if ("/" in name or "\\" in name) and not _absolute(name):
+                continue
+            names.append(name)
+    return list(dict.fromkeys([*names, *extra]))
+
+
+def missing_tools(shell: str | None, names: Sequence[str]) -> list[str]:
+    """`names` that the verify shell cannot start: `command -v` in that shell (it may extend PATH, e.g. Git
+    Bash), else PATH lookup. Absolute paths must exist."""
+    missing = [n for n in names if _absolute(n) and not Path(n).exists()]
+    programs = [n for n in names if not _absolute(n)]
+    if not programs:
+        return missing
+    found = resolve_shell(shell) if shell != "cmd" else None
+    if found:
+        script = "; ".join(f"command -v {shlex.quote(n)} >/dev/null 2>&1 || echo {shlex.quote(n)}" for n in programs)
+        try:
+            proc = subprocess.run([found, "-c", script], capture_output=True, timeout=60, check=False)
+            if proc.returncode == 0:
+                return missing + [line.strip() for line in proc.stdout.decode(errors="replace").splitlines() if line]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return missing + [n for n in programs if shutil.which(n) is None]
+
+
+def _tools(cfg: Any) -> Refusal | None:
+    names = verify_tools(list(getattr(cfg, "verify_commands", None) or []), getattr(cfg, "preflight_tools", []))
+    if not names:
+        return None
+    key = ("tools", str(getattr(cfg, "shell", None)), *names)
+    if _cached(key):
+        return None
+    missing = missing_tools(getattr(cfg, "shell", None), names)
+    if missing:
+        return Refusal("tools", f"required tool(s) not found: {', '.join(missing)}", data={"missing": missing})
+    _remember(key)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# runtime
+
+
+def _runtime(cfg: Any, runtime: Any, name: str) -> Refusal | None:
+    overrides = (getattr(cfg, "runtimes", None) or {}).get(name) or {}
+    key = ("runtime", name, json.dumps(overrides, sort_keys=True, default=str))
+    if _cached(key):
+        return None
+    try:
+        ok, detail = runtime.available()
+    except Exception as exc:  # an adapter misconfiguration refuses the attempt, it must not crash the run
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    if not ok:
+        return Refusal("runtime", f"runtime {name} is not reachable: {detail}", "unavailable")
+    auth = [str(a) for a in overrides.get("auth_argv") or []]
+    if auth:
+        exe = shutil.which(auth[0]) or auth[0]
+        try:
+            proc = subprocess.run(
+                [exe, *auth[1:]], capture_output=True, timeout=PROBE_TIMEOUT_S, check=False, stdin=subprocess.DEVNULL
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return Refusal("runtime", f"runtime {name}: auth check could not run ({exc})", "unavailable")
+        if proc.returncode != 0:
+            text = (proc.stderr or proc.stdout).decode(errors="replace").strip().splitlines()
+            reason = f"runtime {name} is not authenticated: {text[0] if text else f'exit {proc.returncode}'}"
+            return Refusal("auth", reason, "auth")
+    _remember(key)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# metric: wasted-attempt share (`forge budget`)
+
+
+def _wasted(attempt: dict[str, Any], events: list[dict[str, Any]]) -> bool:
+    """An attempt made no progress when it did not end `ok`, or when it was an implementer attempt whose step
+    then sent the ticket to needs-owner (BLOCKED, or READY with work the tool could not take)."""
+    if attempt.get("outcome") != "ok":
+        return True
+    if attempt.get("role") != "implementer":
+        return False
+    ended = next(
+        (i for i, e in enumerate(events) if e["kind"] == "attempt.ok" and e["data"].get("attempt_id") == attempt["id"]),
+        None,
+    )
+    if ended is None:
+        return False
+    move = next((e for e in events[ended + 1 :] if e["kind"] == "move"), None)
+    return bool(move and move["data"].get("from") == "implement" and move["data"].get("to") == "needs-owner")
+
+
+def waste(store: Any, ticket_ids: Sequence[str], run: tuple[int, int] | None = None) -> dict[str, Any]:
+    """Wasted-attempt share over the tickets' finished attempts, and the attempts preflight refused instead (no
+    row, no cost). `run` = (last attempt id, `lock-acquired` event id) before the current run limits both to it."""
+    total = wasted = refused = 0
+    for ticket_id in ticket_ids:
+        events = store.events(ticket_id)
+        rows = [a for a in store.attempts(ticket_id) if a.get("ended_at") and (run is None or a["id"] > run[0])]
+        total += len(rows)
+        wasted += sum(_wasted(a, events) for a in rows)
+        refused += sum(e["kind"] == "preflight.failed" and (run is None or e["id"] > run[1]) for e in events)
+    return {
+        "attempts": total,
+        "wasted": wasted,
+        "share": round(wasted / total, 4) if total else 0.0,
+        "refused_by_preflight": refused,
+    }
+
+
+def run_waste(store: Any) -> dict[str, Any] | None:
+    """`waste` of the current `forge run` (None outside a run, or when its lock did not record a boundary)."""
+    from agent_factory.ext import budget
+
+    boundary = budget.run_boundary(store)
+    if boundary is None:
+        return None
+    acquired = store.events(None, "lock-acquired")[-1]["id"]
+    return waste(store, [t.id for t in store.list()], (boundary, acquired))

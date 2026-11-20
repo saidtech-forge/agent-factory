@@ -117,6 +117,31 @@ runtime with `forge ab prompts` before switching:
 layout = "shared-prefix"   # default "persona-first"
 ```
 
+Preflight before every paid attempt (context economy P1.1). Before an attempt reserves budget or starts a runtime,
+forge checks, deterministically and without a model call: for the implementer, that its worktree and the worktree's
+git dir accept a new file, that the git dir holds no `index.lock` (a lock is never removed while any git process is
+alive; the refusal names their process ids; with no git process running it is stale, removed and logged as
+`preflight.lock-removed`) and that every program the verify commands start (plus `[preflight] tools`) resolves in the
+verify shell; for every role, that the runtime answers its version probe and, when `[runtimes.<name>] auth_argv` is
+set, that this login check exits 0. A refusal creates no attempt row and no cost and is recorded as
+`preflight.failed` with the check and the reason. A runtime refusal counts as that member's infra failure
+(`unavailable` or `auth`), so an agent group moves to its next member and never back to the same one; any other
+refusal (or a runtime refusal without a group) ends the step as `refused` and the ticket goes to `needs-owner`.
+Read-only steps also fail fast: `[roles.weight_timeouts]` caps the timeout of a step by its task weight (light: 120 s
+by default; write roles keep their own timeout). `forge budget` reports the wasted-attempt share (attempts that ended
+other than `ok`, or implementer attempts whose step went to `needs-owner`, over all attempts) overall and for the
+current run, with the number of attempts preflight refused.
+
+```toml
+[preflight]
+enabled = true            # default
+tools = ["uv"]            # required on top of the verify commands' programs
+lock_wait_seconds = 5     # how long a held index.lock may clear before the attempt is refused
+
+[roles.weight_timeouts]
+light = 120               # seconds; 0 = no cap
+```
+
 ## 6. Verify
 
 `[verify] commands = [...]` in config: lint, type-check, tests, build — non-interactive, no auto-fix flags.
@@ -137,7 +162,18 @@ All evaluated on the PR's current head immediately before merging:
 5. `land.auto = true` → merge with a normal merge commit (`--match-head-commit`), never admin override.
    `land.auto = false` → mark ready and move to `needs-owner` for a human merge.
 WAIT is a first-class outcome: the ticket stays in `land` with `next_check_at`; nothing busy-loops. After
-`land.wait_minutes` the ticket escalates to `needs-owner`.
+`land.wait_minutes` the ticket escalates to `needs-owner`. Re-checks back off (context economy P1.6): the n-th WAIT on
+the same head schedules the next check `poll_seconds * 2^n` later, capped at `poll_max_seconds` (30 s doubling to
+5 min by default); a new head or a new entry into `land` starts at `poll_seconds` again. With `watch_seconds > 0`
+pending checks are first watched with `gh pr checks --watch` for at most that long (never past the wait deadline);
+the decision still comes from a fresh checks query.
+
+```toml
+[land]
+poll_seconds = 30        # first re-check
+poll_max_seconds = 300   # backoff cap
+watch_seconds = 0        # > 0: block on `gh pr checks --watch` up to this long
+```
 
 ## 8. Orchestration
 
@@ -237,6 +273,9 @@ Package `agent_factory/` (src layout: `src/agent_factory/`). Owners in brackets:
 class Config: project_root: Path; base_branch: str; concurrency: int; max_cycles: int
     verify_commands: list[str]; protected: list[str]; shell: str | None
     land_auto: bool; land_wait_minutes: int; required_checks: str  # "required" | "all" | "none"
+    land_poll_seconds: int; land_poll_max_seconds: int; land_watch_seconds: int  # landing backoff (P1.6)
+    weight_timeouts: dict[str, int]  # weight -> seconds cap for read-only steps (P1.1)
+    preflight_enabled: bool; preflight_tools: list[str]; preflight_lock_wait_seconds: int  # (P1.1)
     review_bot: dict | None   # {"login": str, "request": str} or None
     roles: dict[str, dict]    # role -> {"runtime": str, "model": str|None, "profile": str|None, "timeout_minutes": int}
     runtimes: dict[str, dict] # runtime -> adapter overrides

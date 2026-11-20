@@ -369,6 +369,20 @@ def check_shell(cfg: Any) -> Check:
     return _fail("shell", detail) if cfg.verify_commands else _warn("shell", detail)
 
 
+def check_verify_tools(cfg: Any) -> list[Check]:
+    """The programs the verify commands start (and `[preflight] tools`) resolve in the verify shell: the same
+    check the attempt preflight runs before every implementer attempt (context economy P1.1)."""
+    from agent_factory import preflight
+
+    names = preflight.verify_tools(cfg.verify_commands, getattr(cfg, "preflight_tools", []))
+    if not names:
+        return []
+    missing = preflight.missing_tools(cfg.shell, names)
+    if missing:
+        return [_fail("verify tools", f"not found: {', '.join(missing)} (implementer attempts are refused)")]
+    return [_ok("verify tools", ", ".join(names))]
+
+
 def _load_base_settings(worktree: Path, cfg: Any) -> tuple[list[str], str | None, Check | None]:
     """Verify commands and shell as committed on the base branch (what the pipeline will run)."""
     fallback = (list(cfg.verify_commands), cfg.shell)
@@ -537,6 +551,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         checks += check_skills(cfg)
         checks += check_connector(cfg)
         checks.append(check_shell(cfg))
+        checks += check_verify_tools(cfg)
         if run_checks:
             checks += run_verify_checks(cfg)
     checks += check_state(root)

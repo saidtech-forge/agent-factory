@@ -8,11 +8,14 @@ Schema (every table and key is optional unless noted):
     [defaults]  runtime = "claude"; model = "..."; timeout_minutes = 30; concurrency = 1; max_cycles = 3
     [verify]    commands = ["..."]; protected = [".forge/**", ".github/workflows/**"]; shell = "bash"
     [land]      auto = false; wait_minutes = 60; required_checks = "required" | "all" | "none"
+                poll_seconds = 30; poll_max_seconds = 300; watch_seconds = 0   (adaptive landing check, P1.6)
     [land.review_bot]  login = "..."; request = "@codex review"
     [roles.<role>]     runtime = "..."; model = "..."; profile = "..."; timeout_minutes = 30
     [roles.defaults]   same keys as [roles.<role>]; refines [defaults] for every role
     [roles.signer.alternate]  runtime = "..."; model = "..."; profile = "..."   (independent signer for high risk)
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
+    [roles.weight_timeouts]  light|standard|heavy = <seconds>  (fast-fail cap for read-only steps; 0 = none)
+    [preflight] enabled = true; tools = ["..."]; lock_wait_seconds = 5  (checks before every paid attempt, P1.1)
     [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
     [prompts]   layout = "persona-first" | "shared-prefix"  (prompt order, design 7.3.3; owner decision W8)
@@ -60,6 +63,8 @@ BUILTIN_RUNTIMES = ("claude", "codex", "hermes", "opencode", "command")
 REQUIRED_CHECKS_MODES = ("required", "all", "none")
 DEFAULT_PROTECTED = (".forge/**", ".github/workflows/**")
 PROMPT_LAYOUTS = ("persona-first", "shared-prefix")
+WEIGHTS = ("light", "standard", "heavy")
+DEFAULT_WEIGHT_TIMEOUTS = {"light": 120}
 
 _TOP_LEVEL = {
     "version",
@@ -78,13 +83,23 @@ _TOP_LEVEL = {
     "budget",
     "connectors",
     "prompts",
+    "preflight",
 }
 _SECTION_KEYS = {
     "project": {"base_branch"},
     "defaults": {"runtime", "model", "profile", "timeout_minutes", "concurrency", "max_cycles"},
     "verify": {"commands", "protected", "shell"},
-    "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
+    "land": {
+        "auto",
+        "wait_minutes",
+        "required_checks",
+        "review_bot",
+        "poll_seconds",
+        "poll_max_seconds",
+        "watch_seconds",
+    },
     "prompts": {"layout"},
+    "preflight": {"enabled", "tools", "lock_wait_seconds"},
 }
 _ROLE_KEYS = {"runtime", "model", "profile", "timeout_minutes"}
 _ROLE_GROUP_EXCLUSIVE = ("runtime", "model", "profile")
@@ -128,6 +143,13 @@ class Config:
     budget: BudgetSettings = field(default_factory=BudgetSettings)
     connectors: dict[str, MahmoudOSConnector] = field(default_factory=dict)
     prompt_layout: str = "persona-first"
+    land_poll_seconds: int = 30
+    land_poll_max_seconds: int = 300
+    land_watch_seconds: int = 0
+    weight_timeouts: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_WEIGHT_TIMEOUTS))
+    preflight_enabled: bool = True
+    preflight_tools: list[str] = field(default_factory=list)
+    preflight_lock_wait_seconds: int = 5
 
 
 class _Reader:
@@ -180,7 +202,17 @@ RUNTIME_STRING_KEYS = frozenset(
     {"kind", "binary", "model", "prompt", "output", "usage", "prompt_via", "read_only_agent", "write_agent", "commit"}
 )
 RUNTIME_LIST_KEYS = frozenset(
-    {"argv", "argv_read_only", "argv_write", "extra_args", "read_only_args", "write_args", "version_argv", "add_dirs"}
+    {
+        "argv",
+        "argv_read_only",
+        "argv_write",
+        "extra_args",
+        "read_only_args",
+        "write_args",
+        "version_argv",
+        "add_dirs",
+        "auth_argv",
+    }
 )
 RUNTIME_INT_KEYS = frozenset({"max_turns"})
 # Native skill delivery (design 8.5), off by default: Hermes `--skills`, Claude `--disable-slash-commands`.
@@ -269,6 +301,12 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         if key in ("low", "medium", "high") and not names:
             raise reader.fail(f"roles.panel.{key}: a risk level needs at least one reviewer")
         review_panel[key] = names
+    weight_timeouts = dict(DEFAULT_WEIGHT_TIMEOUTS)
+    timeouts = raw_roles.pop("weight_timeouts", {})
+    if not isinstance(timeouts, dict):
+        raise reader.fail("[roles.weight_timeouts] must be a table")
+    reader.only_keys(timeouts, set(WEIGHTS), "[roles.weight_timeouts]")
+    weight_timeouts.update({key: reader.integer(timeouts, key, "roles.weight_timeouts", 0, 0) for key in timeouts})
     signer_alternate = None
     signer_table = raw_roles.get("signer")
     if isinstance(signer_table, dict) and "alternate" in signer_table:
@@ -353,6 +391,12 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             "request": reader.string(bot, "request", "land.review_bot", None),
         }
 
+    poll_seconds = reader.integer(land, "poll_seconds", "land", 30, 1)
+    poll_max_seconds = reader.integer(land, "poll_max_seconds", "land", 300, 1)
+    if poll_max_seconds < poll_seconds:
+        raise reader.fail("land.poll_max_seconds must be >= land.poll_seconds")
+    preflight = sections["preflight"]
+
     prompt_layout = reader.string(sections["prompts"], "layout", "prompts", "persona-first")
     if prompt_layout not in PROMPT_LAYOUTS:
         raise reader.fail(f"prompts.layout must be one of {', '.join(PROMPT_LAYOUTS)}")
@@ -387,6 +431,13 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         budget=ext.budget,
         connectors=ext.connectors,
         prompt_layout=prompt_layout,
+        land_poll_seconds=poll_seconds,
+        land_poll_max_seconds=poll_max_seconds,
+        land_watch_seconds=reader.integer(land, "watch_seconds", "land", 0, 0),
+        weight_timeouts=weight_timeouts,
+        preflight_enabled=reader.boolean(preflight, "enabled", "preflight", True),
+        preflight_tools=reader.string_list(preflight, "tools", "preflight", []),
+        preflight_lock_wait_seconds=reader.integer(preflight, "lock_wait_seconds", "preflight", 5, 0),
     )
 
 

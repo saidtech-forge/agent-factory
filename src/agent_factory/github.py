@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from agent_factory.config import Config
     from agent_factory.state import Ticket
 
+WATCH_INTERVAL_S = 10
 REVIEW_REQUEST_MARKER = "<!-- forge:review-request head={head} -->"
 
 _THREADS_QUERY = (
@@ -204,6 +205,31 @@ class GitHub:
         if any(item.get("bucket") not in ("pass", "skipping") for item in items):
             return {"state": "pending", "failing": []}
         return {"state": "success", "failing": []}
+
+    def watch_checks(self, pr: int, timeout_s: float) -> bool:
+        """Block until the PR's checks finish (`gh pr checks --watch`) or `timeout_s` passes; True when gh returned
+        in time. Only a wake-up: the caller decides from a fresh `checks()` query."""
+        argv = [gh_binary(), "pr", "checks", str(pr), "--watch", "--interval", str(WATCH_INTERVAL_S)]
+        # no pipes: a killed .cmd shim would leave its child holding them open until it exits
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=self.cfg.project_root,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return False
+        try:
+            proc.wait(timeout=timeout_s)
+            return True
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+            proc.kill()
+            proc.wait()
+            return False
 
     def _check_items(self, pr: int, required: bool) -> list[dict]:
         args = ["pr", "checks", str(pr), "--json", "name,bucket,state"] + (["--required"] if required else [])
