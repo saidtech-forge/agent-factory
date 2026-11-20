@@ -2,13 +2,15 @@
 """Recorded CLI usage reports (context economy P1.3): every usage-bearing attempt of the agent-factory sandbox run of
 2026-11-18, sanitised (answer text, session and message ids removed). `events` are the JSON lines the CLI printed
 (Claude's result object, Codex `turn.completed` events, OpenCode `step_finish` events); `usage_file` is Hermes'
-`--usage-file` JSON; `stored` is the usage the adapter recorded for the attempt then (before the normalised record)."""
+`--usage-file` JSON; `stored` is the usage the adapter recorded for the attempt then (before the normalised record);
+`seconds` is its recorded duration."""
 
 CASES = [
     {
         "runtime": "claude",
         "attempt": 1,
         "role": "triager",
+        "seconds": 22,
         "events": [
             {
                 "type": "result",
@@ -48,6 +50,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 2,
         "role": "planner",
+        "seconds": 20,
         "events": [
             {
                 "type": "result",
@@ -87,6 +90,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 3,
         "role": "implementer",
+        "seconds": 52,
         "events": [
             {
                 "type": "result",
@@ -126,6 +130,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 4,
         "role": "implementer",
+        "seconds": 21,
         "events": [
             {
                 "type": "result",
@@ -165,6 +170,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 5,
         "role": "reviewer-correctness",
+        "seconds": 17,
         "events": [
             {
                 "type": "result",
@@ -204,6 +210,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 6,
         "role": "signer",
+        "seconds": 21,
         "events": [
             {
                 "type": "result",
@@ -243,6 +250,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 21,
         "role": "triager",
+        "seconds": 27,
         "events": [
             {
                 "type": "result",
@@ -282,6 +290,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 22,
         "role": "planner",
+        "seconds": 20,
         "events": [
             {
                 "type": "result",
@@ -321,6 +330,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 25,
         "role": "reviewer-correctness",
+        "seconds": 22,
         "events": [
             {
                 "type": "result",
@@ -360,6 +370,7 @@ CASES = [
         "runtime": "claude",
         "attempt": 34,
         "role": "implementer",
+        "seconds": 35,
         "events": [
             {
                 "type": "result",
@@ -399,6 +410,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 7,
         "role": "triager",
+        "seconds": 40,
         "events": [
             {
                 "type": "turn.completed",
@@ -423,6 +435,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 8,
         "role": "triager",
+        "seconds": 18,
         "events": [
             {
                 "type": "turn.completed",
@@ -447,6 +460,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 9,
         "role": "planner",
+        "seconds": 15,
         "events": [
             {
                 "type": "turn.completed",
@@ -471,6 +485,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 10,
         "role": "implementer",
+        "seconds": 14,
         "events": [
             {
                 "type": "turn.completed",
@@ -495,6 +510,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 11,
         "role": "implementer",
+        "seconds": 117,
         "events": [
             {
                 "type": "turn.completed",
@@ -519,6 +535,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 12,
         "role": "implementer",
+        "seconds": 188,
         "events": [
             {
                 "type": "turn.completed",
@@ -543,6 +560,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 13,
         "role": "implementer",
+        "seconds": 69,
         "events": [
             {
                 "type": "turn.completed",
@@ -567,6 +585,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 14,
         "role": "reviewer-correctness",
+        "seconds": 27,
         "events": [
             {
                 "type": "turn.completed",
@@ -591,6 +610,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 15,
         "role": "signer",
+        "seconds": 26,
         "events": [
             {
                 "type": "turn.completed",
@@ -615,6 +635,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 23,
         "role": "implementer",
+        "seconds": 121,
         "events": [
             {
                 "type": "turn.completed",
@@ -639,6 +660,7 @@ CASES = [
         "runtime": "codex",
         "attempt": 24,
         "role": "reviewer-tests",
+        "seconds": 24,
         "events": [
             {
                 "type": "turn.completed",
@@ -663,6 +685,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 16,
         "role": "triager",
+        "seconds": 29,
         "usage_file": {
             "estimated_cost_usd": 0.07745940000000001,
             "cost_status": "estimated",
@@ -714,6 +737,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 17,
         "role": "planner",
+        "seconds": 20,
         "usage_file": {
             "estimated_cost_usd": 0.0378955,
             "cost_status": "estimated",
@@ -761,6 +785,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 18,
         "role": "implementer",
+        "seconds": 21,
         "usage_file": {
             "estimated_cost_usd": 0.047742999999999994,
             "cost_status": "estimated",
@@ -812,6 +837,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 19,
         "role": "reviewer-correctness",
+        "seconds": 18,
         "usage_file": {
             "estimated_cost_usd": 0.0403665,
             "cost_status": "estimated",
@@ -859,6 +885,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 20,
         "role": "signer",
+        "seconds": 15,
         "usage_file": {
             "estimated_cost_usd": 0.0412661,
             "cost_status": "estimated",
@@ -906,6 +933,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 26,
         "role": "signer",
+        "seconds": 13,
         "usage_file": {
             "estimated_cost_usd": 0.0729355,
             "cost_status": "estimated",
@@ -953,6 +981,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 30,
         "role": "triager",
+        "seconds": 16,
         "usage_file": {
             "estimated_cost_usd": 0.0597555,
             "cost_status": "estimated",
@@ -1000,6 +1029,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 31,
         "role": "triager",
+        "seconds": 26,
         "usage_file": {
             "estimated_cost_usd": 0.0325078,
             "cost_status": "estimated",
@@ -1047,6 +1077,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 32,
         "role": "planner",
+        "seconds": 30,
         "usage_file": {
             "estimated_cost_usd": 0.0484573,
             "cost_status": "estimated",
@@ -1094,6 +1125,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 35,
         "role": "reviewer-correctness",
+        "seconds": 13,
         "usage_file": {
             "estimated_cost_usd": 0.0370332,
             "cost_status": "estimated",
@@ -1141,6 +1173,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 36,
         "role": "signer",
+        "seconds": 12,
         "usage_file": {
             "estimated_cost_usd": 0.0388432,
             "cost_status": "estimated",
@@ -1188,6 +1221,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 37,
         "role": "triager",
+        "seconds": 23,
         "usage_file": {
             "estimated_cost_usd": 0.06653139999999999,
             "cost_status": "estimated",
@@ -1239,6 +1273,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 38,
         "role": "planner",
+        "seconds": 25,
         "usage_file": {
             "estimated_cost_usd": 0.0413375,
             "cost_status": "estimated",
@@ -1286,6 +1321,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 39,
         "role": "implementer",
+        "seconds": 26,
         "usage_file": {
             "estimated_cost_usd": 0.04889930000000001,
             "cost_status": "estimated",
@@ -1337,6 +1373,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 40,
         "role": "reviewer-correctness",
+        "seconds": 11,
         "usage_file": {
             "estimated_cost_usd": 0.0315032,
             "cost_status": "estimated",
@@ -1384,6 +1421,7 @@ CASES = [
         "runtime": "hermes",
         "attempt": 41,
         "role": "signer",
+        "seconds": 9,
         "usage_file": {
             "estimated_cost_usd": 0.0329732,
             "cost_status": "estimated",
@@ -1431,6 +1469,7 @@ CASES = [
         "runtime": "opencode",
         "attempt": 28,
         "role": "triager",
+        "seconds": 181,
         "events": [
             {
                 "type": "step_finish",
@@ -1461,6 +1500,7 @@ CASES = [
         "runtime": "opencode",
         "attempt": 29,
         "role": "triager",
+        "seconds": 180,
         "events": [
             {
                 "type": "step_finish",

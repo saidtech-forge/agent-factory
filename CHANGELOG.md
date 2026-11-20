@@ -6,6 +6,15 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Lowest-floor runtime for light read-only steps (context economy P1.2)
+
+- `forge budget --by-member [--json]`: per group member (or runtime, without a group) the finished attempts, average
+  prompt tokens over all and over read-only attempts, cache-read share, USD, p50 seconds and, for members with a
+  price, the largest meter-vs-reported difference, from the normalised usage records.
+- `forge doctor` warns (`prompt floor`) when a light read-only role (the triager, reviewers set `light` in
+  `[jev.weight]`, a W9 light signer) runs on the member with the highest measured prompt floor. It reads the database
+  read-only, older schemas included. Guidance: SPEC section 14 and RUNBOOK section 11.
+
 ### Normalised usage and cache-aware pricing (context economy P1.3)
 
 - Every built-in adapter adds `usage.normalised = {prompt_total, fresh_input, cache_read, cache_write, output}` to an
