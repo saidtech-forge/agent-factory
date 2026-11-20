@@ -673,6 +673,8 @@ class Store:
                 data["failure_class"] = failure_class
             if cost_source:
                 data.update(cost_usd=cost_usd, cost_source=cost_source)
+            if usage is not None and isinstance(usage.get("normalised"), dict):
+                data["usage"] = usage["normalised"]  # P1.3: the normalised token counts, per attempt
             self._log(db, row["ticket_id"], "attempt-finish", data)
 
     def attempts(self, ticket_id: str | None = None) -> list[dict[str, Any]]:

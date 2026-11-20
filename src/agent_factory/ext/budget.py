@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -22,6 +23,12 @@ from typing import Any
 from agent_factory.state import from_iso, utcnow
 
 COST_KEYS = ("cost_usd", "total_cost_usd", "cost")
+# Defaults for a member `price` without cache rates, as fractions of `input_per_mtok`: Anthropic lists cache reads at
+# 0.1x and 5-minute cache writes at 1.25x the input rate, and OpenAI lists cached input at 0.1x for its current
+# models. Set `cache_read_per_mtok` / `cache_write_per_mtok` when a provider differs (Claude Code writes the 1-hour
+# cache, 2x; the recorded opus and sonnet rows read cache at 0.05x).
+CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
 # Adapters whose CLI may finish without a reported cost (design 2: Codex reports tokens only, a command template
 # reports what its `usage` parser finds, Hermes `--query-file` reports nothing).
 MAY_BE_UNPRICED = ("codex", "command", "hermes")
@@ -68,6 +75,46 @@ def _number(value: Any) -> float | None:
     return float(value)
 
 
+def usage_record(cfg: Any, usage: dict | None, runtime: str | None = None) -> dict[str, int | None] | None:
+    """The normalised usage of an attempt (P1.3): the record its adapter stored, else (attempts recorded before P1.3,
+    or usage built outside an adapter) derived from the raw counts with the convention of `runtime`'s adapter."""
+    from agent_factory import roles
+    from agent_factory.runtimes import BUILTINS
+    from agent_factory.runtimes.base import normalised_usage
+
+    usage = usage or {}
+    recorded = usage.get("normalised")
+    if isinstance(recorded, dict):
+        return recorded
+    adapter = BUILTINS.get(roles.runtime_identity(cfg, runtime)) if runtime else None
+    if adapter is not None:
+        return adapter.normalise(usage)
+    return normalised_usage(usage, None)
+
+
+def price_rates(price: dict[str, float]) -> dict[str, float]:
+    """USD per million tokens of each kind. Cache rates default to the provider list ratios of the input rate."""
+    rate_in = float(price.get("input_per_mtok", 0.0))
+    return {
+        "fresh_input": rate_in,
+        "cache_read": float(price.get("cache_read_per_mtok", rate_in * CACHE_READ_FACTOR)),
+        "cache_write": float(price.get("cache_write_per_mtok", rate_in * CACHE_WRITE_FACTOR)),
+        "output": float(price.get("output_per_mtok", 0.0)),
+    }
+
+
+def priced_usd(record: dict[str, int | None], price: dict[str, float]) -> float:
+    """A normalised record priced per token kind. Without a known cache split (`fresh_input` None) the whole prompt
+    is charged at the input rate."""
+    rates = price_rates(price)
+    if record.get("fresh_input") is None:
+        tokens = {"fresh_input": record.get("prompt_total"), "output": record.get("output")}
+    else:
+        tokens = {kind: record.get(kind) for kind in rates}
+    usd = sum((tokens.get(kind) or 0) * rate for kind, rate in rates.items())
+    return round(usd / 1_000_000, 6)
+
+
 def attempt_cost(cfg: Any, usage: dict | None, member: Any = None) -> tuple[float | None, str]:
     """(cost_usd, cost_source) of a finished attempt."""
     usage = usage or {}
@@ -76,13 +123,9 @@ def attempt_cost(cfg: Any, usage: dict | None, member: Any = None) -> tuple[floa
         if reported is not None:
             return round(reported, 6), "reported"
     price = getattr(member, "price", None) or {}
-    tokens_in = _number(usage.get("input_tokens"))
-    tokens_out = _number(usage.get("output_tokens"))
-    if price and (tokens_in is not None or tokens_out is not None):
-        usd = (tokens_in or 0) * price.get("input_per_mtok", 0.0) + (tokens_out or 0) * price.get(
-            "output_per_mtok", 0.0
-        )
-        return round(usd / 1_000_000, 6), "priced"
+    record = usage_record(cfg, usage, getattr(member, "runtime", None)) if price else None
+    if record is not None and (record.get("prompt_total") is not None or record.get("output") is not None):
+        return priced_usd(record, price), "priced"
     unknown = getattr(getattr(cfg, "budget", None), "unknown_attempt_usd", None)
     if unknown is not None:
         return float(unknown), "estimated"
@@ -259,6 +302,220 @@ def raise_budget(store: Any, ticket_id: str, usd: float) -> Any:
     return store.get(ticket.id)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Per member: prompt floor, USD and latency (context economy P1.2, `forge budget --by-member`)
+
+
+def _members(cfg: Any) -> dict[str, Any]:
+    return {m.name: m for g in (getattr(cfg, "groups", None) or {}).values() for m in g.members}
+
+
+def _seconds(row: dict[str, Any]) -> float | None:
+    if not row.get("started_at") or not row.get("ended_at"):
+        return None
+    return (from_iso(row["ended_at"]) - from_iso(row["started_at"])).total_seconds()
+
+
+def _mean(values: list[float]) -> float | None:
+    return round(statistics.fmean(values), 1) if values else None
+
+
+def member_report(cfg: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Finished attempts per group member (or per runtime, for attempts run without a group), from the normalised
+    usage: average prompt tokens over all attempts and over read-only ones (the member's prompt floor for light
+    review steps), cache-read share, USD, p50 seconds, and how far the price table is from a reported cost."""
+    from agent_factory import roles
+
+    members = _members(cfg)
+    stats: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.get("ended_at") is None:
+            continue
+        usage = row.get("usage")
+        usage = json.loads(usage) if isinstance(usage, str) else (usage or {})
+        name, group = row.get("member") or row["runtime"], row.get("group_name") or "-"
+        member = members.get(row["member"]) if row.get("member") else None
+        entry = stats.setdefault(
+            (group, name),
+            {
+                "member": name,
+                "group": group,
+                "runtime": roles.runtime_identity(cfg, row["runtime"]),
+                "prompts": [],
+                "read_only": [],
+                "cache_read": 0,
+                "usd": 0.0,
+                "unpriced": 0,
+                "seconds": [],
+                "deltas": [],
+                "attempts": 0,
+            },
+        )
+        entry["attempts"] += 1
+        record = usage_record(cfg, usage, row["runtime"]) if usage else None
+        prompt = (record or {}).get("prompt_total")
+        if prompt is not None:
+            entry["prompts"].append(prompt)
+            entry["cache_read"] += (record or {}).get("cache_read") or 0
+            if row["role"] not in roles.WRITE_ROLES:
+                entry["read_only"].append(prompt)
+        if row.get("cost_source"):
+            usd, source = row.get("cost_usd"), row["cost_source"]
+        else:  # attempts recorded before costs were stored: the cost they would have been given
+            usd, source = attempt_cost(cfg, usage, member)
+        entry["usd"] += usd or 0.0
+        entry["unpriced"] += source == "unpriced"
+        if source == "reported" and record and getattr(member, "price", None):
+            entry["deltas"].append(abs(priced_usd(record, member.price) - (usd or 0.0)))
+        seconds = _seconds(row)
+        if seconds is not None:
+            entry["seconds"].append(seconds)
+    report = []
+    for entry in stats.values():
+        prompts, deltas = entry.pop("prompts"), entry.pop("deltas")
+        read_only, seconds, cache_read = entry.pop("read_only"), entry.pop("seconds"), entry.pop("cache_read")
+        report.append(
+            {
+                **entry,
+                "measured": len(prompts),
+                "avg_prompt_tokens": _mean(prompts),
+                "read_only_attempts": len(read_only),
+                "read_only_prompt_tokens": _mean(read_only),
+                "cache_read_share": round(cache_read / sum(prompts), 3) if sum(prompts) else None,
+                "usd": round(entry["usd"], 6),
+                "avg_usd": round(entry["usd"] / entry["attempts"], 6),
+                "p50_seconds": round(statistics.median(seconds), 1) if seconds else None,
+                "meter_checked": len(deltas),
+                "meter_max_delta_usd": round(max(deltas), 6) if deltas else None,
+            }
+        )
+    unmeasured = float("inf")
+    return sorted(
+        report,
+        key=lambda e: (e["group"], unmeasured if e["read_only_prompt_tokens"] is None else e["read_only_prompt_tokens"],
+                       e["member"]),
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class LightStep:
+    """A read-only role that runs at the `light` weight, and the group it runs in (None: its own runtime)."""
+
+    role: str
+    group: Any = None
+    template: str | None = None  # the JEV template that makes it light or picks its group; None for the base config
+
+
+def _weight_of(table: dict[str, str], role: str) -> str | None:
+    return table.get(role) or (table.get("reviewer-*") if role.startswith("reviewer-") else None)
+
+
+def light_steps(cfg: Any, rows: list[dict[str, Any]] = ()) -> list[LightStep]:
+    """Read-only roles that run at the `light` weight, with the group each runs in: `[jev.weight]` with the role's
+    group, and every JEV template's weights and groups (as `jev.role_weight` and `jev.route_group` resolve them for a
+    ticket routed there); (W9) a signer with a group under JEV. Extension roles count once they have run."""
+    from agent_factory import roles
+    from agent_factory.ext import groups, jev
+
+    settings = getattr(cfg, "jev", None)
+    weights = getattr(settings, "weight", None) or {}
+    enabled = bool(getattr(settings, "enabled", False))
+    ran = {row["role"] for row in rows}
+    found: dict[tuple[str, str | None], LightStep] = {}
+
+    def add(role: str, weight: str | None, group: Any, template: str | None) -> None:
+        if weight == "light" or (role == "signer" and enabled and group is not None):
+            found.setdefault((role, getattr(group, "name", None)), LightStep(role, group, template))
+
+    for role in roles.ROLES:
+        if role in roles.WRITE_ROLES or (role not in roles.LIFECYCLE_ROLES and role not in ran):
+            continue
+        add(role, _weight_of(weights, role), groups.role_group(cfg, role), None)
+        if role in jev.OUTSIDE_ROUTE:
+            continue
+        for template in (getattr(settings, "templates", None) or {}).values():
+            name = _weight_of(dict(template.groups), role)
+            group = (getattr(cfg, "groups", None) or {}).get(name) if name else groups.role_group(cfg, role)
+            add(role, _weight_of(dict(template.weight), role) or _weight_of(weights, role), group, template.name)
+    return list(found.values())
+
+
+def light_member(cfg: Any, step: LightStep) -> tuple[str, str, list[str] | None]:
+    """(group or "-", member or runtime) a light step runs on (its group's cheapest, health aside), and the members
+    it could use instead; for a step without a group, its runtime and None (any runtime measured without a group)."""
+    from agent_factory import roles
+    from agent_factory.ext import groups
+
+    if step.group is None:
+        return "-", roles.role_settings(cfg, step.role).runtime, None
+    chosen = groups.select_member(cfg, step.group, step.role, "light", {}, utcnow()).member
+    members = [m.name for m in step.group.members]
+    return step.group.name, (chosen.name if chosen else members[0]), members
+
+
+def floor_warnings(cfg: Any, rows: list[dict[str, Any]]) -> list[str]:
+    """P1.2: a light read-only role that runs on the member (or runtime) with the highest measured prompt floor,
+    among at least two measured alternatives it could use."""
+    measured = {
+        (e["group"], e["member"]): e["read_only_prompt_tokens"]
+        for e in member_report(cfg, rows)
+        if e["read_only_prompt_tokens"] is not None
+    }
+    warnings = []
+    for step in light_steps(cfg, rows):
+        group, used, options = light_member(cfg, step)
+        if options is None:
+            options = [name for where, name in measured if where == "-"]
+        floors = {name: measured[(group, name)] for name in options if (group, name) in measured}
+        if used not in floors or len(floors) < 2:
+            continue
+        lowest = min(floors, key=floors.__getitem__)
+        if floors[used] == max(floors.values()) and floors[used] > floors[lowest]:
+            how = (
+                f"give {lowest} the lowest cost_rank in group {group}"
+                if group != "-"
+                else f"set [roles.{step.role}] runtime"
+            )
+            where = f" in template {step.template}" if step.template else ""
+            warnings.append(
+                f"{step.role} (light{where}, read-only) runs on {used}, the highest measured prompt floor"
+                f" ({floors[used]:,.0f} tokens per read-only attempt; {lowest}: {floors[lowest]:,.0f}): {how}"
+                " (see `forge budget --by-member`)"
+            )
+    return warnings
+
+
+def _cell(value: float | None, spec: str) -> str:
+    return "-" if value is None else format(value, spec)
+
+
+def print_by_member(rows: list[dict[str, Any]], warnings: list[str], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"members": rows, "floor_warnings": warnings}, indent=2))
+        return 0
+    print(
+        f"{'member':<22} {'group':<10} {'runtime':<9} {'attempts':>8} {'avg prompt':>11} {'read-only':>10}"
+        f" {'cache read':>10} {'USD':>8} {'USD/att':>8} {'p50 s':>6}"
+    )
+    for row in rows:
+        unpriced = f"  {row['unpriced']} unpriced" if row["unpriced"] else ""
+        meter = (
+            f"  meter vs reported: max ${row['meter_max_delta_usd']:.6f} over {row['meter_checked']}"
+            if row["meter_checked"]
+            else ""
+        )
+        print(
+            f"{row['member']:<22} {row['group']:<10} {row['runtime']:<9} {row['attempts']:>8}"
+            f" {_cell(row['avg_prompt_tokens'], ',.0f'):>11} {_cell(row['read_only_prompt_tokens'], ',.0f'):>10}"
+            f" {_cell(row['cache_read_share'], '.0%'):>10} {row['usd']:>8.2f} {row['avg_usd']:>8.3f}"
+            f" {_cell(row['p50_seconds'], '.0f'):>6}{unpriced}{meter}"
+        )
+    print("read-only: average prompt tokens per read-only attempt, the floor of a light review or sign step")
+    for warning in warnings:
+        print(f"warning: {warning}")
+    return 0
+
+
 def cmd_budget(args: argparse.Namespace) -> int:
     from agent_factory.cli import open_store
     from agent_factory.config import load_config
@@ -274,6 +531,9 @@ def cmd_budget(args: argparse.Namespace) -> int:
             limits = ticket_limits(cfg, ticket)
             print(f"{ticket.id}: budget raised by ${args.add:.2f} to ${limits.usd:.2f}; resume with forge retry")
             return 0
+        if args.by_member:
+            rows = store.attempts(args.ticket)
+            return print_by_member(member_report(cfg, rows), floor_warnings(cfg, rows), args.json)
         data = report(cfg, store, args.ticket, utcnow())
     if args.json:
         print(json.dumps(data, indent=2))
@@ -299,5 +559,10 @@ def register(subparsers: Any) -> None:
     parser = subparsers.add_parser("budget", help="budget meters per ticket, run and day; raise a ticket's budget")
     parser.add_argument("ticket", nargs="?", help="one ticket (default: all)")
     parser.add_argument("--add", type=float, help="owner: add this many USD to the ticket's limit")
+    parser.add_argument(
+        "--by-member",
+        action="store_true",
+        help="prompt tokens (all and read-only), USD and p50 seconds per group member or runtime",
+    )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.set_defaults(func=cmd_budget)

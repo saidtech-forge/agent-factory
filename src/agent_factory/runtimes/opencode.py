@@ -56,6 +56,10 @@ def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
 class OpenCodeRuntime(Adapter):
     name = "opencode"
     binary = "opencode"
+    # `tokens.input` excludes the cache and `tokens.output` excludes reasoning: recorded step_finish `total` 29,455 =
+    # 27,553 input + 83 output + 27 reasoning + 1,792 cache read + 0 cache write.
+    input_includes_cache = False
+    reasoning_in_output = False
 
     def default_capability_args(self, capability: str) -> list[str]:
         if capability == READ_ONLY:

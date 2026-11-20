@@ -81,6 +81,7 @@ def test_claude_read_only_argv_stdin_final_and_usage(env):
         "cost_usd": 0.0123,
         "model": "claude-test-model",
         "turns": 2,
+        "normalised": {"prompt_total": 88, "fresh_input": 11, "cache_read": 33, "cache_write": 44, "output": 22},
     }
     assert "--- stdout ---" in log.read_text(encoding="utf-8")
 
@@ -117,7 +118,13 @@ def test_codex_argv_stdin_output_file_and_usage(env):
     assert "--json" in argv and "-o" in argv
     assert calls()[0]["stdin"].replace("\r\n", "\n") == PROMPT
     assert result.final_text == "VERDICT: CHANGES\n\n- a.py:1 bug"  # from -o, not the earlier 'draft' event
-    assert result.usage == {"input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 7, "reasoning_tokens": 3}
+    assert result.usage == {
+        "input_tokens": 100,
+        "cache_read_tokens": 40,
+        "output_tokens": 7,
+        "reasoning_tokens": 3,
+        "normalised": {"prompt_total": 100, "fresh_input": 60, "cache_read": 40, "cache_write": None, "output": 7},
+    }
 
 
 def test_codex_write_uses_workspace_write(env):
@@ -177,6 +184,13 @@ def test_hermes_argv_mode_reads_usage_file(env):
     assert result.final_text == "VERDICT: PASS\n\nok"
     assert result.usage["input_tokens"] == 5 and result.usage["cost_usd"] == 0.5
     assert result.usage["model"] == "hermes-model"
+    assert result.usage["normalised"] == {
+        "prompt_total": 5,
+        "fresh_input": 4,
+        "cache_read": 1,
+        "cache_write": 0,
+        "output": 6,
+    }
 
 
 def test_opencode_agents_stdin_last_message_and_summed_usage(env):
@@ -198,6 +212,7 @@ def test_opencode_agents_stdin_last_message_and_summed_usage(env):
         "cache_read_tokens": 10,
         "cache_write_tokens": 1,
         "cost_usd": 0.75,
+        "normalised": {"prompt_total": 41, "fresh_input": 30, "cache_read": 10, "cache_write": 1, "output": 6},
     }
     runtime.run(PROMPT, work, WRITE, None, None, 60, log)
     assert calls()[1]["argv"][calls()[1]["argv"].index("--agent") + 1] == "build"
