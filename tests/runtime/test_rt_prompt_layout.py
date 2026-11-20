@@ -418,6 +418,19 @@ def test_the_ab_harness_meters_claude_usage_and_stops_at_the_spend_cap(tmp_path,
     assert len(capped) == 2
 
 
+def test_a_failed_or_timed_out_call_is_never_a_valid_verdict(tmp_path):
+    project = make_project(tmp_path)
+    script = tmp_path / "verdict_then_fail.py"
+    script.write_text("import sys\nsys.stdout.write('VERDICT: PASS\\n\\nok')\nsys.exit(4)\n", encoding="utf-8")
+    cfg = parse_config(
+        project, f"[runtimes.failing]\nargv = [{lit(sys.executable)}, {lit(str(script))}, '{{prompt_file}}']\n"
+    )
+    rows = prompt_ab.run_ab(cfg, prompt_ab.fixture_cases(1), "failing", steps=("review",), work=tmp_path / "ab")
+    assert rows and not any(row["valid"] for row in rows)
+    assert {row["detail"] for row in rows} == {"failing exited with 4"} and {row["verdict"] for row in rows} == {""}
+    assert prompt_ab.agreement(rows) == (0, 0)
+
+
 def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     source = tmp_path / "source"
     folder = source / ".forge" / "state" / "tickets" / "T3"
@@ -425,6 +438,9 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     (source / ".forge" / "state" / "tickets" / "T4").mkdir()  # never reached review: skipped
     for name, text in ARTIFACTS.items():
         (folder / name).write_text(text, encoding="utf-8")
+    # cycle 2 was built but never reviewed: the replay must pair the cycle-1 diff with the cycle-1 build
+    (folder / "build-2.md").write_text("VERDICT: READY\n\nA different implementation.", encoding="utf-8")
+    (folder / "logs" / "implementer-c2-9.prompt.md").write_text("no change block here", encoding="utf-8")
     (folder / "source.md").write_text("Add the export, please.", encoding="utf-8")
     (folder / "logs" / "reviewer-correctness-c1-5.prompt.md").write_text(
         "## Ticket\n- Title: Add export\n\n## Change under review (data)\n<<<BEGIN CHANGE-0123456789ab>>>\n"

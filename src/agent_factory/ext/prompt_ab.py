@@ -171,6 +171,7 @@ def fixture_cases(count: int) -> list[Case]:
 
 _CHANGE = re.compile(r"<<<BEGIN CHANGE-([0-9a-f]+)>>>\n(.*?)\n<<<END CHANGE-\1>>>", re.S)
 _TITLE = re.compile(r"^- Title: (.*)$", re.M)
+_CYCLE = re.compile(r"-c(\d+)-\d+\.prompt\.md$")
 
 
 def recorded_cases(project: Path, count: int) -> list[Case]:
@@ -181,23 +182,30 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
     folders = [p for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
     folders.sort(key=lambda p: (len(p.name), p.name))
     for folder in folders:
-        builds = sorted(folder.glob("build-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
         prompts = sorted(
             (folder / "logs").glob("*-c*-*.prompt.md"), key=lambda p: int(p.stem.split("-")[-1].split(".")[0])
         ) if (folder / "logs").is_dir() else []  # fmt: skip
-        reviews = [p for p in prompts if p.name.startswith(("reviewer-", "signer-"))]
-        texts = [p.read_text(encoding="utf-8", errors="replace") for p in reversed(reviews)]
-        change = next((m.group(2) for m in map(_CHANGE.search, texts) if m), None)
-        if not builds or change is None or not (folder / "triage.md").is_file():
+        reviews = [
+            p for p in reversed(prompts) if p.name.startswith(("reviewer-", "signer-")) and _CYCLE.search(p.name)
+        ]
+        # the newest review prompt with a change block fixes the cycle: its diff is replayed with that cycle's build
+        found = next(
+            ((p, m) for p in reviews if (m := _CHANGE.search(p.read_text(encoding="utf-8", errors="replace")))), None
+        )
+        if found is None or not (folder / "triage.md").is_file():
             continue
-        cycle = int(re.sub(r"\D", "", builds[-1].stem))
+        source_prompt, change = found[0], found[1].group(2)
+        cycle = int(_CYCLE.search(source_prompt.name).group(1))
+        if not (folder / f"build-{cycle}.md").is_file():
+            continue
         names = ("triage.md", "plan.md", f"build-{cycle}.md", f"verify-{cycle}.md")
         artifacts = {n: (folder / n).read_text(encoding="utf-8") for n in names if (folder / n).is_file()}
         try:
             risk, surfaces = roles.triage_fields(artifacts["triage.md"])
         except roles.VerdictError:
             continue
-        title = next((m.group(1) for m in map(_TITLE.search, texts) if m), folder.name)
+        text = source_prompt.read_text(encoding="utf-8", errors="replace")
+        title = m.group(1) if (m := _TITLE.search(text)) else folder.name
         request = (folder / "source.md").read_text(encoding="utf-8") if (folder / "source.md").is_file() else title
         cases.append(Case(folder.name, title, request, risk or "medium", tuple(surfaces), artifacts, change=change))
         if len(cases) == count:
@@ -318,7 +326,13 @@ def run_case(
         result = runtime.run(prompt, worktree, READ_ONLY, model, profile, timeout_s, log_path)
         latency = time.perf_counter() - started
         context = {"persona": call.seat} if call.role == "council" else None
-        ok, verdict = roles.validate_artifact(call.role, result.final_text, context)
+        # like a production attempt (agent.py): a timed-out or failed run is never a verdict, whatever it printed
+        if result.timed_out:
+            ok, verdict = False, f"no result within {timeout_s}s"
+        elif result.exit_code != 0:
+            ok, verdict = False, f"{runtime.name} exited with {result.exit_code}"
+        else:
+            ok, verdict = roles.validate_artifact(call.role, result.final_text, context)
         usd, source = budget.attempt_cost(cfg, result.usage)
         rows.append(
             {
@@ -367,25 +381,34 @@ def agreement(rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
     return sum(1 for v in pairs if len(set(v.values())) == 1), len(pairs)
 
 
+def _usd(rows: Sequence[dict[str, Any]]) -> str:
+    """Total USD, or `unpriced` when no call reported or priced a cost (a subscription CLI)."""
+    if rows and all(r["cost_source"] == "unpriced" for r in rows):
+        return "unpriced"
+    return f"{_sum(rows, 'usd'):.4f}"
+
+
 def summary(rows: Sequence[dict[str, Any]], runtime: str, source: str, tickets: int) -> str:
     lines = [
         f"# Prompt layout A/B: {runtime}, {tickets} ticket(s), {source}",
         "",
-        "| Layout | Calls | Valid | Prompt tokens | Cache read | Cache write | Output | Cache-read share, calls 2..N"
-        " | USD | Mean latency s | Mean shared prefix chars, calls 2..N |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Layout | Calls | Valid | Prompt tokens | Cache read | Uncached input | Cache write | Output"
+        " | Cache-read share, calls 2..N | USD | Mean latency s | Mean shared prefix chars, calls 2..N |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for layout in roles.PROMPT_LAYOUTS:
         mine = [r for r in rows if r["layout"] == layout]
         later = [r for r in mine if int(r["position"]) > 1]
         prefix = statistics.mean(int(r["shared_prefix_chars"]) for r in later) if later else 0
         latency = statistics.mean(float(r["latency_s"]) for r in mine) if mine else 0
+        priced = [r for r in mine if r.get("prompt_tokens") not in (None, "")]
+        uncached = _sum(priced, "prompt_tokens") - _sum(priced, "cache_read_tokens")
         lines.append(
             f"| {layout} | {len(mine)} | {sum(1 for r in mine if r['valid'])} | {_sum(mine, 'prompt_tokens'):.0f}"
-            f" | {_sum(mine, 'cache_read_tokens'):.0f} | {_sum(mine, 'cache_write_tokens'):.0f}"
+            f" | {_sum(mine, 'cache_read_tokens'):.0f} | {uncached:.0f} | {_sum(mine, 'cache_write_tokens'):.0f}"
             f" | {_sum(mine, 'output_tokens'):.0f}"
             f" | {_share(_sum(later, 'cache_read_tokens'), _sum(later, 'prompt_tokens'))}"
-            f" | {_sum(mine, 'usd'):.4f} | {latency:.1f} | {prefix:.0f} |"
+            f" | {_usd(mine)} | {latency:.1f} | {prefix:.0f} |"
         )
     agree, compared = agreement(rows)
     usd = {layout: _sum([r for r in rows if r["layout"] == layout], "usd") for layout in roles.PROMPT_LAYOUTS}
