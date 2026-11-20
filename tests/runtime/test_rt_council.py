@@ -319,8 +319,9 @@ def test_round_two_and_advisory_seats_write_distinct_paths(project):
     assert store.get(ticket.id).phase == "landed"
 
 
-def test_every_runtime_gets_its_persona_before_the_data_blocks_and_hermes_runs_the_profile(
-    tmp_path, monkeypatch, isolated_skill_homes
+@pytest.mark.parametrize("layout", ["persona-first", "shared-prefix"])
+def test_every_runtime_gets_its_persona_in_layout_order_and_hermes_runs_the_profile(
+    tmp_path, monkeypatch, isolated_skill_homes, layout
 ):
     from rt_support import FAKE_CLI, make_shim
 
@@ -352,6 +353,7 @@ def test_every_runtime_gets_its_persona_before_the_data_blocks_and_hermes_runs_t
         "]\n"
         '[council]\ngroup = "council"\nadvisory_seats = 1\n'
         '[council.assign]\nsecurity-engineer = ["h-sec"]\nsolution-architect = ["c-codex"]\nqa-lead = ["c-claude"]\n'
+        f'[prompts]\nlayout = "{layout}"\n'
     )
     cfg = parse_config(project, text)
     store = Store(project, max_cycles=3)
@@ -368,11 +370,20 @@ def test_every_runtime_gets_its_persona_before_the_data_blocks_and_hermes_runs_t
     logs = Path(store.artifact_dir(ticket.id), "logs")
     prompts = {p.name.split("-")[0]: p.read_text("utf-8") for p in logs.glob("*.prompt.md")}
     assert len(list(logs.glob("council-*.prompt.md"))) == 4  # three deciding seats and the advisory one
-    for prompt in (p.read_text("utf-8") for p in logs.glob("council-*.prompt.md")):
+    seat_prompts = [p.read_text("utf-8") for p in logs.glob("council-*.prompt.md")]
+    for prompt in seat_prompts:
         persona = prompt.index("## Persona: ")
-        assert prompt.index("# Role: council seat") < persona < prompt.index("<<<BEGIN UNTRUSTED-REQUEST")
-        if "## Persona: security-engineer" in prompt:
-            assert persona < prompt.index("### Skill: security-review") < prompt.index("<<<BEGIN")
+        if layout == "persona-first":
+            assert prompt.index("# Role: council seat") < persona < prompt.index("<<<BEGIN UNTRUSTED-REQUEST")
+            if "## Persona: security-engineer" in prompt:
+                assert persona < prompt.index("### Skill: security-review") < prompt.index("<<<BEGIN")
+        else:  # owner decision W8: the shared ticket pack first, then the role, persona and skills
+            request_end = prompt.index("<<<END UNTRUSTED-REQUEST-")
+            assert request_end < prompt.index("FORGE-ROLE: council") < prompt.index("# Role: council seat") < persona
+            if "## Persona: security-engineer" in prompt:
+                assert persona < prompt.index("### Skill: security-review")
+    if layout == "shared-prefix":  # four runtimes, one byte-identical pack
+        assert len({p[: p.index("\nFORGE-ROLE: ")] for p in seat_prompts}) == 1
     runtimes = {row["seat"]: row["runtime"] for row in store.council_seats(ticket.id)}
     assert runtimes == {
         "security-engineer": "hermes",

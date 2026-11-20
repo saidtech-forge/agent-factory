@@ -4,6 +4,29 @@
 All notable changes to Agent Factory (`forge`). Versions follow [Semantic Versioning](https://semver.org/); entries
 list the merged pull requests of each release.
 
+## [Unreleased]
+
+### Prompt layout and A/B harness (context economy P2.1, owner decision W8)
+
+- `[prompts] layout = "persona-first" | "shared-prefix"` (default `persona-first`, today's order). `shared-prefix`
+  puts a fixed preamble, the project rules and the shared ticket pack (facts, request, triage, plan, build, verify,
+  change) first and the role line, role template, persona, skills and a restated output format last, so the reviewers
+  of a cycle and the council seats of a round send byte-identical prefixes the runtimes' prompt caches can reuse.
+- The data-block nonce is now HMAC-SHA256 over the ticket id and cycle with a local secret
+  (`.forge/state/prompt-nonce.key`, created on first use) instead of a fresh random value per call. Every copy of the
+  nonce inside fenced data is redacted and data lines that imitate `FORGE-ROLE:` are quoted, so a leaked nonce cannot
+  open or close a block.
+- In `shared-prefix`, council round 2 reads each round-1 ballot as a summary (verdict line and at most five points).
+- `forge ab prompts --tickets N --runtime R [--source fixtures|recorded --from <project>]` replays tickets through both
+  layouts and writes `prompt-ab.csv` and `prompt-ab.md` (normalised prompt / cache-read / cache-write / output tokens,
+  USD, latency, verdict agreement). Attempt events record the layout used. Like a production reviewer, every replayed
+  call is checked for read-only: a call after which the ticket worktree or the scratch project differs is recorded as
+  `read-only-violation` (no verdict, left out of agreement and cost), the checkout is restored before the next call,
+  and a second violation stops that ticket. A recorded ticket is replayed at the commit its review saw (the newest
+  line of the `Commits on the branch` log of the review prompt, required to be on the ticket's branch; otherwise the
+  ticket is skipped), in a clone of the source project put on its configured base branch.
+- Design 7.3.3 records owner decision W8 and the guards that replace "persona before data".
+
 ## [0.2.0] - 2026-11-19
 
 Builds the whole plan in [plans/council-skills-groups-jev-plan.md](plans/council-skills-groups-jev-plan.md): all 45

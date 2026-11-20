@@ -73,6 +73,11 @@ protected = [".forge/**", ".github/workflows/**"]
 # kind = "command"
 # argv = ["mytool", "--prompt-file", "{{prompt_file}}", "--out", "{{output_file}}"]
 
+# Prompt order. "shared-prefix" sends the shared ticket data first and the role/persona last, so parallel reviewers
+# and council seats can reuse a cached prefix; measure it first with `forge ab prompts --runtime <name>`.
+# [prompts]
+# layout = "persona-first"   # persona-first | shared-prefix
+
 [sources.github]
 enabled = true
 label = {label}          # only collaborators with triage/write access can apply it

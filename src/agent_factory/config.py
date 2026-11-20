@@ -15,6 +15,7 @@ Schema (every table and key is optional unless noted):
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
     [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
+    [prompts]   layout = "persona-first" | "shared-prefix"  (prompt order, design 7.3.3; owner decision W8)
     [roles.<role>]     group = "<group>"   (instead of runtime/model/profile; see agent_factory.ext.settings)
     [groups.*] [group_policy] [skills] [jev] [council] [budget] [connectors.*]
                        extension tables, validated by agent_factory.ext.settings.parse_extensions()
@@ -58,6 +59,7 @@ BUILTIN_ROLES = (
 BUILTIN_RUNTIMES = ("claude", "codex", "hermes", "opencode", "command")
 REQUIRED_CHECKS_MODES = ("required", "all", "none")
 DEFAULT_PROTECTED = (".forge/**", ".github/workflows/**")
+PROMPT_LAYOUTS = ("persona-first", "shared-prefix")
 
 _TOP_LEVEL = {
     "version",
@@ -75,12 +77,14 @@ _TOP_LEVEL = {
     "council",
     "budget",
     "connectors",
+    "prompts",
 }
 _SECTION_KEYS = {
     "project": {"base_branch"},
     "defaults": {"runtime", "model", "profile", "timeout_minutes", "concurrency", "max_cycles"},
     "verify": {"commands", "protected", "shell"},
     "land": {"auto", "wait_minutes", "required_checks", "review_bot"},
+    "prompts": {"layout"},
 }
 _ROLE_KEYS = {"runtime", "model", "profile", "timeout_minutes"}
 _ROLE_GROUP_EXCLUSIVE = ("runtime", "model", "profile")
@@ -123,6 +127,7 @@ class Config:
     council: CouncilSettings | None = None
     budget: BudgetSettings = field(default_factory=BudgetSettings)
     connectors: dict[str, MahmoudOSConnector] = field(default_factory=dict)
+    prompt_layout: str = "persona-first"
 
 
 class _Reader:
@@ -348,6 +353,10 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
             "request": reader.string(bot, "request", "land.review_bot", None),
         }
 
+    prompt_layout = reader.string(sections["prompts"], "layout", "prompts", "persona-first")
+    if prompt_layout not in PROMPT_LAYOUTS:
+        raise reader.fail(f"prompts.layout must be one of {', '.join(PROMPT_LAYOUTS)}")
+
     sources = reader.table(data, "sources", "")
     for name, settings in sources.items():
         if not isinstance(settings, dict):
@@ -377,6 +386,7 @@ def parse_config(project_root: Path, text: str, path: Path | None = None) -> Con
         council=ext.council,
         budget=ext.budget,
         connectors=ext.connectors,
+        prompt_layout=prompt_layout,
     )
 
 
