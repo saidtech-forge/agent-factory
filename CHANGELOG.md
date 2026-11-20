@@ -22,7 +22,9 @@ list the merged pull requests of each release.
   USD, latency, verdict agreement). Attempt events record the layout used. Like a production reviewer, every replayed
   call is checked for read-only: a call after which the ticket worktree or the scratch project differs is recorded as
   `read-only-violation` (no verdict, left out of agreement and cost), the checkout is restored before the next call,
-  and a second violation stops that ticket.
+  and a second violation stops that ticket. A recorded ticket is replayed at the commit its review saw (the newest
+  line of the `Commits on the branch` log of the review prompt, required to be on the ticket's branch; otherwise the
+  ticket is skipped), in a clone of the source project put on its configured base branch.
 - Design 7.3.3 records owner decision W8 and the guards that replace "persona before data".
 
 ## [0.2.0] - 2026-11-19

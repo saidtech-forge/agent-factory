@@ -5,8 +5,9 @@ Replays tickets through both `[prompts] layout` values on one runtime and record
 shared prefix with the first call of its fan-out, the normalised usage (prompt / cache-read / cache-write / fresh
 input / output tokens), USD, latency and the verdict. The tickets are a deterministic fixture set or the recorded
 tickets of a forge project (`--source recorded --from <project>`: the artifacts of the reviewed cycle, its reviews and
-signoff, the change block of the review prompt, and the code of the ticket's branch, so only tickets whose
-`forge/<id>` branch still exists are replayed). Everything runs in a scratch project (a local clone for recorded
+signoff, the change block of the review prompt, and the code of the ticket's branch at the commit the review saw, so
+only tickets whose reviewed commit is still on their `forge/<id>` branch are replayed). Everything runs in a scratch
+project (a local clone, on the source's base branch, for recorded
 tickets); nothing in the source project is written.
 
 Per ticket and layout the calls are, in order: the review panel of the ticket's risk and surfaces, then the signer
@@ -185,6 +186,26 @@ _CHANGE = re.compile(r"<<<BEGIN CHANGE-([0-9a-f]+)>>>\n(.*?)\n<<<END CHANGE-\1>>
 _TITLE = re.compile(r"^- Title: (.*)$", re.M)
 _SOURCE = re.compile(r"^- Source: (\S+) (.+)$", re.M)
 _CYCLE = re.compile(r"-c(\d+)-\d+\.prompt\.md$")
+_TIP = re.compile(r"^Commits on the branch:\n([0-9a-f]{7,40}) ", re.M)  # `git log --oneline`: newest commit first
+
+
+def reviewed_commit(project: Path, ticket_id: str, change: str) -> str | None:
+    """The commit a recorded review saw: the newest line of the `Commits on the branch` log of its change block,
+    resolved in `project` and required to be on the ticket's branch. None when it cannot be established."""
+    found = _TIP.search(change)
+    tip = _rev(project, found.group(1)) if found else None
+    if tip is None:
+        return None
+    for ref in (f"refs/heads/forge/{ticket_id}", f"refs/remotes/origin/forge/{ticket_id}"):
+        if (
+            _rev(project, ref)
+            and subprocess.run(
+                ["git", "-C", str(project), "merge-base", "--is-ancestor", tip, ref], capture_output=True, check=False
+            ).returncode
+            == 0
+        ):
+            return tip
+    return None
 
 
 def recorded_cases(project: Path, count: int) -> list[Case]:
@@ -228,10 +249,9 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
         title = m.group(1) if (m := _TITLE.search(text)) else folder.name
         source, ref = (m.group(1), m.group(2).strip()) if (m := _SOURCE.search(text)) else ("ab", folder.name)
         request = (folder / "source.md").read_text(encoding="utf-8") if (folder / "source.md").is_file() else title
-        # the reviewers read the code, not only the diff: replay only tickets whose branch still exists in the project
-        head = _rev(project, f"refs/heads/forge/{folder.name}") or _rev(
-            project, f"refs/remotes/origin/forge/{folder.name}"
-        )
+        # the reviewers read the code, not only the diff: replay the commit the review prompt names as the tip of the
+        # branch (the branch may have moved on since), and only when it is still reachable from the ticket's branch
+        head = reviewed_commit(Path(project), folder.name, change)
         if head is None:
             continue
         cases.append(
@@ -261,15 +281,20 @@ def _rev(repo: Path, ref: str) -> str | None:
     return proc.stdout.strip() or None
 
 
-def scratch_project(folder: Path, source: Path | None = None) -> Path:
+def scratch_project(folder: Path, source: Path | None = None, base: str | None = None) -> Path:
     """An empty project with a local bare origin, like the one `forge init` expects; with `source`, a local clone of
     that project instead (its origin is the source checkout, which is only read), so recorded tickets replay with
-    their code."""
+    their code. The clone is put on `base`, the source's configured base branch, not on whatever branch the source
+    happens to have checked out (a ticket branch the scratch tickets would then try to check out a second time)."""
     origin, project = folder / "origin.git", folder / "project"
     if source is not None:
         subprocess.run(
             ["git", "clone", "-q", "--no-hardlinks", str(source), str(project)], check=True, capture_output=True
         )
+        if base:
+            done = subprocess.run(["git", "-C", str(project), "checkout", "-q", base], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise ValueError(f"the base branch {base!r} of {source} is not in its clone: {done.stderr.strip()}")
         exclude = project / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with exclude.open("a", encoding="utf-8", newline="\n") as handle:
@@ -571,18 +596,20 @@ def run_ab(
     steps: Sequence[str] = STEPS,
     timeout_s: int = 600,
     max_usd: float = 1.0,
+    base_branch: str | None = None,
     work: Path,
     log: Callable[[str], None] = lambda _line: None,
 ) -> list[dict[str, Any]]:
     """Every case through both layouts on `runtime_name` (resolved in `cfg`). Stops before a call once the reported
-    spend reaches `max_usd`."""
+    spend reaches `max_usd`. `base_branch` is the base branch of the project the recorded tickets come from (default:
+    `cfg.base_branch`)."""
     from agent_factory.runtimes import get_runtime
     from agent_factory.state import Store
 
     sources = {case.repo for case in cases if case.repo is not None}
     if len(sources) > 1:
         raise ValueError("recorded tickets of one A/B run must come from one project")
-    project = scratch_project(work, next(iter(sources), None))
+    project = scratch_project(work, next(iter(sources), None), base_branch or cfg.base_branch)
     base = subprocess.run(
         ["git", "-C", str(project), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -625,6 +652,9 @@ def cmd_ab(args: argparse.Namespace) -> int:
     root = Path(args.project_root)
     cfg = load_config(root) if (root / ".forge" / "config.toml").is_file() else parse_config(root, "")
     source = Path(args.source_project) if args.source_project else root
+    source_cfg = cfg
+    if source != root and (source / ".forge" / "config.toml").is_file():
+        source_cfg = load_config(source)  # the base branch of the project the tickets come from
     cases = fixture_cases(args.tickets) if args.source == "fixtures" else recorded_cases(source, args.tickets)
     if not cases:
         print(f"forge ab: no recorded ticket with a review prompt under {source}")
@@ -638,7 +668,8 @@ def cmd_ab(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="forge-ab-", ignore_cleanup_errors=True) as scratch:
         rows = run_ab(
             cfg, cases, args.runtime, model=args.model, profile=args.profile, seats=args.seats, steps=steps,
-            timeout_s=int(args.timeout_minutes * 60), max_usd=args.max_usd, work=Path(scratch), log=print,
+            timeout_s=int(args.timeout_minutes * 60), max_usd=args.max_usd, base_branch=source_cfg.base_branch,
+            work=Path(scratch), log=print,
         )  # fmt: skip
         text = summary(rows, args.runtime, args.source, len(cases))
         csv_path, md_path = write_outputs(rows, out, text)

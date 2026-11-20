@@ -506,6 +506,17 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
         run_git(source, "add", "-A")
         run_git(source, "commit", "-q", "-m", f"feat: export ({branch})")
         run_git(source, "checkout", "-q", "main")
+    tip3, tip5 = (
+        run_git(source, "rev-parse", "--short", "forge/T3"),
+        run_git(source, "rev-parse", "--short", "forge/T5"),
+    )
+    reviewed5 = run_git(source, "rev-parse", "forge/T5")
+    run_git(source, "checkout", "-q", "forge/T5")  # a commit made after the review: the replay keeps the reviewed one
+    (source / "export.py").write_text("def export():\n    return 'after the review'\n", encoding="utf-8")
+    run_git(source, "add", "-A")
+    run_git(source, "commit", "-q", "-m", "feat: unreviewed follow-up")
+    run_git(source, "checkout", "-q", "main")
+    run_git(source, "branch", "forge/T7", "main")  # its recorded review names a commit that is not on its branch
     folder = source / ".forge" / "state" / "tickets" / "T3"
     (folder / "logs").mkdir(parents=True)
     (source / ".forge" / "state" / "tickets" / "T4").mkdir()  # never reached review: skipped
@@ -517,8 +528,8 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     (folder / "source.md").write_text("Add the export, please.", encoding="utf-8")
     (folder / "logs" / "reviewer-correctness-c1-5.prompt.md").write_text(
         "## Ticket\n- Title: Add export\n- Source: github 42\n\n## Change under review (data)\n"
-        "<<<BEGIN CHANGE-0123456789ab>>>\nDiff:\n+recorded line\nfeat: export (T3, github:42)\n"
-        "<<<END CHANGE-0123456789ab>>>\n",
+        "<<<BEGIN CHANGE-0123456789ab>>>\nCommits on the branch:\n" + tip3 + " feat: export (forge/T3)\n\nDiff:\n"
+        "+recorded line\nfeat: export (T3, github:42)\n<<<END CHANGE-0123456789ab>>>\n",
         encoding="utf-8",
     )
     (folder / "signoff.md").write_text("VERDICT: APPROVE\n\nRecorded signoff.", encoding="utf-8")
@@ -534,7 +545,19 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     for name, text in recorded.items():
         (later / name).write_text(text, encoding="utf-8")
     (later / "logs" / "signer-c2-7.prompt.md").write_text(
-        "- Title: Second\n<<<BEGIN CHANGE-0123456789ab>>>\nDiff:\n+second\n<<<END CHANGE-0123456789ab>>>\n",
+        "- Title: Second\n<<<BEGIN CHANGE-0123456789ab>>>\nCommits on the branch:\n"
+        + tip5
+        + " feat: export (forge/T5)\n\n"
+        "Diff:\n+second\n<<<END CHANGE-0123456789ab>>>\n",
+        encoding="utf-8",
+    )
+    wrong = source / ".forge" / "state" / "tickets" / "T7"  # reviewed at a commit that is not on its branch: skipped
+    (wrong / "logs").mkdir(parents=True)
+    for name, text in ARTIFACTS.items():
+        (wrong / name).write_text(text, encoding="utf-8")
+    (wrong / "logs" / "signer-c1-3.prompt.md").write_text(
+        "<<<BEGIN CHANGE-0123456789ab>>>\nCommits on the branch:\n" + tip3 + " feat: other\n\nDiff\n"
+        "<<<END CHANGE-0123456789ab>>>\n",
         encoding="utf-8",
     )
     unbranched = source / ".forge" / "state" / "tickets" / "T6"  # reviewed, but its branch is gone: skipped
@@ -545,15 +568,18 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
         "<<<BEGIN CHANGE-0123456789ab>>>\nDiff\n<<<END CHANGE-0123456789ab>>>\n", encoding="utf-8"
     )
     case, second = prompt_ab.recorded_cases(source, 5)
-    assert (case.head, second.head) == (
-        run_git(source, "rev-parse", "forge/T3"),
-        run_git(source, "rev-parse", "forge/T5"),
-    )
+    assert (case.head, second.head) == (run_git(source, "rev-parse", "forge/T3"), reviewed5)
+    assert second.head != run_git(source, "rev-parse", "forge/T5")  # the branch moved on after the review
     assert (case.name, case.title, case.risk, case.surfaces) == ("T3", "Add export", "high", ("security", "ui"))
-    assert case.change == "Diff:\n+recorded line\nfeat: export (T3, github:42)" and set(case.artifacts) == {
+    expected = (
+        f"Commits on the branch:\n{tip3} feat: export (forge/T3)\n\nDiff:\n+recorded line\nfeat: export (T3, github:42)"
+    )
+    assert case.change == expected
+    assert set(case.artifacts) == {
         "triage.md", "plan.md", "build-1.md", "verify-1.md", "review-1-correctness.md", "signoff.md"}  # fmt: skip
     assert (case.source, case.ref, case.tag) == ("github", "42", "T3, github:42")
-    assert (second.name, second.change, second.source, second.ref) == ("T5", "Diff:\n+second", "ab", "T5")
+    assert (second.name, second.source, second.ref) == ("T5", "ab", "T5")
+    assert second.change == f"Commits on the branch:\n{tip5} feat: export (forge/T5)\n\nDiff:\n+second"
     assert second.artifacts["build-1.md"] == "VERDICT: READY\n\nSecond build."
     assert second.artifacts["review-1-tests.md"] == "VERDICT: PASS\n\nRecorded tests review."
     assert "review-1-correctness.md" not in second.artifacts  # a review of another cycle never leaks in
@@ -573,6 +599,38 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     replayed = tmp_path / "ab" / "project" / ".forge" / "state" / "worktrees" / "T1" / "export.py"
     assert "forge/T3" in replayed.read_text(encoding="utf-8")
     assert run_git(source, "status", "--porcelain") == "" and run_git(source, "branch", "--show-current") == "main"
+
+
+def test_a_source_on_a_ticket_branch_replays_at_the_reviewed_commit_in_a_clone_on_the_base(tmp_path):
+    source = make_project(tmp_path / "src")
+    run_git(source, "checkout", "-q", "-b", "forge/T1")  # the source stays on the ticket branch the scratch T1 uses
+    (source / "export.py").write_text("def export():\n    return 'reviewed'\n", encoding="utf-8")
+    run_git(source, "add", "-A")
+    run_git(source, "commit", "-q", "-m", "feat: export")
+    reviewed = run_git(source, "rev-parse", "HEAD")
+    (source / "export.py").write_text("def export():\n    return 'after the review'\n", encoding="utf-8")
+    run_git(source, "commit", "-q", "-am", "feat: unreviewed follow-up")
+    folder = source / ".forge" / "state" / "tickets" / "T1"
+    (folder / "logs").mkdir(parents=True)
+    for name, text in ARTIFACTS.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    (folder / "logs" / "signer-c1-3.prompt.md").write_text(
+        f"- Title: Add export\n<<<BEGIN CHANGE-0123456789ab>>>\nCommits on the branch:\n{reviewed[:9]} feat: export\n\n"
+        "Diff:\n+reviewed\n<<<END CHANGE-0123456789ab>>>\n",
+        encoding="utf-8",
+    )
+    (case,) = prompt_ab.recorded_cases(source, 1)
+    assert case.head == reviewed
+    project = make_project(tmp_path / "p")
+    rows = prompt_ab.run_ab(make_config(project, {}), [case], "fake", seats=1, work=tmp_path / "ab")
+    assert rows and all(row["valid"] for row in rows)  # cloning the source's checkout (forge/T1) would abort here
+    clone = tmp_path / "ab" / "project"
+    assert run_git(clone, "branch", "--show-current") == "main"
+    replayed = clone / ".forge" / "state" / "worktrees" / "T1" / "export.py"
+    assert "reviewed" in replayed.read_text(encoding="utf-8") and "after the review" not in replayed.read_text("utf-8")
+    assert run_git(source, "branch", "--show-current") == "forge/T1" and run_git(source, "status", "--porcelain") == ""
+    with pytest.raises(ValueError, match="base branch 'nope'"):
+        prompt_ab.scratch_project(tmp_path / "other", source, "nope")
 
 
 def test_forge_ab_prompts_writes_the_csv_and_the_summary(tmp_path, capsys):
