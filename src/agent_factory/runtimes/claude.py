@@ -51,6 +51,9 @@ def parse_result_json(stdout: str) -> dict | None:
 class ClaudeRuntime(Adapter):
     name = "claude"
     binary = "claude"
+    # `usage.input_tokens` excludes cache reads and writes (recorded: 2 + 4,816 + 8,289 = 13,107 prompt tokens), and
+    # `output_tokens` includes thinking (`output_tokens_details.thinking_tokens` is a part of it).
+    input_includes_cache = False
 
     def default_capability_args(self, capability: str) -> list[str]:
         return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)

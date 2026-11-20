@@ -14,9 +14,9 @@ Per ticket and layout the calls are, in order: the review panel of the ticket's 
 (one fan-out, `review`), then `--seats` council seats (fan-out `council`). Calls run one after another, so call 2..N
 of a fan-out can read what call 1 wrote to the provider cache. The layout order alternates per ticket.
 
-Token normalisation (design context-economy section 2): Claude and OpenCode report `input_tokens` without the
-cache tokens, so prompt = input + cache_read + cache_write; Codex and Hermes report `input_tokens` with them, so
-prompt = input. Other runtimes are reported as given (`fresh_input_tokens` empty).
+Token normalisation (design context-economy section 2, P1.3): the adapters' normalised records. Claude and OpenCode
+report `input_tokens` without the cache tokens, so prompt = input + cache_read + cache_write; Codex and Hermes report
+`input_tokens` with them, so prompt = input. Other runtimes are reported as given (`fresh_input_tokens` empty).
 """
 
 from __future__ import annotations
@@ -62,8 +62,6 @@ FIELDS = (
     "valid",
     "detail",
 )
-INPUT_WITHOUT_CACHE = frozenset({"claude", "opencode"})
-INPUT_WITH_CACHE = frozenset({"codex", "hermes"})
 DEFAULT_SEATS = ("qa-lead", "solution-architect", "security-engineer", "product-owner", "db-engineer")
 STEPS = ("review", "council")
 
@@ -97,17 +95,24 @@ def _int(value: Any) -> int | None:
 
 
 def normalise(kind: str, usage: dict | None) -> dict[str, int | None]:
-    """prompt / cache-read / cache-write / fresh-input / output tokens of one call, per the CLI's convention."""
+    """prompt / cache-read / cache-write / fresh-input / output tokens of one call, per the CLI's convention (the
+    adapter's normalised record, design P1.3)."""
+    from agent_factory.runtimes import BUILTINS
+    from agent_factory.runtimes.base import normalised_usage
+
     usage = usage or {}
-    tokens_in, read, write = (_int(usage.get(k)) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
-    out = {"cache_read_tokens": read, "cache_write_tokens": write, "output_tokens": _int(usage.get("output_tokens"))}
-    if tokens_in is None:
-        return {**out, "prompt_tokens": None, "fresh_input_tokens": None}
-    if kind in INPUT_WITHOUT_CACHE:
-        return {**out, "prompt_tokens": tokens_in + (read or 0) + (write or 0), "fresh_input_tokens": tokens_in}
-    if kind in INPUT_WITH_CACHE:
-        return {**out, "prompt_tokens": tokens_in, "fresh_input_tokens": max(0, tokens_in - (read or 0) - (write or 0))}
-    return {**out, "prompt_tokens": tokens_in, "fresh_input_tokens": None}
+    record = usage.get("normalised")
+    if not isinstance(record, dict):
+        adapter = BUILTINS.get(kind)
+        record = adapter.normalise(usage) if adapter else normalised_usage(usage, None)
+    record = record or {}
+    return {
+        "prompt_tokens": _int(record.get("prompt_total")),
+        "cache_read_tokens": _int(record.get("cache_read")),
+        "cache_write_tokens": _int(record.get("cache_write")),
+        "fresh_input_tokens": _int(record.get("fresh_input")),
+        "output_tokens": _int(record.get("output")),
+    }
 
 
 # ---------------------------------------------------------------------------------------------------------------

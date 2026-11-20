@@ -214,6 +214,22 @@ Four optional extensions build on the lifecycle above without adding phases or t
 - **Connectors** (`[connectors.mahmoud-os]`): an optional Mahmoud OS connector may answer some extension points. It
   is never required, and every call falls back to the built-in implementation.
 
+Usage and pricing (context economy P1.3). Every built-in adapter adds a normalised record to an attempt's usage,
+`normalised = {prompt_total, fresh_input, cache_read, cache_write, output}`, whatever its CLI's convention
+(`prompt_total = fresh_input + cache_read + cache_write`; `output` includes reasoning). The record is kept in
+`attempts.usage` and on the `attempt-finish` event; attempts recorded before it are normalised on read with their
+runtime's convention (no schema change). A CLI-reported cost wins; otherwise the member's `price` charges each kind
+at its own rate. Cache rates default to 0.1x (`cache_read_per_mtok`) and 1.25x (`cache_write_per_mtok`) the input
+rate; set them when the provider differs. A command template's usage has no known cache split, so its whole prompt
+is charged at the input rate.
+
+```toml
+[groups.review]
+members = [
+  { name = "cx", runtime = "codex", price = { input_per_mtok = 1.25, output_per_mtok = 10.0, cache_read_per_mtok = 0.125 } },
+]
+```
+
 Rules that bind every extension:
 1. Code decides; an agent may only choose among candidates the code computed, through a validated verdict line.
 2. Extensions may add scrutiny (reviewers, a council, lower cycles or budgets) and never remove a phase, a baseline
