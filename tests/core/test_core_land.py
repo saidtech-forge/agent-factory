@@ -448,14 +448,19 @@ def test_a_watch_that_outlasts_watch_seconds_is_stopped_and_the_ticket_waits(lan
     _pending(landing)
     landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=20)
     cfg = dataclasses.replace(landing.cfg, land_watch_seconds=1)
-    started = time.monotonic()
     assert landing.land(cfg) == "wait"  # real clock: sync, verify and the watch all take time
     ended = utcnow()
-    assert time.monotonic() - started < 15, "the watch is killed after watch_seconds"
     (event,) = landing.store.events(landing.ticket.id, "land.watch")
     assert event["data"] == {"head": landing.head, "seconds": 1, "finished": False}
     # the next check counts from when the WAIT was decided, not from the start of the landing check
     assert from_iso(landing.current.next_check_at) >= ended + timedelta(seconds=28)
+
+
+def test_watch_checks_kills_gh_after_the_timeout(landing):
+    landing.fake_gh.respond("pr", "checks", str(PR), "--watch", sleep=30)
+    started = time.monotonic()
+    assert GitHub(dataclasses.replace(landing.cfg, required_checks="all")).watch_checks(PR, 1) is False
+    assert time.monotonic() - started < 20, "gh is killed after the timeout, not waited for"
 
 
 def test_checks_are_queried_again_after_a_watch_that_timed_out(landing):
