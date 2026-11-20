@@ -1,9 +1,11 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 """Run one role for one ticket: build the prompt, invoke the runtime, enforce read-only, validate, write artifact.
 
-Outcomes: ok | invalid | violation | timeout, and for agent groups also wait | no-member. A malformed artifact (or a
-failed process) and a timeout are each retried once; a read-only violation is never retried because the checkout is
-no longer trustworthy. An infrastructure failure of a group member (attempt outcome `infra`) moves to the next member.
+Outcomes: ok | invalid | violation | timeout | refused, and for agent groups also wait | no-member. A malformed
+artifact (or a failed process) and a timeout are each retried once; a read-only violation is never retried because the
+checkout is no longer trustworthy. An infrastructure failure of a group member (attempt outcome `infra`) moves to the
+next member. Every attempt is preflighted first (`agent_factory.preflight`, context economy P1.1): a refusal starts
+no attempt; a runtime refusal counts as that member's infra failure, any other one ends the step as `refused`.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from agent_factory import roles
+from agent_factory import preflight, roles
 from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Member, SkillRecord
@@ -138,6 +140,8 @@ def run_role(
         settings = settings or roles.role_settings(cfg, role)
         if member is not None:
             settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
+        timeout_s = roles.weight_timeout(cfg, role, weight or jev.task_weight(cfg, role, ticket), settings.timeout_s)
+        settings = replace(settings, timeout_s=timeout_s)
         outcome, detail, _failure, _ = _attempt_slot(
             cfg, store, ticket, role, cycle, settings, member, [0], False, seat=seat, **extra
         )
@@ -205,7 +209,7 @@ def _run_group(
     extra: dict[str, Any],
 ) -> tuple[str, str]:
     weight = weight or jev.task_weight(cfg, role, ticket)
-    timeout_s = roles.role_settings(cfg, role).timeout_s
+    timeout_s = roles.weight_timeout(cfg, role, weight, roles.role_settings(cfg, role).timeout_s)
     sticky = None
     if role == "implementer":
         done = [a for a in store.attempts(ticket.id) if a["role"] == "implementer" and a["outcome"] == "ok"]
@@ -358,6 +362,19 @@ def _log_text(path: Path) -> str:
     return text.split(marker, 1)[1] if marker in text else ""
 
 
+def _refused(
+    store: Any, ticket: Any, role: str, cycle: int, member: Member | None, refusal: Any, classify: bool
+) -> tuple[str, str, groups.Failure | None, int | None]:
+    """Preflight refused the attempt before anything was priced or spawned (P1.1)."""
+    data = {"role": role, "cycle": cycle, "check": refusal.check, "reason": refusal.reason, **refusal.data}
+    store.event(ticket.id, "preflight.failed", {**data, **({"member": member.name} if member is not None else {})})
+    detail = f"preflight: {refusal.reason}"
+    if classify and refusal.failure_class:  # this member's runtime: the group moves on, never back to it
+        return "infra", detail, groups.Failure(refusal.failure_class), None
+    store.event(ticket.id, "role.failed", {"role": role, "cycle": cycle, "outcome": "refused", "detail": detail})
+    return "refused", detail, None, None
+
+
 def _attempt_slot(
     cfg: Any,
     store: Any,
@@ -424,6 +441,9 @@ def _attempt_slot(
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
     while used[0] < max_attempts:
+        refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, cwd)
+        if refusal is not None:
+            return _refused(store, ticket, role, cycle, member, refusal, classify)
         before = snapshots(watched)
         with budget.ADMISSION:  # preflight and start are one step: parallel attempts see each other's reservation
             block = budget.preflight(cfg, store, ticket) if enforce else None

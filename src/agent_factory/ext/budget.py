@@ -260,6 +260,7 @@ def unpriced_sources(cfg: Any) -> list[str]:
 
 
 def report(cfg: Any, store: Any, ticket_id: str | None, now: datetime) -> dict[str, Any]:
+    from agent_factory import preflight
     from agent_factory.ext import signoff
 
     caps = cfg.budget
@@ -287,6 +288,9 @@ def report(cfg: Any, store: Any, ticket_id: str | None, now: datetime) -> dict[s
         "tickets": rows,
         # W9: what sign-off costs per ticket risk and the weight its signer was chosen for
         "signer_by_risk": signoff.cost_by_risk(store, tickets),
+        # P1.1: attempts that made no progress / all attempts, and the attempts preflight refused before spawning
+        "waste": preflight.waste(store, [t.id for t in tickets]),
+        "run_waste": preflight.run_waste(store),
     }
 
 
@@ -552,6 +556,12 @@ def cmd_budget(args: argparse.Namespace) -> int:
         print("signer cost by risk:")
         for row in data["signer_by_risk"]:
             print(f"  {row['risk']:<7} {row['weight']:<9} {row['attempts']} attempts  ${row['usd']:.2f}")
+    for label, waste in (("wasted attempts", data["waste"]), ("this run", data["run_waste"])):
+        if waste:
+            print(
+                f"{label}: {waste['wasted']} of {waste['attempts']} ({waste['share']:.1%}) made no progress;"
+                f" {waste['refused_by_preflight']} refused by preflight before spawning"
+            )
     return 0
 
 

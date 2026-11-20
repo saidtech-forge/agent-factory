@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent_factory.config import PROMPT_LAYOUTS
+from agent_factory.config import DEFAULT_WEIGHT_TIMEOUTS, PROMPT_LAYOUTS
 from agent_factory.ext import vocab
 
 LIFECYCLE_ROLES = (
@@ -283,6 +283,17 @@ def role_settings(cfg: Any, role: str) -> RoleSettings:
         entry.get("profile") or None,
         int(float(minutes) * 60),
     )
+
+
+def weight_timeout(cfg: Any, role: str, weight: str | None, timeout_s: int) -> int:
+    """Fast-fail timeout (context economy P1.1): a read-only step of a capped task weight gives up after
+    `[roles.weight_timeouts] <weight>` seconds (light: 120 by default) instead of the role's full timeout. Write
+    roles keep their own timeout: an implementer's tool loop legitimately runs for minutes."""
+    if role in WRITE_ROLES or not weight:
+        return timeout_s
+    caps = getattr(cfg, "weight_timeouts", None)
+    cap = (DEFAULT_WEIGHT_TIMEOUTS if caps is None else caps).get(weight) or 0
+    return min(timeout_s, cap) if cap else timeout_s
 
 
 def review_panel(cfg: Any) -> dict[str, list[str]]:

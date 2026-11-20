@@ -119,6 +119,11 @@ def test_a_config_without_the_new_tables_is_unchanged(tmp_path):
         "review_panel": {},
         "signer_alternate": None,
         "prompt_layout": "persona-first",
+        # context economy P1.1 defaults
+        "weight_timeouts": {"light": 120},
+        "preflight_enabled": True,
+        "preflight_tools": [],
+        "preflight_lock_wait_seconds": 5,
         # context economy P1.6 defaults
         "land_poll_seconds": 30,
         "land_poll_max_seconds": 300,
