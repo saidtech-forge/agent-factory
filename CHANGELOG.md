@@ -22,6 +22,27 @@ list the merged pull requests of each release.
   run of 2026-11-18 it reports 9 of 41 (22.0%).
 - `forge doctor` fails when a verify program is missing (`verify tools`), the same check preflight runs.
 
+### Lowest-floor runtime for light read-only steps (context economy P1.2)
+
+- `forge budget --by-member [--json]`: per group member (or runtime, without a group) the finished attempts, average
+  prompt tokens over all and over read-only attempts, cache-read share, USD, p50 seconds and, for members with a
+  price, the largest meter-vs-reported difference, from the normalised usage records.
+- `forge doctor` warns (`prompt floor`) when a light read-only role (the triager, reviewers set `light` in
+  `[jev.weight]`, a W9 light signer) runs on the member with the highest measured prompt floor. It reads the database
+  read-only, older schemas included. Guidance: SPEC section 14 and RUNBOOK section 11.
+
+### Normalised usage and cache-aware pricing (context economy P1.3)
+
+- Every built-in adapter adds `usage.normalised = {prompt_total, fresh_input, cache_read, cache_write, output}` to an
+  attempt, from its CLI's own convention (verified on recorded runs: Claude and OpenCode report `input_tokens`
+  without the cache, Codex and Hermes with it; OpenCode reports reasoning outside `output`). The record is kept in
+  `attempts.usage` and on the `attempt-finish` event; older attempts are normalised on read, no schema change.
+- A member `price` now charges cache reads and writes at their own rates: new keys `cache_read_per_mtok` and
+  `cache_write_per_mtok`, defaulting to 0.1x and 1.25x `input_per_mtok`. Before, cached tokens were charged at the
+  full input rate (83% of Codex prompt tokens were cache reads). With the recorded rates the meter equals the
+  CLI-reported cost on every recorded Claude and Hermes attempt.
+- `forge ab prompts` reads the same normalised record.
+
 ### Prompt layout and A/B harness (context economy P2.1, owner decision W8)
 
 - `[prompts] layout = "persona-first" | "shared-prefix"` (default `persona-first`, today's order). `shared-prefix`

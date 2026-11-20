@@ -46,6 +46,9 @@ def strip_session_lines(stdout: str) -> str:
 class HermesRuntime(Adapter):
     name = "hermes"
     binary = "hermes"
+    # The usage file's `input_tokens` includes cache reads and writes (recorded: 71,594 = 8 fresh + 46,259 read +
+    # 25,327 write; `total_tokens` = input + output, so reasoning is inside `output_tokens`).
+    input_includes_cache = True
 
     def default_capability_args(self, capability: str) -> list[str]:
         return []

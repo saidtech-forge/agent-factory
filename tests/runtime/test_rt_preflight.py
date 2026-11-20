@@ -354,7 +354,7 @@ def test_wasted_attempt_share_counts_failures_and_implementer_steps_that_went_to
 
     (project / ".forge").mkdir(exist_ok=True)
     (project / ".forge" / "config.toml").write_text("", encoding="utf-8")
-    budget.cmd_budget(type("A", (), {"project_root": str(project), "ticket": None, "add": None, "json": False})())
+    budget.cmd_budget(type("A", (), {"project_root": str(project), "ticket": None, "add": None, "json": False, "by_member": False})())
     assert "wasted attempts: 3 of 5 (60.0%) made no progress; 1 refused by preflight" in capsys.readouterr().out
 
 

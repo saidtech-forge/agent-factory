@@ -93,6 +93,19 @@ the ticket worktree and the project checkout); a change fails the attempt as a `
 - Paths: `--dir` must be a native Windows path; a git-bash `/tmp/...` path was resolved to `C:\tmp\...` and failed.
   The adapter passes native `Path` strings.
 
+## Usage conventions (verified on the recorded sandbox runs of 2026-11-18, P1.3)
+
+Each adapter declares how its CLI counts tokens; `runtimes/base.py` turns that into the normalised record
+`{prompt_total, fresh_input, cache_read, cache_write, output}`. The recorded reports are the test fixture
+`tests/ext/recorded_usage.py`.
+
+| CLI | `input_tokens` | Output | Evidence |
+|-----|----------------|--------|----------|
+| Claude Code | fresh only: prompt = input + cache read + cache write | includes thinking | reviewer step: 2 + 4,816 + 8,289 = 13,107; `total_cost_usd` = $4 / $20 / $0.20 / $8 per Mtok (input, output, cache read, 1-hour cache write) on every row |
+| Codex CLI | includes `cached_input_tokens` | includes `reasoning_output_tokens` | reviewer step: 86,994 input, 64,000 cached; no cost reported |
+| Hermes (`--usage-file`) | includes cache read and write | includes reasoning (`total_tokens` = input + output) | triager: 71,594 = 8 + 46,259 + 25,327; `estimated_cost_usd` = $2 / $10 / $0.10 / $2.50 per Mtok on every row |
+| OpenCode | fresh only | excludes `reasoning` | `step_finish` total 29,455 = 27,553 input + 83 output + 27 reasoning + 1,792 cache read |
+
 ## Process handling (all adapters)
 
 - Children start in a new process group (Windows `CREATE_NEW_PROCESS_GROUP`, POSIX `start_new_session`), so Ctrl-C
