@@ -78,6 +78,9 @@ class Case:
     artifacts: dict[str, str]
     files: dict[str, str] = dataclasses.field(default_factory=dict)
     change: str | None = None
+    source: str = "ab"
+    ref: str = ""
+    tag: str | None = None  # the recorded commit tag (`<id>, <source>:<ref>`), rewritten to the scratch ticket's
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -176,6 +179,7 @@ def fixture_cases(count: int) -> list[Case]:
 
 _CHANGE = re.compile(r"<<<BEGIN CHANGE-([0-9a-f]+)>>>\n(.*?)\n<<<END CHANGE-\1>>>", re.S)
 _TITLE = re.compile(r"^- Title: (.*)$", re.M)
+_SOURCE = re.compile(r"^- Source: (\S+) (.+)$", re.M)
 _CYCLE = re.compile(r"-c(\d+)-\d+\.prompt\.md$")
 
 
@@ -218,8 +222,12 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
             continue
         text = source_prompt.read_text(encoding="utf-8", errors="replace")
         title = m.group(1) if (m := _TITLE.search(text)) else folder.name
+        source, ref = (m.group(1), m.group(2).strip()) if (m := _SOURCE.search(text)) else ("ab", folder.name)
         request = (folder / "source.md").read_text(encoding="utf-8") if (folder / "source.md").is_file() else title
-        cases.append(Case(folder.name, title, request, risk or "medium", tuple(surfaces), artifacts, change=change))
+        cases.append(
+            Case(folder.name, title, request, risk or "medium", tuple(surfaces), artifacts, change=change,
+                 source=source, ref=ref, tag=f"{folder.name}, {source}:{ref}")
+        )  # fmt: skip
         if len(cases) == count:
             break
     return cases
@@ -251,12 +259,21 @@ def scratch_project(folder: Path) -> Path:
     return project
 
 
-def stage(cfg: Any, store: Any, case: Case) -> Any:
-    """Create the case's ticket in the scratch store, at review of cycle 1, with its artifacts and branch."""
+def stage(cfg: Any, store: Any, case: Case) -> tuple[Any, Case]:
+    """Create the case's ticket in the scratch store, at review of cycle 1, with its artifacts and branch. A recorded
+    ticket keeps its source and ref, and its recorded commit tag is rewritten to the scratch ticket's id in the change
+    and the artifacts (the same text for both layouts), so the replay never shows a commit naming another ticket."""
     from agent_factory import gitops
 
-    ticket = store.create_ticket("ab", case.name, case.title, case.request)
+    ticket = store.create_ticket(case.source, case.ref or case.name, case.title, case.request)
     ticket = store.update(ticket.id, risk=case.risk, surfaces=list(case.surfaces))
+    if case.tag:
+        tag = roles.commit_tag(ticket)
+        case = dataclasses.replace(
+            case,
+            change=case.change.replace(f"({case.tag})", f"({tag})") if case.change else case.change,
+            artifacts={name: text.replace(f"({case.tag})", f"({tag})") for name, text in case.artifacts.items()},
+        )
     adir = Path(store.artifact_dir(ticket.id))
     for name, text in case.artifacts.items():  # named for cycle 1 (recorded_cases renames the replayed cycle)
         (adir / name).write_text(text, encoding="utf-8", newline="\n")
@@ -267,8 +284,8 @@ def stage(cfg: Any, store: Any, case: Case) -> Any:
             (worktree / path).write_text(text, encoding="utf-8", newline="\n")
         _git(worktree, "add", "-A")
         identity = ("-c", "user.name=forge-ab", "-c", "user.email=forge-ab@example.invalid")
-        _git(worktree, *identity, "commit", "-q", "-m", f"feat: {case.title.lower()} ({ticket.id}, ab:{case.name})")
-    return ticket
+        _git(worktree, *identity, "commit", "-q", "-m", f"feat: {case.title.lower()} ({roles.commit_tag(ticket)})")
+    return ticket, case
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -486,7 +503,7 @@ def run_ab(
 
     with Store(project) as store:
         for index, case in enumerate(cases):
-            ticket = stage(scratch_cfg, store, case)
+            ticket, case = stage(scratch_cfg, store, case)
             calls = plan_calls(scratch_cfg, ticket, seats, steps)
             order = roles.PROMPT_LAYOUTS if index % 2 == 0 else tuple(reversed(roles.PROMPT_LAYOUTS))
             for layout in order:

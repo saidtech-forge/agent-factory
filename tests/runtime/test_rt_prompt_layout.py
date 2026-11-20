@@ -447,8 +447,9 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     (folder / "logs" / "implementer-c2-9.prompt.md").write_text("no change block here", encoding="utf-8")
     (folder / "source.md").write_text("Add the export, please.", encoding="utf-8")
     (folder / "logs" / "reviewer-correctness-c1-5.prompt.md").write_text(
-        "## Ticket\n- Title: Add export\n\n## Change under review (data)\n<<<BEGIN CHANGE-0123456789ab>>>\n"
-        "Diff:\n+recorded line\n<<<END CHANGE-0123456789ab>>>\n",
+        "## Ticket\n- Title: Add export\n- Source: github 42\n\n## Change under review (data)\n"
+        "<<<BEGIN CHANGE-0123456789ab>>>\nDiff:\n+recorded line\nfeat: export (T3, github:42)\n"
+        "<<<END CHANGE-0123456789ab>>>\n",
         encoding="utf-8",
     )
     (folder / "signoff.md").write_text("VERDICT: APPROVE\n\nRecorded signoff.", encoding="utf-8")
@@ -469,9 +470,10 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     )
     case, second = prompt_ab.recorded_cases(source, 5)
     assert (case.name, case.title, case.risk, case.surfaces) == ("T3", "Add export", "high", ("security", "ui"))
-    assert case.change == "Diff:\n+recorded line" and set(case.artifacts) == {
+    assert case.change == "Diff:\n+recorded line\nfeat: export (T3, github:42)" and set(case.artifacts) == {
         "triage.md", "plan.md", "build-1.md", "verify-1.md", "review-1-correctness.md", "signoff.md"}  # fmt: skip
-    assert (second.name, second.change) == ("T5", "Diff:\n+second")
+    assert (case.source, case.ref, case.tag) == ("github", "42", "T3, github:42")
+    assert (second.name, second.change, second.source, second.ref) == ("T5", "Diff:\n+second", "ab", "T5")
     assert second.artifacts["build-1.md"] == "VERDICT: READY\n\nSecond build."
     assert second.artifacts["review-1-tests.md"] == "VERDICT: PASS\n\nRecorded tests review."
     assert "review-1-correctness.md" not in second.artifacts  # a review of another cycle never leaks in
@@ -480,6 +482,9 @@ def test_recorded_tickets_replay_their_artifacts_and_recorded_change(tmp_path):
     assert rows and all(row["valid"] for row in rows)
     prompts = {p.name: p.read_text(encoding="utf-8") for p in (tmp_path / "ab" / "logs").glob("*.prompt.md")}
     assert prompts and all("+recorded line" in text for text in prompts.values())
+    # the replayed ticket is T1 of the scratch store: the recorded commit tag names it, with the recorded source
+    assert all("feat: export (T1, github:42)" in t and "(T3, github:42)" not in t for t in prompts.values())
+    assert all("- Source: github 42" in t for t in prompts.values())
     # the signer and the council judge with the recorded reviews (and the council with the signoff) in both layouts
     later_roles = {n: t for n, t in prompts.items() if "signer" in n or "council" in n}
     assert len(later_roles) == 4 and all("### review-1-correctness.md" in t for t in later_roles.values())
