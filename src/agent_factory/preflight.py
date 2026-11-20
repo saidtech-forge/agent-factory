@@ -209,6 +209,8 @@ def _simple_commands(tokens: Sequence[str]) -> list[tuple[list[str], str]]:
             words = []
         elif token in _REDIRECTS:
             target = True
+            if words and words[-1].isdigit():  # the file-descriptor prefix of `2>`, `1>&2`, ...
+                words.pop()
         else:
             words.append(token)
     out.append((words, ""))

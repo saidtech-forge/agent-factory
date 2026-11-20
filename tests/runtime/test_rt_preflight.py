@@ -262,6 +262,8 @@ def test_verify_tools_takes_only_the_programs_a_command_cannot_succeed_without()
         '"C:/Program Files/x/tool.exe" --flag': ["C:/Program Files/x/tool.exe"],
         "python -c 'import sys; assert True; print(\"ok\")' > out.txt": ["python"],  # quoted separators are data
         "go vet ./... && cd web && vitest run": ["go"],  # after `cd` the parent's PATH says nothing
+        "2>/dev/null python -c 'pass'": ["python"],  # a file-descriptor prefix is not a program
+        "pytest -q 2> err.txt 1>&2": ["pytest"],
     }
     nothing = [
         "python3 -m pytest || python -m pytest",  # an optional branch: either may be missing
@@ -290,12 +292,14 @@ def test_missing_tools_checks_absolute_paths_and_the_shell_path(tmp_path):
     assert preflight.missing_tools(None, names) == [str(tmp_path / "gone.exe"), "forge-missing-tool-p11"]
 
 
-def test_doctor_fails_on_a_missing_verify_tool(project):
+def test_doctor_warns_on_a_missing_verify_tool_unless_preflight_is_off(project):
     from agent_factory import doctor
 
     cfg = dataclasses.replace(parse_config(project, ""), verify_commands=["forge-missing-tool-p11 -q"])
     (check,) = doctor.check_verify_tools(cfg)
-    assert (check.status, check.name) == ("FAIL", "verify tools") and "forge-missing-tool-p11" in check.detail
+    # a WARN: a doctor FAIL would stop `forge run` for every ticket, preflight only refuses the implementer
+    assert (check.status, check.name) == ("WARN", "verify tools") and "forge-missing-tool-p11" in check.detail
+    assert doctor.check_verify_tools(dataclasses.replace(cfg, preflight_enabled=False)) == []
 
 
 # ---------------------------------------------------------------- fast-fail timeout per task weight

@@ -386,16 +386,20 @@ def check_shell(cfg: Any) -> Check:
 
 
 def check_verify_tools(cfg: Any) -> list[Check]:
-    """The programs the verify commands start (and `[preflight] tools`) resolve in the verify shell: the same
-    check the attempt preflight runs before every implementer attempt (context economy P1.1)."""
+    """The programs the verify commands require (and `[preflight] tools`) resolve in the verify shell: the same
+    check the attempt preflight runs before every implementer attempt (context economy P1.1). A WARN, never a FAIL:
+    a failing doctor stops `forge run` for every ticket, while preflight refuses only the implementer; skipped when
+    `[preflight] enabled = false`."""
     from agent_factory import preflight
 
+    if not getattr(cfg, "preflight_enabled", True):
+        return []
     names = preflight.verify_tools(cfg.verify_commands, getattr(cfg, "preflight_tools", []))
     if not names:
         return []
     missing = preflight.missing_tools(cfg.shell, names)
     if missing:
-        return [_fail("verify tools", f"not found: {', '.join(missing)} (implementer attempts are refused)")]
+        return [_warn("verify tools", f"not found: {', '.join(missing)} (implementer attempts are refused)")]
     return [_ok("verify tools", ", ".join(names))]
 
 

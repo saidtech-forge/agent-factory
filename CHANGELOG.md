@@ -20,7 +20,8 @@ list the merged pull requests of each release.
 - `forge budget` (and `--json`: `waste`, `run_waste`) reports the wasted-attempt share: attempts that made no
   progress over all attempts, overall and for the current run, plus the attempts preflight refused. On the sandbox
   run of 2026-11-18 it reports 9 of 41 (22.0%).
-- `forge doctor` fails when a verify program is missing (`verify tools`), the same check preflight runs.
+- `forge doctor` warns when a required verify program is missing (`verify tools`, the same check preflight runs; a
+  warning, so `forge run` still starts and only implementer attempts are refused).
 
 ### Lowest-floor runtime for light read-only steps (context economy P1.2)
 
