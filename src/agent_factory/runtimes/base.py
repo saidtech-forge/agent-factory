@@ -311,6 +311,43 @@ def int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+# Normalised usage (design context-economy P1.3): the same five token counts for every CLI, kept in
+# `usage["normalised"]`. prompt_total = fresh_input + cache_read + cache_write; output includes reasoning tokens.
+NORMALISED_KEYS = ("prompt_total", "fresh_input", "cache_read", "cache_write", "output")
+
+
+def normalised_usage(
+    usage: dict | None, input_includes_cache: bool | None, reasoning_in_output: bool = True
+) -> dict[str, int | None] | None:
+    """The normalised record of an adapter's usage dict (`input_tokens`, `cache_read_tokens`, `cache_write_tokens`,
+    `output_tokens`, `reasoning_tokens`), or None when it has no token counts.
+
+    `input_includes_cache` is the CLI's convention: True when `input_tokens` already counts the cached tokens, False
+    when it counts only the fresh ones, None when unknown (a command template): then `prompt_total` is `input_tokens`
+    and `fresh_input` stays None, so pricing charges the whole prompt at the input rate (no cache split)."""
+    usage = usage or {}
+    tokens_in, read, write, out, reasoning = (
+        _count(usage.get(key))
+        for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
+    )
+    if tokens_in is None and read is None and write is None and out is None:
+        return None
+    if not reasoning_in_output and reasoning:
+        out = (out or 0) + reasoning
+    fresh: int | None
+    if tokens_in is None or input_includes_cache is None:
+        prompt, fresh = tokens_in, None
+    elif input_includes_cache:
+        prompt, fresh = tokens_in, max(0, tokens_in - (read or 0) - (write or 0))
+    else:
+        prompt, fresh = tokens_in + (read or 0) + (write or 0), tokens_in
+    return {"prompt_total": prompt, "fresh_input": fresh, "cache_read": read, "cache_write": write, "output": out}
+
+
+def _count(value: Any) -> int | None:
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
 class Adapter:
     """Shared plumbing for built-in adapters; subclasses define argv and output parsing."""
 
@@ -323,6 +360,15 @@ class Adapter:
         # template may receive as {skills_file}. Set by run(); adapters are created per attempt (get_runtime).
         self.native_skills: tuple[str, ...] = ()
         self.skills_text: str | None = None
+
+    # Token convention of the CLI's usage report (P1.3): does `input_tokens` already count the cached tokens, and is
+    # reasoning part of `output_tokens`? None = unknown (command templates report whatever their parser finds).
+    input_includes_cache: bool | None = None
+    reasoning_in_output = True
+
+    @classmethod
+    def normalise(cls, usage: dict | None) -> dict[str, int | None] | None:
+        return normalised_usage(usage, cls.input_includes_cache, cls.reasoning_in_output)
 
     # True when the CLI's sandbox cannot write .git, so the tool commits the implementer's changes after READY.
     # `[runtimes.<name>] commit = "agent" | "tool"` overrides the adapter default.
@@ -404,6 +450,9 @@ class Adapter:
         env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
+        record = self.normalise(usage) if usage else None
+        if record is not None:
+            usage = {**usage, "normalised": record}
         return AgentResult(exit_code, final_text.strip(), outcome.timed_out, usage, log_path)
 
 

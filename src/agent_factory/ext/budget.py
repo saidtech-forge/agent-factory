@@ -22,6 +22,12 @@ from typing import Any
 from agent_factory.state import from_iso, utcnow
 
 COST_KEYS = ("cost_usd", "total_cost_usd", "cost")
+# Defaults for a member `price` without cache rates, as fractions of `input_per_mtok`: Anthropic lists cache reads at
+# 0.1x and 5-minute cache writes at 1.25x the input rate, and OpenAI lists cached input at 0.1x for its current
+# models. Set `cache_read_per_mtok` / `cache_write_per_mtok` when a provider differs (Claude Code writes the 1-hour
+# cache, 2x; the recorded opus and sonnet rows read cache at 0.05x).
+CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
 # Adapters whose CLI may finish without a reported cost (design 2: Codex reports tokens only, a command template
 # reports what its `usage` parser finds, Hermes `--query-file` reports nothing).
 MAY_BE_UNPRICED = ("codex", "command", "hermes")
@@ -68,6 +74,46 @@ def _number(value: Any) -> float | None:
     return float(value)
 
 
+def usage_record(cfg: Any, usage: dict | None, runtime: str | None = None) -> dict[str, int | None] | None:
+    """The normalised usage of an attempt (P1.3): the record its adapter stored, else (attempts recorded before P1.3,
+    or usage built outside an adapter) derived from the raw counts with the convention of `runtime`'s adapter."""
+    from agent_factory import roles
+    from agent_factory.runtimes import BUILTINS
+    from agent_factory.runtimes.base import normalised_usage
+
+    usage = usage or {}
+    recorded = usage.get("normalised")
+    if isinstance(recorded, dict):
+        return recorded
+    adapter = BUILTINS.get(roles.runtime_identity(cfg, runtime)) if runtime else None
+    if adapter is not None:
+        return adapter.normalise(usage)
+    return normalised_usage(usage, None)
+
+
+def price_rates(price: dict[str, float]) -> dict[str, float]:
+    """USD per million tokens of each kind. Cache rates default to the provider list ratios of the input rate."""
+    rate_in = float(price.get("input_per_mtok", 0.0))
+    return {
+        "fresh_input": rate_in,
+        "cache_read": float(price.get("cache_read_per_mtok", rate_in * CACHE_READ_FACTOR)),
+        "cache_write": float(price.get("cache_write_per_mtok", rate_in * CACHE_WRITE_FACTOR)),
+        "output": float(price.get("output_per_mtok", 0.0)),
+    }
+
+
+def priced_usd(record: dict[str, int | None], price: dict[str, float]) -> float:
+    """A normalised record priced per token kind. Without a known cache split (`fresh_input` None) the whole prompt
+    is charged at the input rate."""
+    rates = price_rates(price)
+    if record.get("fresh_input") is None:
+        tokens = {"fresh_input": record.get("prompt_total"), "output": record.get("output")}
+    else:
+        tokens = {kind: record.get(kind) for kind in rates}
+    usd = sum((tokens.get(kind) or 0) * rate for kind, rate in rates.items())
+    return round(usd / 1_000_000, 6)
+
+
 def attempt_cost(cfg: Any, usage: dict | None, member: Any = None) -> tuple[float | None, str]:
     """(cost_usd, cost_source) of a finished attempt."""
     usage = usage or {}
@@ -76,13 +122,9 @@ def attempt_cost(cfg: Any, usage: dict | None, member: Any = None) -> tuple[floa
         if reported is not None:
             return round(reported, 6), "reported"
     price = getattr(member, "price", None) or {}
-    tokens_in = _number(usage.get("input_tokens"))
-    tokens_out = _number(usage.get("output_tokens"))
-    if price and (tokens_in is not None or tokens_out is not None):
-        usd = (tokens_in or 0) * price.get("input_per_mtok", 0.0) + (tokens_out or 0) * price.get(
-            "output_per_mtok", 0.0
-        )
-        return round(usd / 1_000_000, 6), "priced"
+    record = usage_record(cfg, usage, getattr(member, "runtime", None)) if price else None
+    if record is not None and (record.get("prompt_total") is not None or record.get("output") is not None):
+        return priced_usd(record, price), "priced"
     unknown = getattr(getattr(cfg, "budget", None), "unknown_attempt_usd", None)
     if unknown is not None:
         return float(unknown), "estimated"

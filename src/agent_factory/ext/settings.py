@@ -321,7 +321,7 @@ def _unique_order(reader: Reader, where: str, order: int, seen: dict[int, str], 
 
 _GROUP_KEYS = {"policy", "sticky", "max_fallbacks", "diversity", "members"}
 _MEMBER_KEYS = {"name", "runtime", "model", "profile", "provider", "cost_rank", "tier", "price"}
-_PRICE_KEYS = {"input_per_mtok", "output_per_mtok"}
+_PRICE_KEYS = {"input_per_mtok", "output_per_mtok", "cache_read_per_mtok", "cache_write_per_mtok"}
 
 
 def _member(reader: Reader, raw: Any, where: str, group: str, known_runtimes: set[str]) -> Member:

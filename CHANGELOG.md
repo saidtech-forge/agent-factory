@@ -6,6 +6,18 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Normalised usage and cache-aware pricing (context economy P1.3)
+
+- Every built-in adapter adds `usage.normalised = {prompt_total, fresh_input, cache_read, cache_write, output}` to an
+  attempt, from its CLI's own convention (verified on recorded runs: Claude and OpenCode report `input_tokens`
+  without the cache, Codex and Hermes with it; OpenCode reports reasoning outside `output`). The record is kept in
+  `attempts.usage` and on the `attempt-finish` event; older attempts are normalised on read, no schema change.
+- A member `price` now charges cache reads and writes at their own rates: new keys `cache_read_per_mtok` and
+  `cache_write_per_mtok`, defaulting to 0.1x and 1.25x `input_per_mtok`. Before, cached tokens were charged at the
+  full input rate (83% of Codex prompt tokens were cache reads). With the recorded rates the meter equals the
+  CLI-reported cost on every recorded Claude and Hermes attempt.
+- `forge ab prompts` reads the same normalised record.
+
 ### Prompt layout and A/B harness (context economy P2.1, owner decision W8)
 
 - `[prompts] layout = "persona-first" | "shared-prefix"` (default `persona-first`, today's order). `shared-prefix`
