@@ -57,11 +57,15 @@ jobs:
 
       - name: Run pytest with coverage
         env:
-          # Equal weights spread integration tests across independent Windows runners.
-          PYTEST_ADDOPTS: ${{ matrix.lane.shard && format('--splits 4 --group {0} --splitting-algorithm least_duration', matrix.lane.shard) || '' }}
+          SHARD: ${{ matrix.lane.shard }}
         run: |
+          args=(--cov-report=xml)
+          if [[ -n "$SHARD" ]]; then
+            # Shards emit coverage data; only the combined report should be uploaded.
+            args=(--splits 4 --group "$SHARD" --splitting-algorithm least_duration)
+          fi
           set +e
-          uv run pytest -q --cov=agent_factory --cov-report=xml --cov-report=term
+          uv run pytest -q --cov=agent_factory --cov-report=term "${args[@]}"
           status=$?
           set -e
           if [ "$status" -eq 5 ]; then
@@ -92,7 +96,7 @@ jobs:
 
       - &codecov
         name: Upload coverage to Codecov
-        if: always() && !matrix.lane.shard && hashFiles('coverage.xml') != ''
+        if: always() && hashFiles('coverage.xml') != ''
         continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
