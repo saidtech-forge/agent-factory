@@ -13,8 +13,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -41,17 +42,25 @@ def git_binary() -> str:
 
 
 # E-2: no git hook runs for forge or its agents. A ticket branch (or an agent with a shell) can change `.git/hooks`,
-# a `core.hooksPath` directory inside the tree (husky and the like) or `core.fsmonitor`; pointing `core.hooksPath` at
-# the null device leaves nowhere a hook can be planted. Command-line `-c` outranks every config file.
-HOOKS_OFF_CONFIG = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"))
+# a `core.hooksPath` directory inside the tree (husky and the like) or `core.fsmonitor`. Command-line `-c` outranks
+# every config file. The literal `/dev/null` on every platform: on Windows `os.devnull` is `nul`, which git takes as
+# a relative directory (an untracked `nul/pre-commit` in the worktree made every commit fail with "cannot spawn"),
+# while Git for Windows maps `/dev/null` to the null device and never to a `dev/null` folder (both checked on 2.55).
+HOOKS_PATH_OFF = "/dev/null"
+HOOKS_OFF_CONFIG = (("core.hooksPath", HOOKS_PATH_OFF), ("core.fsmonitor", "false"))
 HOOKS_OFF = tuple(arg for key, value in HOOKS_OFF_CONFIG for arg in ("-c", f"{key}={value}"))
+# Shared-.git mutations (worktree add/remove/prune, pushes, landing) take turns within one forge process: git does
+# not serialise them. The orchestrator holds it for worktree creation, pushes and landing; review checkouts too.
+REPO_LOCK = threading.RLock()
 
 
-def hooks_off_env(environ: dict[str, str] | None = None) -> dict[str, str]:
-    """`GIT_CONFIG_COUNT` entries that turn hooks off for every git command an agent runs, appended after any the
-    environment already holds (env config outranks config files; a later entry wins)."""
+def hooks_off_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """`GIT_CONFIG_COUNT` entries that turn hooks off for every git command an agent runs, appended after the ones
+    `environ` already holds, so they come last and win (env config outranks config files). An inherited count that
+    is not a number makes git fail anyway; it is replaced, starting from 0."""
     environ = os.environ if environ is None else environ
-    start = int(environ.get("GIT_CONFIG_COUNT") or 0)
+    count = str(environ.get("GIT_CONFIG_COUNT") or "0").strip()
+    start = int(count) if count.isdigit() else 0
     env = {"GIT_CONFIG_COUNT": str(start + len(HOOKS_OFF_CONFIG))}
     for offset, (key, value) in enumerate(HOOKS_OFF_CONFIG):
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
@@ -168,7 +177,9 @@ def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float
     return remove_checkout(cfg.project_root, Path(ticket.worktree), attempts, delay)
 
 
-def remove_checkout(root: Path, path: Path, attempts: int = 3, delay: float = 0.5) -> list[str]:
+def remove_checkout(
+    root: Path, path: Path, attempts: int = 3, delay: float = 0.5, *, check_prune: bool = True
+) -> list[str]:
     """Remove a linked worktree directory and prune it; returns the paths that could not be deleted."""
     if path.exists():
         git(root, "worktree", "remove", "--force", str(path), check=False)
@@ -181,22 +192,57 @@ def remove_checkout(root: Path, path: Path, attempts: int = 3, delay: float = 0.
             _rmtree(path)
         except OSError:
             pass
-    git(root, "worktree", "prune")
+    git(root, "worktree", "prune", check=check_prune)
     if not path.exists():
         return []
     return sorted(str(p) for p in path.rglob("*") if p.is_file()) or [str(path)]
 
 
+# Throwaway review checkouts (E-2) live in `<state>/r/<ticket>-<hex>`: short, so deep trees stay under MAX_PATH.
+REVIEW_DIR = "r"
+
+
+def review_checkout_dir(state_dir: Path) -> Path:
+    return Path(state_dir) / REVIEW_DIR
+
+
+def add_review_checkout(worktree: Path, dest: Path) -> Path:
+    """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
+    none of the ignored or untracked ones a cycle left behind. Created with git hooks off, under REPO_LOCK."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with REPO_LOCK:
+        git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
+    return dest
+
+
+def drop_review_checkout(root: Path, dest: Path) -> list[str]:
+    """Remove a review checkout under REPO_LOCK. Never raises for a failed prune, so it cannot replace the step's
+    result; returns what could not be deleted (the caller reports it as `worktree.leftover`)."""
+    with REPO_LOCK:
+        return remove_checkout(root, dest, check_prune=False)
+
+
 @contextmanager
 def review_checkout(root: Path, worktree: Path, dest: Path) -> Iterator[Path]:
-    """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
-    none of the ignored or untracked ones a cycle left behind, created and removed with git hooks off."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
+    add_review_checkout(worktree, dest)
     try:
         yield dest
     finally:
-        remove_checkout(root, dest)
+        drop_review_checkout(root, dest)
+
+
+def stale_review_checkouts(state_dir: Path) -> list[Path]:
+    folder = review_checkout_dir(state_dir)
+    return sorted(p for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
+
+
+def sweep_review_checkouts(root: Path, state_dir: Path) -> dict[str, list[str]]:
+    """At run start no review step is running (one runner per project): remove every review checkout a crashed run
+    left behind. Returns the removed paths and, per path, what could not be deleted."""
+    result: dict[str, list[str]] = {}
+    for path in stale_review_checkouts(state_dir):
+        result[str(path)] = drop_review_checkout(root, path)
+    return result
 
 
 def leftover_event(worktree: Path, leftover: list[str]) -> dict:

@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import agent, connectors, roles
+from agent_factory import agent, connectors, gitops, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
@@ -115,7 +115,7 @@ class Orchestrator:
         self._lock = threading.Lock()
         # Worktree creation, pushes and landing touch the shared .git (config, remote refs); git does not
         # serialise those across processes, so tickets take turns for them.
-        self._repo_lock = threading.Lock()
+        self._repo_lock = gitops.REPO_LOCK  # shared with the read-only roles' review checkouts (E-2)
         self.main_store: Any = None
         self.held: str | None = None  # a run or daily budget limit: no new attempts this run (design 6.7)
         self.connector: Any = None  # the optional Mahmoud OS connector (design 9), loaded only when enabled
@@ -238,6 +238,13 @@ class Orchestrator:
                     f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "
                     "earlier run; its step is redone"
                 )
+        # E-2: review checkouts a dead runner left behind (its agents were stopped above)
+        state_dir = Path(self.cfg.project_root) / ".forge" / "state"
+        for path, leftover in gitops.sweep_review_checkouts(Path(self.cfg.project_root), state_dir).items():
+            self.main_store.event(None, "review-checkout.swept", {"path": path})
+            if leftover:
+                self.main_store.event(None, "worktree.leftover", gitops.leftover_event(Path(path), leftover))
+            self.say(f"forge run: removed review checkout {path} left by an earlier run")
 
     def next_wake(self) -> Any:
         """Earliest `next_check_at` of an active ticket (landing re-check or agent-group cooldown), or None."""

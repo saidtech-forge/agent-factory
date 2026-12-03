@@ -449,11 +449,10 @@ class Adapter:
         model = model or self.overrides.get("model")
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
         inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
-        env = {
-            **hooks_off_env(),  # E-2: the agent's own git commands run no hook either
-            **inv.env,
-            **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()},
-        }
+        env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        # E-2: the agent's own git commands run no hook either. Merged last and counted after every GIT_CONFIG_*
+        # entry the process will see, so a configured env cannot displace them.
+        env.update(hooks_off_env({**os.environ, **env}))
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None
