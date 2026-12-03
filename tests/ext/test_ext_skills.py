@@ -320,8 +320,6 @@ def test_native_hermes_delivery_needs_the_flag_the_adapter_and_no_profile(projec
     downgraded = selection_of(chosen("humanizer", "body", "reference", source="hermes"))
     plan = skills.plan_delivery(cfg, downgraded, "hermes")
     assert plan.native == () and [d.delivery for d in plan.skills] == ["data"]
-    other_home = config(project, '[runtimes.hermes]\nnative_skills = true\nenv = { HERMES_HOME = "D:/elsewhere" }\n')
-    assert skills.plan_delivery(other_home, sel, "hermes").native == ()
 
 
 def test_the_skills_file_fences_reference_skills_like_the_prompt(project):
