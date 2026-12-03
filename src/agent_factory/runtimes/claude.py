@@ -9,7 +9,8 @@ from agent_factory.runtimes.base import READ_ONLY, WRITE, Adapter, Invocation, P
 
 # Every run gets `--tools` (the built-in tools that exist at all): the capability's set below, narrowed by the role's
 # `tools` in .forge/env.toml, never widened. Removing tools is what actually holds: an allow-list alone was bypassed
-# on this host by user-level settings, see docs/RUNTIMES-facts.md. `--tools` in configured args (capability args, extra_args) is dropped.
+# on this host by user-level settings, see docs/RUNTIMES-facts.md. `--tools` in configured args (capability args,
+# extra_args) is dropped.
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
 WRITE_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Bash")
 READ_ONLY_ARGS = [
