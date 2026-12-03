@@ -14,6 +14,8 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,9 +40,28 @@ def git_binary() -> str:
     return found
 
 
+# E-2: no git hook runs for forge or its agents. A ticket branch (or an agent with a shell) can change `.git/hooks`,
+# a `core.hooksPath` directory inside the tree (husky and the like) or `core.fsmonitor`; pointing `core.hooksPath` at
+# the null device leaves nowhere a hook can be planted. Command-line `-c` outranks every config file.
+HOOKS_OFF_CONFIG = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"))
+HOOKS_OFF = tuple(arg for key, value in HOOKS_OFF_CONFIG for arg in ("-c", f"{key}={value}"))
+
+
+def hooks_off_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """`GIT_CONFIG_COUNT` entries that turn hooks off for every git command an agent runs, appended after any the
+    environment already holds (env config outranks config files; a later entry wins)."""
+    environ = os.environ if environ is None else environ
+    start = int(environ.get("GIT_CONFIG_COUNT") or 0)
+    env = {"GIT_CONFIG_COUNT": str(start + len(HOOKS_OFF_CONFIG))}
+    for offset, (key, value) in enumerate(HOOKS_OFF_CONFIG):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    return env
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
-        [git_binary(), *args],
+        [git_binary(), *HOOKS_OFF, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -144,9 +165,13 @@ def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float
 
     Returns the paths that could not be deleted (empty when the directory is gone) so callers can report them.
     """
-    path = Path(ticket.worktree)
+    return remove_checkout(cfg.project_root, Path(ticket.worktree), attempts, delay)
+
+
+def remove_checkout(root: Path, path: Path, attempts: int = 3, delay: float = 0.5) -> list[str]:
+    """Remove a linked worktree directory and prune it; returns the paths that could not be deleted."""
     if path.exists():
-        git(cfg.project_root, "worktree", "remove", "--force", str(path), check=False)
+        git(root, "worktree", "remove", "--force", str(path), check=False)
     for attempt in range(attempts):
         if not path.exists():
             break
@@ -156,10 +181,22 @@ def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float
             _rmtree(path)
         except OSError:
             pass
-    git(cfg.project_root, "worktree", "prune")
+    git(root, "worktree", "prune")
     if not path.exists():
         return []
     return sorted(str(p) for p in path.rglob("*") if p.is_file()) or [str(path)]
+
+
+@contextmanager
+def review_checkout(root: Path, worktree: Path, dest: Path) -> Iterator[Path]:
+    """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
+    none of the ignored or untracked ones a cycle left behind, created and removed with git hooks off."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
+    try:
+        yield dest
+    finally:
+        remove_checkout(root, dest)
 
 
 def leftover_event(worktree: Path, leftover: list[str]) -> dict:

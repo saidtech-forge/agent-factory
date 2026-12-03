@@ -29,6 +29,7 @@ from agent_factory import agent, connectors, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
+from agent_factory.gitops import HOOKS_OFF
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -87,7 +88,7 @@ def issue_number(ticket: Any) -> int | None:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
+    proc = subprocess.run(["git", *HOOKS_OFF, "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
     return proc.stdout.decode("utf-8", errors="replace").strip()
