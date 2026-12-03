@@ -6,6 +6,27 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Agent environments built from empty, tools per role (E-1)
+
+- Every agent process starts from an empty environment. It receives only the operating system's own variables, git's
+  identity and config variables, what its runtime needs to start and sign in (for Claude Code `CLAUDE_CONFIG_DIR`,
+  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`), and the variables its runtime and
+  role list in `.forge/env.toml`, each with a reason. `[runtimes.<name>] env` values still apply.
+- Verify commands also start from empty and get only the `[verify]` list of the same file, never an agent's list.
+- `.forge/env.toml` is read from the base branch only, so a ticket branch that edits it changes nothing for that
+  ticket. Adding, modifying or deleting it fails verify, whatever `[verify] protected` says (additions included).
+- A listed name that looks like a production, store or signing credential (`PROD_*`, `*_KEYSTORE_*`, `NPM_TOKEN`,
+  `GITHUB_TOKEN`, ...) makes the list invalid; an invalid list on the base refuses every attempt (`preflight.failed`,
+  check `env-list`) and fails verify. The check reads names only.
+- Claude Code runs always get `--tools`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
+  NotebookEdit,Bash` for the implementer (it had only an `--allowedTools` permission list before), narrowed by the
+  role's `tools` list, never widened. `--tools` in configured `read_only_args`/`write_args` is dropped.
+- The `attempt-start` event records `env_list_sha256`, the hash of the list the attempt ran under.
+- `forge status --json` has `"features": ["E-1"]`, so a caller can check at run time that this build has it.
+- `forge doctor` reports the list (`env list`, FAIL when invalid), per used runtime whether it can restrict tools
+  (`tools <name>`; codex, hermes, opencode and command templates cannot), and the names of the variables in its own
+  environment that reach no agent or verify command (`env not passed`, names only, never values).
+
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 
 - Every attempt is preflighted before budget is reserved or a runtime starts: for the implementer, a writable worktree

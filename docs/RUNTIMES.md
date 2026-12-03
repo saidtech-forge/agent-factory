@@ -33,6 +33,51 @@ attempt with failure class `auth` (a group member is blocked until `forge groups
 `["claude", "auth", "status"]` (Claude Code, JSON with `"loggedIn": true`). Off by default: a CLI logged in through an
 API-key environment variable may report "not logged in" and still work.
 
+## Environment and tools per role
+
+Agent processes do not inherit forge's environment. Each starts from empty and receives:
+
+1. the operating system's own variables (`PATH`, `SYSTEMROOT`, `TEMP`, `HOME`/`USERPROFILE`, `APPDATA`, locale, ...)
+   and git's identity and config variables (`GIT_CONFIG_GLOBAL`, `GIT_AUTHOR_NAME`, ...), see
+   `agent_factory.envlist`;
+2. what its adapter needs to start and sign in (`env_names`: claude `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`,
+   `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`; codex `CODEX_HOME`, `OPENAI_API_KEY`; hermes
+   `HERMES_HOME`; opencode `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`; command templates nothing);
+3. the variables `.forge/env.toml` lists for its runtime and role, each with a reason;
+4. `[runtimes.<name>] env` values from config, and `NO_COLOR=1`.
+
+A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list.
+
+```toml
+# .forge/env.toml, read from the base branch only; no ticket may add, modify or delete it
+version = 1
+
+[runtimes.claude.defaults]           # every role on runtime `claude` (the runtime name as configured)
+env = { HTTPS_PROXY = "the model API is reached through the office proxy" }
+
+[runtimes.claude.implementer]
+env = { PIP_INDEX_URL = "package index for installing test dependencies" }
+tools = ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
+
+[verify]
+env = { TEST_DATABASE_URL = "local test database of the integration tests" }
+```
+
+A list may hold the runtime's own model login and local or test credentials, never a production, store or signing
+credential: a name such as `PROD_DATABASE_URL`, `ANDROID_KEYSTORE_PASSWORD`, `NPM_TOKEN` or `GITHUB_TOKEN` makes the
+list invalid, and an invalid list refuses every attempt and fails verify. The check reads names, not values.
+
+Tools: Claude Code gets `--tools` on every run, the capability's set (`Read,Grep,Glob` read-only;
+`Read,Grep,Glob,Edit,Write,NotebookEdit,Bash` write) narrowed by the role's `tools`, never widened. Codex, Hermes,
+OpenCode and command templates have no per-tool switch; `forge doctor` says so (`tools <name>`), and read-only roles
+on them rely on the CLI's sandbox and forge's snapshot check. `forge doctor` also lists, by name only, the variables of
+its environment that reach no agent or verify command: check it when a build or verify command starts failing after
+an upgrade, and list what it needs.
+
+Verified on Windows with Claude Code 2.1.302: with `E1_CANARY=planted` in forge's environment, an implementer whose
+list allows `Read,Bash` ran `echo "canary=${E1_CANARY:-absent}"` and printed `canary=absent`, reported that it has no
+Write tool and created no file; a reviewer reported that it has no Bash tool (only Read, Grep, Glob).
+
 ## claude (Claude Code)
 
 **Status: pending verification.**
