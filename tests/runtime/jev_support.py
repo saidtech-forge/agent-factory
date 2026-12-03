@@ -28,8 +28,7 @@ def config_text(project: Path, scenario: dict, extra: str) -> str:
         '[defaults]\nruntime = "fake"\ntimeout_minutes = 2\nmax_cycles = 3\n'
         f"[verify]\ncommands = [{lit(base.verify_commands[0])}]\n"
         '[land]\nauto = true\nrequired_checks = "all"\n'
-        f"[runtimes.fake]\nargv = [{argv}]\n"
-        f"env = {{ FORGE_FAKE_SCENARIO = {lit(fake['env']['FORGE_FAKE_SCENARIO'])} }}\n" + extra
+        f"[runtimes.fake]\nargv = [{argv}]\n" + extra
     )
 
 
