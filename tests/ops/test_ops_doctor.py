@@ -231,7 +231,7 @@ def test_run_checks_use_the_base_shell_and_the_pipeline_runner(ready: Path, monk
     sh(ready, "git", "commit", "-q", "-m", "chore: forge config")
     sh(ready, "git", "push", "-q", "origin", "main")
     seen = []
-    monkeypatch.setattr(verify, "run_command", lambda shell, command, cwd: seen.append(shell) or (0, "", 0.1))
+    monkeypatch.setattr(verify, "run_command", lambda shell, command, cwd, env: seen.append(shell) or (0, "", 0.1))
     collect(ready, make_cfg(ready, shell=None), run_checks=True)
     assert seen == ["bash"], "doctor must run checks with the base branch's shell, like verify does"
 

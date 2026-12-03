@@ -204,6 +204,39 @@ def check_runtimes(cfg: Any) -> list[Check]:
     return checks
 
 
+def check_env(cfg: Any) -> list[Check]:
+    """E-1: the base branch's `.forge/env.toml`, which used runtimes cannot restrict tools per role, and the variables
+    of this environment that reach no agent or verify command (names only, never values)."""
+    from agent_factory import envlist
+    from agent_factory.runtimes.base import get_runtime
+
+    try:
+        listed = envlist.load(Path(cfg.project_root), cfg.base_branch)
+    except envlist.EnvListError as exc:
+        return [_fail("env list", f"{exc}; every agent attempt and verify run is refused")]
+    checks = [_ok("env list", f"{listed.source} (sha256 {listed.sha256[:12]})")]
+    runtime_names: set[str] = set()
+    for name in [*_runtime_names(cfg), *_member_runtime_names(cfg)]:
+        try:
+            adapter = get_runtime(cfg, name)
+        except Exception:  # check_runtimes reports a misconfigured runtime
+            continue
+        runtime_names |= set(getattr(adapter, "env_names", {}))
+        if getattr(adapter, "restricts_tools", False):
+            checks.append(_ok(f"tools {name}", "each role runs with only its tools (--tools)"))
+            continue
+        note = f"{name} cannot restrict tools per role; read-only roles rely on its sandbox and the snapshot check"
+        listed_tools = sorted(r for r, p in listed.runtimes.get(name, {}).items() if p.tools is not None)
+        if listed_tools:
+            checks.append(_warn(f"tools {name}", f"{note}; the tools listed for {', '.join(listed_tools)} are ignored"))
+        else:
+            checks.append(_ok(f"tools {name}", note))
+    unpassed = envlist.unlisted(listed, runtime_names)
+    detail = f"{len(unpassed)} variable(s) here reach no agent or verify command: {', '.join(unpassed) or 'none'}"
+    checks.append(_ok("env not passed", detail))
+    return checks
+
+
 def check_groups(cfg: Any) -> list[Check]:
     """Warn when a high-risk ticket could find no signer independent of the member that implemented it (5.5)."""
     from agent_factory import roles
@@ -423,6 +456,7 @@ def run_verify_checks(cfg: Any) -> list[Check]:
 
     Commands run exactly as the pipeline runs them (core's verify shell selection, timeout and tree kill).
     """
+    from agent_factory import envlist
     from agent_factory.verify import run_command
 
     root, base = Path(cfg.project_root), cfg.base_branch
@@ -440,10 +474,15 @@ def run_verify_checks(cfg: Any) -> list[Check]:
     try:
         commands, shell, note = _load_base_settings(worktree, cfg)
         checks += [note] if note else []
+        try:
+            env = envlist.verify_env(envlist.load(root, base, ref=f"origin/{base}"))
+        except envlist.EnvListError as exc:
+            checks.append(_fail("run-checks", str(exc)))
+            commands, env = [], {}
         if not commands:
             checks.append(_warn("run-checks", "no verify commands configured"))
         for command in commands:
-            code, output, seconds = run_command(shell, command, worktree)
+            code, output, seconds = run_command(shell, command, worktree, env=env)
             took = f"{seconds:.1f}s"
             if code == 0:
                 checks.append(_ok(f"check `{command}`", took))
@@ -564,6 +603,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
     checks.append(check_gitignore(root))
     if cfg is not None:
         checks += check_runtimes(cfg)
+        checks += check_env(cfg)
         checks += check_groups(cfg)
         checks += check_budget(cfg)
         checks += check_prompt_floor(cfg)
