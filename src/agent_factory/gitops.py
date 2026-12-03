@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,6 +39,20 @@ def git_binary() -> str:
     return found
 
 
+# Git commands that reach the remote and may need the user's credentials (credential helper, ssh agent, tokens).
+# Every other git command forge runs gets only the system and git defaults (E-1): a ticket worktree's config can name
+# programs git starts (hooks, fsmonitor, diff drivers), and they must not see forge's environment.
+NETWORK_COMMANDS = frozenset({"fetch", "push", "pull", "clone", "ls-remote"})
+
+
+def git_env(args: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """The environment of one of forge's own git commands."""
+    from agent_factory import envlist
+
+    command = next((a for a in args if not a.startswith("-")), "")
+    return dict(os.environ) if command in NETWORK_COMMANDS else envlist.verify_env(None)
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [git_binary(), *args],
@@ -48,6 +63,7 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) 
         errors="replace",
         timeout=timeout,
         stdin=subprocess.DEVNULL,
+        env=git_env(args),
     )
     if check and proc.returncode != 0:
         raise GitError(list(args), proc.returncode, proc.stdout + proc.stderr)
@@ -67,8 +83,26 @@ def _tracking_refspec(branch: str) -> str:
     return f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
 
 
+def base_ref(root: Path, base_branch: str) -> str:
+    """The base branch as a fully qualified ref, without fetching: `refs/remotes/origin/<base>`, else
+    `refs/heads/<base>`. Never a short name: a branch or tag an agent creates (`origin/main`) cannot shadow it."""
+    remote = f"refs/remotes/origin/{base_branch}"
+    return remote if _ref_exists(root, remote) else f"refs/heads/{base_branch}"
+
+
+def short_ref(ref: str) -> str:
+    """`origin/main` for `refs/remotes/origin/main`, `main` for `refs/heads/main`: for messages only."""
+    return ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+
+
+def resolve(root: Path, ref: str) -> str:
+    """The commit `ref` names now. Callers read files and diffs from this SHA, never from the ref again."""
+    return git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+
 def fetch_base(cfg: Config) -> str:
-    """Fetch the base branch and return the ref to compare against (`origin/<base>` or the local base).
+    """Fetch the base branch and return the fully qualified ref to compare against (`refs/remotes/origin/<base>`,
+    or `refs/heads/<base>`).
 
     A failed fetch raises GitError rather than silently comparing against a stale `origin/<base>`; only a base
     branch that does not exist on origin (e.g. a fresh repository) falls back to the local base branch.
@@ -80,11 +114,8 @@ def fetch_base(cfg: Config) -> str:
             output = proc.stdout + proc.stderr
             if "couldn't find remote ref" not in output.lower():
                 raise GitError(args, proc.returncode, output)
-            return cfg.base_branch
-        remote_ref = f"origin/{cfg.base_branch}"
-        if _ref_exists(cfg.project_root, remote_ref):
-            return remote_ref
-    return cfg.base_branch
+            return f"refs/heads/{cfg.base_branch}"
+    return base_ref(cfg.project_root, cfg.base_branch)
 
 
 def _is_worktree(path: Path) -> bool:
@@ -114,7 +145,7 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     if _ref_exists(root, f"refs/heads/{ticket.branch}"):
         git(root, "worktree", "add", str(path), ticket.branch)
     else:
-        remote_branch = f"origin/{ticket.branch}"
+        remote_branch = f"refs/remotes/origin/{ticket.branch}"
         if _has_remote(root):
             git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
         start = remote_branch if _ref_exists(root, remote_branch) else base_ref
@@ -222,8 +253,8 @@ def sync_with_base(cfg: Config, ticket: Ticket) -> tuple[bool, str]:
         "merge",
         "--no-edit",
         "-m",
-        f"chore: merge {base_ref} into {ticket.branch}",
-        base_ref,
+        f"chore: merge {short_ref(base_ref)} into {ticket.branch}",
+        resolve(worktree, base_ref),
         check=False,
     )
     output = proc.stdout + proc.stderr
@@ -291,3 +322,69 @@ def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = Non
         if name in ALWAYS_PROTECTED or (status[:1] != "A" and path_matches(name, cfg.protected)):
             hits.append(name)
     return sorted(set(hits))
+
+
+# Shared repository state an agent can reach from its worktree, and that forge relies on (E-1): refs that name or
+# could shadow the base, tags, other remotes, and the shared config. Forge never changes these during an attempt;
+# remote-tracking branches of tickets are left out because forge fetches them for other tickets concurrently.
+@dataclass(frozen=True)
+class RepoGuard:
+    refs: dict[str, str]
+    base: str | None
+    config: bytes | None
+
+
+def _guarded_refs(root: Path, base_branch: str) -> dict[str, str]:
+    patterns = ["refs/tags", "refs/remotes", f"refs/heads/{base_branch}", "refs/heads/origin", "refs/heads/refs"]
+    out = git(root, "for-each-ref", "--format=%(refname) %(objectname)", *patterns, check=False).stdout
+    refs = dict(line.split(" ", 1) for line in out.splitlines() if line)
+    return {name: sha for name, sha in refs.items() if not name.startswith("refs/remotes/origin/")}
+
+
+def _common_config(root: Path) -> Path | None:
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).stdout.strip()
+    return Path(common) / "config" if common else None
+
+
+def guard_repo(cfg: Config) -> RepoGuard:
+    root = cfg.project_root
+    base = f"refs/remotes/origin/{cfg.base_branch}"
+    current = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
+    config = _common_config(root)
+    saved = config.read_bytes() if config is not None and config.is_file() else None
+    return RepoGuard(_guarded_refs(root, cfg.base_branch), current, saved)
+
+
+def restore_repo(cfg: Config, before: RepoGuard) -> list[str]:
+    """Undo what an agent changed in the guarded state since `before` and name it (empty when nothing changed).
+    A moved `refs/remotes/origin/<base>` is fetched again; it counts as tampering only when the fetch disagrees."""
+    root, changed = cfg.project_root, []
+    after = _guarded_refs(root, cfg.base_branch)
+    for name in sorted(set(before.refs) | set(after)):
+        if before.refs.get(name) == after.get(name):
+            continue
+        changed.append(name)
+        if name in before.refs:
+            git(root, "update-ref", name, before.refs[name])
+        else:
+            git(root, "update-ref", "-d", name)
+    config = _common_config(root)
+    if config is not None and (config.read_bytes() if config.is_file() else None) != before.config:
+        changed.append(".git/config")
+        if before.config is None:
+            config.unlink(missing_ok=True)
+        else:
+            config.write_bytes(before.config)
+    base = f"refs/remotes/origin/{cfg.base_branch}"
+    left = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
+    if left != before.base:
+        try:
+            fetch_base(cfg)
+            fetched = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
+        except GitError:
+            fetched = None
+        if fetched != left:
+            changed.append(base)
+            if fetched is None:
+                git(root, "update-ref", base, before.base) if before.base else git(root, "update-ref", "-d", base)
+    return changed

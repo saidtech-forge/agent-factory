@@ -17,7 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from agent_factory import envlist, preflight, roles
+from agent_factory import envlist, gitops, preflight, roles
 from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Member, SkillRecord
@@ -440,13 +440,13 @@ def _attempt_slot(
     outcome, detail, attempt_id = "invalid", "", None
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
-    try:  # E-1: the role's variables and tools, from the base branch only (an invalid list starts nothing)
+    try:  # E-1: the role's variables and tools, from the base commit only (an invalid list starts nothing)
         policy = envlist.load(Path(cfg.project_root), cfg.base_branch).role(settings.runtime, role)
     except envlist.EnvListError as exc:
         return _refused(store, ticket, role, cycle, member, preflight.Refusal("env-list", str(exc)), False)
-    recorded["env_list_sha256"] = policy.sha256
+    recorded.update(env_list_blob=policy.blob, env_list_base=policy.base)
     while used[0] < max_attempts:
-        refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, cwd)
+        refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, cwd, policy)
         if refusal is not None:
             return _refused(store, ticket, role, cycle, member, refusal, classify)
         before = snapshots(watched)
@@ -460,6 +460,7 @@ def _attempt_slot(
         if delivery.skills:
             store.record_attempt_skills(attempt_id, delivery.rows())
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
+        guard = gitops.guard_repo(cfg)
         try:
             result = runtime.run(
                 prompt,
@@ -476,10 +477,16 @@ def _attempt_slot(
             cost_usd, cost_source = budget.attempt_cost(cfg, None, member)  # unknown usage: estimated or unpriced
             store.finish_attempt(attempt_id, None, "error", None, cost_usd=cost_usd, cost_source=cost_source)
             store.event(ticket.id, "attempt.error", {"attempt_id": attempt_id, "role": role, "error": repr(exc)})
+            gitops.restore_repo(cfg, guard)
             raise
         changed = changed_since(before, watched)
+        tampered = gitops.restore_repo(cfg, guard)
         failure = None
-        if changed:
+        if tampered:
+            # refs that name or could shadow the base, or the shared git config: undone, and the attempt fails
+            outcome, detail = "violation", f"agent changed shared git state (restored): {', '.join(tampered)}"
+            store.event(ticket.id, "git.tampered", {"role": role, "attempt_id": attempt_id, "changed": tampered})
+        elif changed:
             outcome, detail = "violation", f"read-only role changed {', '.join(changed)}"
         else:
             if classify:
