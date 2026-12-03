@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from agent_factory.gitops import hooks_off_env
+
 READ_ONLY = "read-only"
 WRITE = "write"
 CAPABILITIES = (READ_ONLY, WRITE)
@@ -447,7 +449,11 @@ class Adapter:
         model = model or self.overrides.get("model")
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
         inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
-        env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        env = {
+            **hooks_off_env(),  # E-2: the agent's own git commands run no hook either
+            **inv.env,
+            **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()},
+        }
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None
