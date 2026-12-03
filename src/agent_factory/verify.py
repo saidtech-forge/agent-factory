@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from agent_factory import envlist
 from agent_factory.config import CONFIG_RELPATH, Config, ConfigError, parse_config
-from agent_factory.gitops import changed_protected, ensure_worktree, fetch_base, git
+from agent_factory.gitops import changed_protected, ensure_worktree, fetch_base, git, short_ref
 from agent_factory.state import artifact_path
 
 if TYPE_CHECKING:
@@ -30,14 +30,22 @@ if TYPE_CHECKING:
 VERIFY_TIMEOUT_S = 1800
 
 
-def base_config(cfg: Config, base_ref: str | None = None) -> tuple[Config, str]:
-    """The config as committed on the base branch, and a description of where it came from."""
+def base_commit(cfg: Config, base_ref: str) -> str | None:
+    """The commit a fully qualified base ref names now, or None when it does not exist."""
+    found = git(cfg.project_root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}", check=False)
+    return found.stdout.strip() or None
+
+
+def base_config(cfg: Config, base_ref: str | None = None, base: str | None = None) -> tuple[Config, str]:
+    """The config as committed on the base branch, and a description of where it came from. It is read from the
+    commit `base` (resolved from `base_ref` when not given), never through a name a branch or tag could shadow."""
     base_ref = base_ref or fetch_base(cfg)
-    spec = f"{base_ref}:{CONFIG_RELPATH.as_posix()}"
-    proc = git(cfg.project_root, "show", spec, check=False)
-    if proc.returncode != 0:
-        return cfg, f"working-copy config ({spec} not found)"
-    return parse_config(cfg.project_root, proc.stdout, Path(spec)), spec
+    label = f"{short_ref(base_ref)}:{CONFIG_RELPATH.as_posix()}"
+    base = base or base_commit(cfg, base_ref)
+    proc = git(cfg.project_root, "show", f"{base}:{CONFIG_RELPATH.as_posix()}", check=False) if base else None
+    if proc is None or proc.returncode != 0:
+        return cfg, f"working-copy config ({label} not found)"
+    return parse_config(cfg.project_root, proc.stdout, Path(label)), label
 
 
 def git_bash() -> str | None:
@@ -143,13 +151,15 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
     lines: list[str] = []
     log: list[str] = []
     base_ref = fetch_base(cfg)
+    commit = base_commit(cfg, base_ref)  # resolved once: config, env list and protected paths all come from it
     try:
-        base, origin = base_config(cfg, base_ref)
+        base, origin = base_config(cfg, base_ref, commit)
     except ConfigError as exc:
         base, origin = None, str(exc.path)
         problems.append(f"base-branch config is invalid: {exc.message}")
     try:
-        listed = envlist.load(cfg.project_root, cfg.base_branch, ref=base_ref)
+        listed = envlist.load(cfg.project_root, cfg.base_branch, commit)
+        lines.append(f"Base commit: {commit or 'none'}; env list blob: {listed.blob}")
     except envlist.EnvListError as exc:
         base = None
         problems.append(f"base-branch env list is invalid: {exc}")
@@ -160,7 +170,9 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         if dirty:
             problems.append("the worktree has uncommitted changes or untracked files; commit or remove them first")
             log.append(f"$ git status --porcelain --untracked-files=all\n{dirty}\n")
-        protected = changed_protected(dataclasses.replace(cfg, protected=base.protected), ticket, base_ref=base_ref)
+        protected = changed_protected(
+            dataclasses.replace(cfg, protected=base.protected), ticket, base_ref=commit or base_ref
+        )
         if protected:
             problems.append(f"protected paths modified or deleted: {', '.join(protected)}")
         lines.append(f"Protected paths changed: {', '.join(protected) or 'none'}")

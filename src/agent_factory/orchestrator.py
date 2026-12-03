@@ -29,6 +29,7 @@ from agent_factory import agent, connectors, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
+from agent_factory.gitops import git_env
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -87,7 +88,9 @@ def issue_number(ticket: Any) -> int | None:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False, env=git_env(args)
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
     return proc.stdout.decode("utf-8", errors="replace").strip()
@@ -156,6 +159,11 @@ class Orchestrator:
             if preflight:
                 self.say("forge run: doctor preflight reported warnings (listed above); continuing")
                 self.main_store.event(None, "preflight.warn", {"doctor_exit": preflight})
+            try:  # E-1: agents' env lists are read from the base as fetched here, once per run
+                self.deps.gitops.fetch_base(self.cfg)
+            except self.deps.gitops.GitError as exc:
+                self.say(f"forge run: could not fetch the base branch; using the last fetched one ({exc})")
+                self.main_store.event(None, "base.fetch-failed", {"error": str(exc)[-500:]})
             for name in groups.clear_unavailable(self.cfg, self.main_store):
                 self.say(f"forge run: agent-group member {name} is available again")
             self.connector = connectors.load(self.cfg)
@@ -540,7 +548,7 @@ class Orchestrator:
             store.event(ticket.id, "tool-commit", {"cycle": cycle, "head": _git(worktree, "rev-parse", "HEAD")})
         if _git(worktree, "status", "--porcelain"):
             return self.needs_owner(store, ticket, "implementer reported READY but left uncommitted changes")
-        if _git(worktree, "rev-list", "--count", f"origin/{self.cfg.base_branch}..HEAD") == "0":
+        if _git(worktree, "rev-list", "--count", f"refs/remotes/origin/{self.cfg.base_branch}..HEAD") == "0":
             return self.needs_owner(store, ticket, "implementer reported READY without any commit")
         with self._repo_lock:
             self.deps.gitops.push_branch(self.cfg, ticket)

@@ -19,6 +19,7 @@ from typing import Any
 
 from agent_factory.config import DEFAULT_WEIGHT_TIMEOUTS, PROMPT_LAYOUTS
 from agent_factory.ext import vocab
+from agent_factory.gitops import git_env
 
 LIFECYCLE_ROLES = (
     "triager",
@@ -467,7 +468,9 @@ def cycle_nonce(state_dir: Path, ticket_id: str, cycle: int) -> str:
 
 def _git(cwd: Path, *args: str) -> str:
     try:
-        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False, env=git_env(args)
+        )
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
@@ -477,7 +480,7 @@ def change_summary(cfg: Any, ticket: Any) -> str:
     worktree = Path(ticket.worktree)
     if not (worktree / ".git").exists():
         return ""
-    base = f"origin/{cfg.base_branch}"
+    base = f"refs/remotes/origin/{cfg.base_branch}"
     log = _git(worktree, "log", "--oneline", "--no-decorate", f"{base}..HEAD")
     stat = _git(worktree, "diff", "--stat", f"{base}...HEAD")
     diff = _git(worktree, "diff", f"{base}...HEAD")
