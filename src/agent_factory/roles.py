@@ -329,6 +329,29 @@ def runtime_identity(cfg: Any, runtime: str) -> str:
     return str(runtime_cfg.get("kind") or runtime)
 
 
+# E-2 holds only for adapters that keep worktree settings, hooks, tool servers and instruction files out of the
+# agent: today only the Claude adapter (Codex, Hermes and OpenCode load their own project config and AGENTS.md).
+E2_CONTROLLED_KINDS = ("claude",)
+
+
+def uncontrolled_runtimes(cfg: Any) -> list[str]:
+    """Runtimes a role, the signer alternate or a group member runs on that E-2 does not control. Empty means
+    every agent forge can start takes its settings and instructions only from forge (`status --json` features)."""
+    from agent_factory.config import BUILTIN_ROLES
+
+    names = {role_settings(cfg, role).runtime for role in BUILTIN_ROLES}
+    names |= {str(signer_alternate(cfg)["runtime"])} if signer_alternate(cfg).get("runtime") else set()
+    names |= {m.runtime for group in (getattr(cfg, "groups", None) or {}).values() for m in group.members}
+    return sorted(name for name in names if not _e2_controlled(cfg, name))
+
+
+def _e2_controlled(cfg: Any, runtime: str) -> bool:
+    runtime_cfg = (getattr(cfg, "runtimes", None) or {}).get(runtime) or {}
+    if any(k in runtime_cfg for k in ("argv", "argv_read_only", "argv_write")):
+        return False  # a command template runs whatever CLI it names, with that CLI's own config loading
+    return str(runtime_cfg.get("kind") or runtime) in E2_CONTROLLED_KINDS
+
+
 def _same_agent(cfg: Any, one: RoleSettings, other: RoleSettings) -> bool:
     def identity(s: RoleSettings) -> tuple[str, str | None]:
         return runtime_identity(cfg, s.runtime), effective_model(cfg, s)
