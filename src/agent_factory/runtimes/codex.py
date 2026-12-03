@@ -103,6 +103,10 @@ def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
 class CodexRuntime(Adapter):
     name = "codex"
     binary = "codex"
+    env_names = {
+        "CODEX_HOME": "codex: where its config and sign-in live",
+        "OPENAI_API_KEY": "codex: model login by API key",
+    }
     # `input_tokens` includes `cached_input_tokens` (recorded: 86,994 input of which 64,000 cached), and
     # `output_tokens` includes `reasoning_output_tokens` (OpenAI usage convention).
     input_includes_cache = True
