@@ -17,7 +17,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from agent_factory import preflight, roles
+from agent_factory import envlist, preflight, roles
 from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Member, SkillRecord
@@ -440,6 +440,11 @@ def _attempt_slot(
     outcome, detail, attempt_id = "invalid", "", None
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
+    try:  # E-1: the role's variables and tools, from the base branch only (an invalid list starts nothing)
+        policy = envlist.load(Path(cfg.project_root), cfg.base_branch).role(settings.runtime, role)
+    except envlist.EnvListError as exc:
+        return _refused(store, ticket, role, cycle, member, preflight.Refusal("env-list", str(exc)), False)
+    recorded["env_list_sha256"] = policy.sha256
     while used[0] < max_attempts:
         refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, cwd)
         if refusal is not None:
@@ -457,7 +462,15 @@ def _attempt_slot(
         log_path = logs / f"{role}-c{cycle}-{attempt_id}.log"
         try:
             result = runtime.run(
-                prompt, cwd, capability, settings.model, settings.profile, settings.timeout_s, log_path, **skill_args
+                prompt,
+                cwd,
+                capability,
+                settings.model,
+                settings.profile,
+                settings.timeout_s,
+                log_path,
+                policy=policy,
+                **skill_args,
             )
         except Exception as exc:
             cost_usd, cost_source = budget.attempt_cost(cfg, None, member)  # unknown usage: estimated or unpriced
