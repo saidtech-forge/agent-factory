@@ -20,13 +20,13 @@ start and sign in (`Adapter.env_names`).
     env = { TEST_DATABASE_URL = "local test database of the integration tests" }
 
 A list may hold the runtime's own model login and local or test credentials, never a production, store or signing
-credential: names that look like one (`forbidden_reason`) make the list invalid. That check reads names only, so a
-production secret under an innocent name is not caught; the list's reviewers are.
+credential. The check is default-deny by name (`forbidden_reason`): a name that looks like any secret or production
+setting makes the list invalid unless it is a built-in runtime's own login variable or starts with `TEST_`, `LOCAL_`
+or `DEV_`. It reads names only, so a production secret under an innocent name is not caught; the list's reviewers are.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import tomllib
@@ -36,6 +36,7 @@ from pathlib import Path
 
 ENV_RELPATH = Path(".forge") / "env.toml"
 DEFAULTS_KEY = "defaults"
+ABSENT = "absent"
 
 # Variables the operating system and the tools under it need to start (Windows and POSIX names; a name the parent
 # does not have is simply not passed). No credentials: proxies and CA bundles, for example, must be listed.
@@ -94,30 +95,24 @@ GIT_ENV: dict[str, str] = {
 }
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# Production, store and signing credentials (by name). Whole words of the name, split at non-alphanumerics.
-_FORBIDDEN_WORDS = frozenset(
-    {
-        "PROD",
-        "PRODUCTION",
-        "LIVE",
-        "SIGNING",
-        "SIGN",
-        "CODESIGN",
-        "KEYSTORE",
-        "STORE",
-        "APPSTORE",
-        "CERTIFICATE",
-        "P12",
-        "PFX",
-        "PROVISIONING",
-        "DEPLOY",
-        "RELEASE",
-        "PUBLISH",
-    }
+# Default-deny for names that look like a secret or a production setting (substrings of the upper-cased name), whole
+# words for the ones that are common inside harmless names, and prefixes of signing, store, cloud and CI credentials.
+_SECRET_PARTS = ("TOKEN", "SECRET", "PASSWORD", "PASS", "KEY", "CREDENTIAL", "AUTH", "PRIVATE", "PROD")
+_SECRET_WORDS = frozenset(
+    {"PAT", "LIVE", "SIGNING", "SIGN", "CODESIGN", "STORE", "APPSTORE", "CERTIFICATE", "P12", "PFX", "PROVISIONING"}
+    | {"DEPLOY", "RELEASE", "PUBLISH"}
 )
-_FORBIDDEN_PREFIXES = (
-    "NPM_TOKEN",
-    "NODE_AUTH_TOKEN",
+_SECRET_PREFIXES = (
+    "CSC_",
+    "APPLE_",
+    "AWS_",
+    "KEYCHAIN",
+    "ANDROID_KEY",
+    "DOCKER_",
+    "CI_JOB_TOKEN",
+    "GL_TOKEN",
+    "NPM_",
+    "NODE_AUTH",
     "PYPI_",
     "TWINE_",
     "CARGO_REGISTRY_",
@@ -125,17 +120,19 @@ _FORBIDDEN_PREFIXES = (
     "NUGET_",
     "FASTLANE_",
     "MATCH_",
-    "EXPO_TOKEN",
+    "EXPO_",
     "APP_STORE_",
     "ASC_",
     "GOOGLE_PLAY_",
+    "GOOGLE_APPLICATION_",
     "SUPPLY_",
-    "GH_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_TOKEN",
+    "GH_",
+    "GITHUB_",
+    "GITLAB_",
     "GPG_",
     "COSIGN_",
 )
+_ALLOWED_PREFIXES = ("TEST_", "LOCAL_", "DEV_")
 
 
 class EnvListError(ValueError):
@@ -144,42 +141,57 @@ class EnvListError(ValueError):
 
 @dataclass(frozen=True)
 class RolePolicy:
-    """What one role on one runtime receives: the listed variables (name -> reason) and, when listed, its tools."""
+    """What one role on one runtime receives: the listed variables (name -> reason) and, when listed, its tools.
+    `blob` is the git blob id of the list it came from ("absent" without one), `base` the base commit it was read
+    from."""
 
     env: Mapping[str, str] = field(default_factory=dict)
     tools: tuple[str, ...] | None = None
-    sha256: str = ""
+    blob: str = ABSENT
+    base: str | None = None
 
 
 @dataclass(frozen=True)
 class EnvList:
-    sha256: str
+    blob: str
     source: str
     runtimes: Mapping[str, Mapping[str, RolePolicy]] = field(default_factory=dict)
     verify: Mapping[str, str] = field(default_factory=dict)
+    base: str | None = None
 
     def role(self, runtime: str, role: str) -> RolePolicy:
+        """The role's own entry over the runtime's defaults: variables are merged, tools intersected (a role's list
+        narrows the defaults' list, never widens it)."""
         entries = self.runtimes.get(runtime, {})
         shared, own = entries.get(DEFAULTS_KEY, RolePolicy()), entries.get(role, RolePolicy())
-        tools = own.tools if own.tools is not None else shared.tools
-        return RolePolicy({**shared.env, **own.env}, tools, self.sha256)
-
-    def names(self) -> set[str]:
-        """Every variable name the list passes anywhere."""
-        listed = {name for roles in self.runtimes.values() for policy in roles.values() for name in policy.env}
-        return listed | set(self.verify)
+        if own.tools is None or shared.tools is None:
+            tools = own.tools if own.tools is not None else shared.tools
+        else:
+            tools = tuple(t for t in own.tools if t in shared.tools)
+        return RolePolicy({**shared.env, **own.env}, tools, self.blob, self.base)
 
 
-def forbidden_reason(name: str) -> str | None:
+def model_logins() -> frozenset[str]:
+    """The built-in adapters' own start and sign-in variables, the only secret-looking names a runtime list may hold."""
+    from agent_factory.runtimes import BUILTINS
+
+    return frozenset(name.upper() for adapter in BUILTINS.values() for name in adapter.env_names)
+
+
+def forbidden_reason(name: str, logins: frozenset[str] = frozenset()) -> str | None:
     upper = name.upper()
-    if upper.startswith(_FORBIDDEN_PREFIXES):
-        return "a store, registry or platform publishing credential"
-    words = set(re.split(r"[^A-Z0-9]+", upper))
-    hit = sorted(words & _FORBIDDEN_WORDS)
-    return f"looks like a production, store or signing credential ({hit[0]})" if hit else None
+    if upper in logins or upper.startswith(_ALLOWED_PREFIXES):
+        return None
+    if upper.startswith(_SECRET_PREFIXES):
+        return "a signing, store, cloud, registry or platform credential"
+    part = next((p for p in _SECRET_PARTS if p in upper), None)
+    word = next(iter(sorted(set(re.split(r"[^A-Z0-9]+", upper)) & _SECRET_WORDS)), None)
+    if part or word:
+        return f"looks like a secret or production setting ({part or word})"
+    return None
 
 
-def _env_table(value: object, where: str) -> dict[str, str]:
+def _env_table(value: object, where: str, logins: frozenset[str]) -> dict[str, str]:
     if not isinstance(value, dict):
         raise EnvListError(f'{where}.env must be a table of NAME = "reason"')
     env: dict[str, str] = {}
@@ -188,14 +200,17 @@ def _env_table(value: object, where: str) -> dict[str, str]:
             raise EnvListError(f"{where}.env: {name!r} is not a variable name")
         if not isinstance(reason, str) or not reason.strip():
             raise EnvListError(f"{where}.env.{name}: give the reason it is passed")
-        forbidden = forbidden_reason(name)
+        forbidden = forbidden_reason(name, logins)
         if forbidden:
-            raise EnvListError(f"{where}.env.{name}: never passed to an agent: {forbidden}")
+            raise EnvListError(
+                f"{where}.env.{name}: never passed: {forbidden}; only a runtime's own model login or a TEST_, LOCAL_"
+                " or DEV_ name may look like a credential"
+            )
         env[name] = reason
     return env
 
 
-def _policy(value: object, where: str) -> RolePolicy:
+def _policy(value: object, where: str, logins: frozenset[str]) -> RolePolicy:
     if not isinstance(value, dict):
         raise EnvListError(f"[{where}] must be a table")
     unknown = sorted(set(value) - {"env", "tools"})
@@ -204,11 +219,10 @@ def _policy(value: object, where: str) -> RolePolicy:
     tools = value.get("tools")
     if tools is not None and (not isinstance(tools, list) or not all(isinstance(t, str) and t for t in tools)):
         raise EnvListError(f"{where}.tools must be a list of tool names")
-    return RolePolicy(_env_table(value.get("env", {}), where), tuple(tools) if tools is not None else None)
+    return RolePolicy(_env_table(value.get("env", {}), where, logins), tuple(tools) if tools is not None else None)
 
 
-def parse(text: str, source: str, roles: tuple[str, ...]) -> EnvList:
-    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+def parse(text: str, source: str, roles: tuple[str, ...], blob: str = ABSENT, base: str | None = None) -> EnvList:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -216,8 +230,10 @@ def parse(text: str, source: str, roles: tuple[str, ...]) -> EnvList:
     unknown = sorted(set(data) - {"version", "runtimes", "verify"})
     if unknown:
         raise EnvListError(f"{source}: unknown key(s) at the top level: {', '.join(unknown)}")
-    if data.get("version", 1) != 1:
+    version = data.get("version", 1)
+    if isinstance(version, bool) or version != 1:
         raise EnvListError(f"{source}: version must be 1")
+    logins = model_logins()
     runtimes: dict[str, dict[str, RolePolicy]] = {}
     tables = data.get("runtimes", {})
     if not isinstance(tables, dict):
@@ -228,36 +244,40 @@ def parse(text: str, source: str, roles: tuple[str, ...]) -> EnvList:
         for role, value in entries.items():
             if role != DEFAULTS_KEY and role not in roles:
                 raise EnvListError(f"{source}: [runtimes.{runtime}.{role}]: unknown role (known: {', '.join(roles)})")
-            runtimes.setdefault(runtime, {})[role] = _policy(value, f"runtimes.{runtime}.{role}")
+            runtimes.setdefault(runtime, {})[role] = _policy(value, f"runtimes.{runtime}.{role}", logins)
     verify = data.get("verify", {})
     if not isinstance(verify, dict) or sorted(set(verify) - {"env"}):
         raise EnvListError(f"{source}: [verify] may only hold env")
-    return EnvList(sha, source, runtimes, _env_table(verify.get("env", {}), "verify"))
+    return EnvList(blob, source, runtimes, _env_table(verify.get("env", {}), "verify", frozenset()), base)
 
 
-def base_ref(project_root: Path, base_branch: str) -> str:
-    """The base branch as last fetched (`origin/<base>`), else the local base branch. No fetch: callers that need a
-    fresh base (verify, worktree creation) fetch it themselves."""
-    from agent_factory.gitops import git
-
-    remote = f"origin/{base_branch}"
-    found = git(project_root, "rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}", check=False)
-    return remote if found.returncode == 0 else base_branch
-
-
-def load(project_root: Path, base_branch: str, ref: str | None = None) -> EnvList:
-    """The list as committed on the base branch (`ref` overrides the ref). A missing file means built-ins only."""
+def load(project_root: Path, base_branch: str, base: str | None = None) -> EnvList:
+    """The list as committed on the base branch. `base` is the base commit already resolved by the caller; without
+    it the last fetched base (`refs/remotes/origin/<base>`, else `refs/heads/<base>`, never a short name an agent
+    could shadow) is resolved here once. Everything is read from that commit. A missing file means built-ins only."""
     from agent_factory.config import BUILTIN_ROLES
-    from agent_factory.gitops import git
+    from agent_factory.gitops import base_ref, git
 
-    ref = ref or base_ref(project_root, base_branch)
-    spec = f"{ref}:{ENV_RELPATH.as_posix()}"
-    if git(project_root, "cat-file", "-e", spec, check=False).returncode != 0:
-        return EnvList(hashlib.sha256(b"").hexdigest(), f"{spec} (absent: built-in defaults only)")
-    shown = git(project_root, "show", spec, check=False)
+    if base is None:
+        found = git(
+            project_root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{base_ref(project_root, base_branch)}^{{commit}}",
+            check=False,
+        )
+        base = found.stdout.strip() or None
+    if base is None:
+        return EnvList(ABSENT, f"{base_branch} (no commit: built-in defaults only)")
+    spec = f"{base}:{ENV_RELPATH.as_posix()}"
+    blob = git(project_root, "rev-parse", "--verify", "--quiet", spec, check=False).stdout.strip()
+    if not blob:
+        return EnvList(ABSENT, f"{spec} (absent: built-in defaults only)", base=base)
+    shown = git(project_root, "cat-file", "blob", blob, check=False)
     if shown.returncode != 0:
         raise EnvListError(f"{spec}: cannot read: {shown.stderr.strip()}")
-    return parse(shown.stdout, spec, BUILTIN_ROLES)
+    return parse(shown.stdout, spec, BUILTIN_ROLES, blob, base)
 
 
 def pick(names: Mapping[str, str] | set[str] | list[str], parent: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -277,9 +297,10 @@ def verify_env(listed: EnvList | None) -> dict[str, str]:
     return pick({**SYSTEM_ENV, **GIT_ENV, **(listed.verify if listed else {})})
 
 
-def unlisted(listed: EnvList | None, runtime_names: set[str], parent: Mapping[str, str] | None = None) -> list[str]:
-    """Names in the parent environment that no process receives: for `forge doctor` (names only, never values)."""
+def unlisted(passed: set[str], parent: Mapping[str, str] | None = None) -> list[str]:
+    """Names in the parent environment outside `passed` (the names some process really receives) and the built-in
+    defaults: for `forge doctor` (names only, never values)."""
     parent = os.environ if parent is None else parent
     key = str.upper if os.name == "nt" else str
-    passed = {key(n) for n in {*SYSTEM_ENV, *GIT_ENV, *runtime_names, *(listed.names() if listed else set())}}
-    return sorted(name for name in parent if key(name) not in passed)
+    known = {key(n) for n in {*SYSTEM_ENV, *GIT_ENV, *passed}}
+    return sorted(name for name in parent if key(name) not in known)
