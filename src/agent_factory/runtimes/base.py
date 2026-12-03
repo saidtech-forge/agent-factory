@@ -3,6 +3,8 @@
 
 Every adapter turns (prompt, cwd, capability, model, profile) into one headless CLI invocation, runs it with a hard
 timeout that kills the whole process tree, and returns the agent's final message plus usage when the CLI reports it.
+The process starts from an empty environment: only the built-in defaults, the adapter's own `env_names` and the
+role's list in `.forge/env.toml` (see agent_factory.envlist) reach it.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from agent_factory import envlist
 
 READ_ONLY = "read-only"
 WRITE = "write"
@@ -55,6 +59,7 @@ class Runtime(Protocol):
         *,
         native_skills: Sequence[str] = (),
         skills_text: str | None = None,
+        policy: envlist.RolePolicy | None = None,
     ) -> AgentResult: ...
 
 
@@ -239,11 +244,12 @@ def run_process(
     stdin_path: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> ProcessOutcome:
-    """Run argv headless. stdout/stderr go to files (no pipe deadlocks); the tree is killed on timeout."""
+    """Run argv headless with exactly `env` (nothing is inherited). stdout/stderr go to files (no pipe deadlocks); the
+    tree is killed on timeout."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     out_file = log_path.with_name(log_path.name + ".stdout")
     err_file = log_path.with_name(log_path.name + ".stderr")
-    child_env = {**os.environ, "NO_COLOR": "1", **(env or {})}
+    child_env = {"NO_COLOR": "1", **(env or {})}
     kwargs: dict[str, Any] = {}
     if IS_WINDOWS:
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -353,6 +359,10 @@ class Adapter:
 
     name = ""
     binary = ""
+    # What the CLI needs to start and sign in, beyond the system defaults (name -> reason); see agent_factory.envlist.
+    env_names: dict[str, str] = {}
+    # True when the CLI can be limited to a role's tools; doctor reports the adapters that cannot.
+    restricts_tools = False
 
     def __init__(self, overrides: dict | None = None):
         self.overrides = dict(overrides or {})
@@ -360,6 +370,7 @@ class Adapter:
         # template may receive as {skills_file}. Set by run(); adapters are created per attempt (get_runtime).
         self.native_skills: tuple[str, ...] = ()
         self.skills_text: str | None = None
+        self.policy: envlist.RolePolicy | None = None
 
     # Token convention of the CLI's usage report (P1.3): does `input_tokens` already count the cached tokens, and is
     # reasoning part of `output_tokens`? None = unknown (command templates report whatever their parser finds).
@@ -403,6 +414,10 @@ class Adapter:
     def default_capability_args(self, capability: str) -> list[str]:
         raise NotImplementedError
 
+    def extra_args(self) -> list[str]:
+        """`[runtimes.<name>] extra_args`, appended after the adapter's own arguments."""
+        return [str(a) for a in self.overrides.get("extra_args", [])]
+
     def invocation(
         self,
         exe: str,
@@ -431,10 +446,11 @@ class Adapter:
         *,
         native_skills: Sequence[str] = (),
         skills_text: str | None = None,
+        policy: envlist.RolePolicy | None = None,
     ) -> AgentResult:
         if capability not in CAPABILITIES:
             raise ValueError(f"unknown capability {capability!r}")
-        self.native_skills, self.skills_text = tuple(native_skills), skills_text
+        self.native_skills, self.skills_text, self.policy = tuple(native_skills), skills_text, policy
         exe = self.executable(capability)
         if not exe:
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -446,8 +462,9 @@ class Adapter:
         prompt_path.write_text(prompt, encoding="utf-8", newline="\n")
         model = model or self.overrides.get("model")
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
-        inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
-        env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        inv.argv.extend(self.extra_args())
+        configured = {str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}
+        env = {**envlist.agent_env(self.env_names, policy), **inv.env, **configured}
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None
