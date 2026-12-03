@@ -76,6 +76,7 @@ def test_status_text_and_json(project, capsys):
     assert data["counts"] == {"plan": 1, "triage": 1}
     assert data["run_lock"] is None
     assert data["tickets"][0]["worktree"].endswith("T1")
+    assert "E-2" in data["features"], "callers check E-2 (controlled settings sources) at run time"
 
 
 def test_status_finds_the_project_from_a_subdirectory(project, monkeypatch, capsys):
