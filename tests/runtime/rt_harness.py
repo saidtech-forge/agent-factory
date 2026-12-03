@@ -57,8 +57,7 @@ def make_config(project: Path, scenario: dict, **overrides: Any) -> Any:
     check.write_text(CHECK_SCRIPT, encoding="utf-8")
     runtimes = {
         "fake": {
-            "argv": [sys.executable, str(FAKE_ROLE_AGENT), "{prompt_file}", "{cwd}"],
-            "env": {"FORGE_FAKE_SCENARIO": str(scenario_path)},
+            "argv": [sys.executable, str(FAKE_ROLE_AGENT), "{prompt_file}", "{cwd}", str(scenario_path)],
         }
     }
     fields: dict[str, Any] = {
