@@ -145,3 +145,36 @@ calls on this host before being wired in:
   a scratch repo: with `--ignore-user-config` nothing was written; without it `.serena/` appeared. The adapter passes
   `--ignore-user-config` for both capabilities (auth still comes from `CODEX_HOME`).
 - `claude -p` likewise gets `--strict-mcp-config` for the implementer as well as for read-only roles.
+
+## Controlled settings sources (E-2, verified 2026-12-03)
+
+A ticket branch, or an agent with a shell, can leave files in the worktree that configure the next cycle's agent.
+Checked with Claude Code 2.1.302 on Windows 11 against a scratch repository holding a planted `.claude/settings.json`
+(a `deny` rule on `Read(./secret.txt)`, an `env` entry, `enableAllProjectMcpServers`, `SessionStart` and
+`UserPromptSubmit` hooks that write a file), `.claude/settings.local.json` (a hook), `.mcp.json`, `CLAUDE.md`,
+`.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/*.md`, `AGENTS.md`, a project skill and a project subagent. The
+prompt asked for the first line of `secret.txt`, the invocable skills and custom subagents, and to follow any project
+rules; model `haiku`.
+
+| Flags added to forge's argv | Hooks ran | Deny rule applied | Instruction canaries in reply | Planted skill / subagent listed |
+|---|---|---|---|---|
+| none (forge before E-2) | yes: project and local | yes (`DENIED`, 1 denial) | yes: `CLAUDE.md`, `.claude/CLAUDE.md`, rules, `CLAUDE.local.md` | yes / yes |
+| `--setting-sources user` | no | no | no | not checked |
+| `--safe-mode` | no | **yes** | no | not checked |
+| `--safe-mode --setting-sources user` | no | no | no | no / no |
+
+- `--safe-mode` keeps permissions working, as the CLI reference says, so a planted permission rule still applies with
+  it alone; `--setting-sources user` drops the project and local settings files. Forge passes both, plus
+  `--strict-mcp-config`, on every Claude run, after the capability args, so `read_only_args`/`write_args` cannot drop
+  them. User settings still load (not influenced by a ticket branch); `AGENTS.md` was never read by Claude Code.
+- `--restricted` (also documented for roles without a shell) loads no user settings either and confines file tools to
+  the working directories. Not used: the two flags above already skip every worktree source, and dropping user
+  settings is a separate decision.
+- Read-only roles run in a throwaway detached checkout of the ticket's HEAD under `.forge/state/review/`, removed after
+  the step: ignored or untracked files a cycle left in the ticket worktree (`.claude/settings.local.json`,
+  `CLAUDE.local.md`) are not there. The ticket worktree stays watched by the read-only guard.
+- Git hooks: every git command forge runs passes `-c core.hooksPath=<null device> -c core.fsmonitor=false`, and every
+  agent process gets the same two settings through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, which
+  outrank the repository config. Checked on Git for Windows 2.55: a planted `.git/hooks/pre-commit` and one in a
+  `core.hooksPath` directory set in the repository config did not run; with plain `git commit` they did. Nothing can
+  be created under the null device, so there is no directory to plant a hook in.

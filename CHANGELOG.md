@@ -6,6 +6,21 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Settings, hooks and instructions never come from the ticket worktree (E-2)
+
+- Every Claude Code run gets `--safe-mode --setting-sources user --strict-mcp-config`, after the capability args, so
+  `read_only_args`/`write_args` cannot drop them: project and local settings files (permission rules, hooks, env),
+  `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules`, project skills and subagents in the worktree no
+  longer configure the agent. Verified with planted files against Claude Code 2.1.302 (docs/RUNTIMES-facts.md).
+- No git hook runs: forge's own git commands pass `-c core.hooksPath=<null device> -c core.fsmonitor=false`, and every
+  agent process gets the same settings through `GIT_CONFIG_COUNT`, so a hook planted in `.git/hooks` or in a
+  `core.hooksPath` directory on the branch (husky) does not run on forge's or the agent's commits, merges, checkouts
+  or pushes. The change summary for reviewers is built with `--no-ext-diff --no-textconv`.
+- Read-only roles (triager once a worktree exists, planner, reviewers, signer, council) run in a throwaway detached
+  checkout of the ticket's HEAD under `.forge/state/review/`, removed after the step; ignored or untracked files a
+  cycle left behind are not there. The ticket worktree stays watched by the read-only guard.
+- `forge status --json` reports `"features": ["E-2"]`, so a caller can check for this at run time.
+
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 
 - Every attempt is preflighted before budget is reserved or a runtime starts: for the implementer, a writable worktree
