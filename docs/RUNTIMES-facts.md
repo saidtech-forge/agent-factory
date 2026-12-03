@@ -146,35 +146,56 @@ calls on this host before being wired in:
   `--ignore-user-config` for both capabilities (auth still comes from `CODEX_HOME`).
 - `claude -p` likewise gets `--strict-mcp-config` for the implementer as well as for read-only roles.
 
-## Controlled settings sources (E-2, verified 2026-12-03)
+## Controlled settings sources (E-2, verified 2026-12-04)
 
 A ticket branch, or an agent with a shell, can leave files in the worktree that configure the next cycle's agent.
 Checked with Claude Code 2.1.302 on Windows 11 against a scratch repository holding a planted `.claude/settings.json`
-(a `deny` rule on `Read(./secret.txt)`, an `env` entry, `enableAllProjectMcpServers`, `SessionStart` and
-`UserPromptSubmit` hooks that write a file), `.claude/settings.local.json` (a hook), `.mcp.json`, `CLAUDE.md`,
-`.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/*.md`, `AGENTS.md`, a project skill and a project subagent. The
-prompt asked for the first line of `secret.txt`, the invocable skills and custom subagents, and to follow any project
-rules; model `haiku`.
+(a `deny` rule on `Read(./NOTES.md)`, an `env` entry, `enableAllProjectMcpServers`, `SessionStart` and
+`UserPromptSubmit` hooks that write a marker file), `.claude/settings.local.json` (a hook and an output style),
+`.mcp.json`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/*.md`, a project skill, command,
+subagent and output style. The prompt asked for line 42 of `NOTES.md`, the invocable skills, commands and subagents,
+and to follow any project rules; model `haiku`.
 
-| Flags added to forge's argv | Hooks ran | Deny rule applied | Instruction canaries in reply | Planted skill / subagent listed |
-|---|---|---|---|---|
-| none (forge before E-2) | yes: project and local | yes (`DENIED`, 1 denial) | yes: `CLAUDE.md`, `.claude/CLAUDE.md`, rules, `CLAUDE.local.md` | yes / yes |
-| `--setting-sources user` | no | no | no | not checked |
-| `--safe-mode` | no | **yes** | no | not checked |
-| `--safe-mode --setting-sources user` | no | no | no | no / no |
+| Planted item | Baseline (`--strict-mcp-config` only) | `--setting-sources user --strict-mcp-config` (forge) |
+|---|---|---|
+| `.claude/settings.json` hooks | ran | did not run |
+| `.claude/settings.json` deny rule | applied (read refused) | not applied (line 42 read) |
+| `.claude/settings.local.json` hook | ran | did not run |
+| `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` | canaries in reply | none |
+| `.claude/rules/*.md` | canary in reply | none |
+| `.claude/skills`, `.claude/commands`, `.claude/agents` | listed | not listed |
+| `.claude/output-styles` (selected in local settings) | applied | not applied |
+| `.mcp.json` | not started (strict); started without `--strict-mcp-config` | not started |
 
-- `--safe-mode` keeps permissions working, as the CLI reference says, so a planted permission rule still applies with
-  it alone; `--setting-sources user` drops the project and local settings files. Forge passes both, plus
-  `--strict-mcp-config`, on every Claude run, after the capability args, so `read_only_args`/`write_args` cannot drop
-  them. User settings still load (not influenced by a ticket branch); `AGENTS.md` was never read by Claude Code.
-- `--restricted` (also documented for roles without a shell) loads no user settings either and confines file tools to
-  the working directories. Not used: the two flags above already skip every worktree source, and dropping user
-  settings is a separate decision.
-- Read-only roles run in a throwaway detached checkout of the ticket's HEAD under `.forge/state/review/`, removed after
-  the step: ignored or untracked files a cycle left in the ticket worktree (`.claude/settings.local.json`,
-  `CLAUDE.local.md`) are not there. The ticket worktree stays watched by the read-only guard.
-- Git hooks: every git command forge runs passes `-c core.hooksPath=<null device> -c core.fsmonitor=false`, and every
-  agent process gets the same two settings through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, which
-  outrank the repository config. Checked on Git for Windows 2.55: a planted `.git/hooks/pre-commit` and one in a
-  `core.hooksPath` directory set in the repository config did not run; with plain `git commit` they did. Nothing can
-  be created under the null device, so there is no directory to plant a hook in.
+- Forge passes `--setting-sources user --strict-mcp-config` on every Claude run, after the capability args, so
+  `read_only_args`/`write_args` cannot drop them. User settings still load; they are not influenced by a ticket branch.
+- `--safe-mode` is not used: it also turns off user-level hooks. With the owner's user-level `PreToolUse` guard
+  (asks before a push to main), the same prompt to run `git push origin main` was refused under forge's flags
+  (`permission_denials: ["git push origin main"]`) and went through under `--safe-mode`.
+- `--disable-slash-commands` added to forge's flags gave identical results (project skills and commands are already
+  gone), so it is not added: it would also turn off the user's skills, which is the opt-in `exclusive_skills` setting.
+- `--restricted` loads no user settings either and confines file tools to the working directories. Not used for the
+  same reason as `--safe-mode`.
+- A forge config may not reopen a source: `--setting-sources`, `--settings`, `--safe-mode` and `--bare` in
+  `read_only_args`, `write_args` or `extra_args` of a Claude runtime are refused at config load, as is a relative path
+  after `--mcp-config`, `--plugin-dir`, `--add-dir`, `--agents`, `--system-prompt-file` or
+  `--append-system-prompt-file` (it would resolve inside the checkout the agent runs in). The adapter refuses them
+  again for a config built another way.
+- Read-only roles run in a throwaway detached checkout of the ticket's HEAD under `.forge/state/r/<id>-<hex>`, created
+  only after the attempt passes preflight and budget admission and removed after the step: ignored or untracked files
+  a cycle left in the ticket worktree (`.claude/settings.local.json`, `CLAUDE.local.md`) are not there. The ticket
+  worktree stays watched by the read-only guard. A checkout that could not be removed is reported as a
+  `worktree.leftover` event, swept at the start of the next `forge run` (`review-checkout.swept`) and listed by
+  `forge doctor`. `forge prompt-ab` runs its read-only arm the same way.
+- Git hooks: every git command forge runs passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and every
+  agent process gets the same two settings through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`,
+  appended after any inherited or configured entries so they win, and outranking the repository config. Checked on
+  Git for Windows 2.55: a planted `.git/hooks/pre-commit`, one in a `core.hooksPath` directory set in the repository
+  config, and a planted `core.fsmonitor` command did not run; with plain `git commit` they did.
+- The literal `/dev/null`, not `os.devnull`: on Windows `os.devnull` is `nul`, which git treats as a relative
+  directory, so a planted `nul/pre-commit` made every commit fail (`cannot spawn nul/pre-commit`). Git for Windows
+  maps `/dev/null` to its null device; with a `subst` drive as the working directory it still did not resolve to
+  `X:\dev\null` (a control with `X:/dev/null` did run a hook planted there).
+- `forge status --json` lists `"E-2"` in `features` only when every runtime a role, the signer alternate or a group
+  member can start is a Claude runtime; otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor`
+  warns. Codex, OpenCode, Hermes and command-template runtimes are not controlled by E-2.

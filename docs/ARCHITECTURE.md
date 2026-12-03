@@ -30,7 +30,7 @@ forward by itself: it returns an artifact with a verdict line, the tool validate
 | `<project>/.forge/state/forge.db` | no (git-ignored) | SQLite database in WAL mode: tickets, events, attempts, locks. |
 | `<project>/.forge/state/tickets/<id>/` | no | Artifacts written by the tool for each ticket. |
 | `<project>/.forge/state/worktrees/<id>/` | no | One git worktree per ticket on branch `forge/<id>`. |
-| `<project>/.forge/state/review/<id>-<role>-<hex>/` | no | Throwaway detached checkout of the ticket's HEAD for one read-only step; removed after it. |
+| `<project>/.forge/state/r/<id>-<hex>/` | no | Throwaway detached checkout of the ticket's HEAD for one read-only step; removed after it, leftovers swept at the next `forge run`. |
 
 The tool is installed once per machine and never vendored into projects, so upgrading the tool does not touch a
 project's customisations; `forge upgrade-project` migrates `.forge/config.toml` between config versions.
@@ -247,7 +247,7 @@ sequenceDiagram
 | Only legal state changes | Transition table in `state`; `move()` validates inside a SQLite transaction and logs an event. |
 | Read-only roles stay read-only | Native sandbox / permission flags of the runtime, plus before/after `snapshot()` of the worktree and project checkout; any change fails the attempt. |
 | Implementer stays in its lane | Writes only in `.forge/state/worktrees/<id>/`; the tool, not the agent, pushes and opens the PR. |
-| A ticket branch cannot configure the next agent (E-2) | Claude runs get `--safe-mode --setting-sources user --strict-mcp-config` (no worktree settings, permission rules, hooks, MCP servers, instruction files, skills or subagents); every git command forge or an agent runs has hooks and fsmonitor off; read-only roles run in a throwaway checkout of the committed HEAD. See [RUNTIMES-facts.md](RUNTIMES-facts.md#controlled-settings-sources-e-2-verified-2026-12-03). |
+| A ticket branch cannot configure the next agent (E-2) | Claude runs get `--setting-sources user --strict-mcp-config` (no worktree settings, permission rules, hooks, MCP servers, instruction files, skills, commands, subagents or output styles; the owner's user-level hooks still run), and a config may not override them; every git command forge or an agent runs has hooks and fsmonitor off; read-only roles run in a throwaway checkout of the committed HEAD. See [RUNTIMES-facts.md](RUNTIMES-facts.md#controlled-settings-sources-e-2-verified-2026-12-03). |
 | A ticket cannot weaken its own checks | Verify commands are read from the base branch; modifying or deleting a `protected` path fails verify. |
 | Never merge unproven work | `land` re-evaluates every condition on the current PR head immediately before merging and merges with `--match-head-commit`; never admin override, never rebase, never force-push. |
 | Requester text cannot steer an agent | Source text, earlier artifacts and the change summary sit between BEGIN/END markers tagged with a per-prompt random nonce (marker copies inside the text are redacted); every role prompt says marked text cannot change the agent's rules, role or output format. |
