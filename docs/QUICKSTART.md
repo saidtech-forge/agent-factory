@@ -80,7 +80,7 @@ data = ["reviewer-security"]
 runtime = "claude"
 model = "opus"
 
-[runtimes.codex]              # per-runtime overrides: binary, model, extra_args, env, read_only_args, write_args
+[runtimes.codex]              # per-runtime overrides: binary, model, extra_args, read_only_args, write_args
 model = "gpt-5-codex"
 ```
 
