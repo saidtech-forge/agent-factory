@@ -414,10 +414,6 @@ class Adapter:
     def default_capability_args(self, capability: str) -> list[str]:
         raise NotImplementedError
 
-    def extra_args(self) -> list[str]:
-        """`[runtimes.<name>] extra_args`, appended after the adapter's own arguments."""
-        return [str(a) for a in self.overrides.get("extra_args", [])]
-
     def invocation(
         self,
         exe: str,
@@ -462,9 +458,8 @@ class Adapter:
         prompt_path.write_text(prompt, encoding="utf-8", newline="\n")
         model = model or self.overrides.get("model")
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
-        inv.argv.extend(self.extra_args())
-        configured = {str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}
-        env = {**envlist.agent_env(self.env_names, policy), **inv.env, **configured}
+        inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
+        env = {**envlist.agent_env(self.env_names, policy), **inv.env}
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None

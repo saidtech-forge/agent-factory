@@ -9,8 +9,8 @@ from agent_factory.runtimes.base import READ_ONLY, WRITE, Adapter, Invocation, P
 
 # Every run gets `--tools` (the built-in tools that exist at all): the capability's set below, narrowed by the role's
 # `tools` in .forge/env.toml, never widened. Removing tools is what actually holds: an allow-list alone was bypassed
-# on this host by user-level settings, see docs/RUNTIMES-facts.md. `--tools` in configured args (capability args,
-# extra_args) is dropped.
+# on this host by user-level settings, see docs/RUNTIMES-facts.md. Config may not name tool flags (config.TOOL_FLAGS);
+# forge passes `--tools=<list>` (the `=` form: the option is variadic, so a following bare word would join the list).
 READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
 WRITE_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Bash")
 READ_ONLY_ARGS = [
@@ -29,20 +29,6 @@ WRITE_ARGS = [
     ",".join(WRITE_TOOLS),
     "--strict-mcp-config",
 ]
-
-
-def without_tools(args: list[str]) -> list[str]:
-    """`args` without any `--tools <list>` or `--tools=<list>`: the role's list is the only one passed."""
-    out: list[str] = []
-    skip = False
-    for arg in args:
-        if skip:
-            skip = False
-        elif arg == "--tools":
-            skip = True
-        elif not arg.startswith("--tools="):
-            out.append(arg)
-    return out
 
 
 def parse_result_json(stdout: str) -> dict | None:
@@ -86,12 +72,9 @@ class ClaudeRuntime(Adapter):
     def default_capability_args(self, capability: str) -> list[str]:
         return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)
 
-    def extra_args(self) -> list[str]:
-        return without_tools(super().extra_args())
-
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         argv = [exe, "-p", "--output-format", "json", "--no-session-persistence"]
-        argv += [*without_tools(self.capability_args(capability)), "--tools", ",".join(self.tools(capability))]
+        argv += [*self.capability_args(capability), f"--tools={','.join(self.tools(capability))}"]
         if model:
             argv += ["--model", model]
         if capability == WRITE and self.overrides.get("exclusive_skills"):

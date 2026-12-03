@@ -16,7 +16,8 @@ Schema (every table and key is optional unless noted):
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
     [roles.weight_timeouts]  light|standard|heavy = <seconds>  (fast-fail cap for read-only steps; 0 = none)
     [preflight] enabled = true; tools = ["..."]; lock_wait_seconds = 5  (checks before every paid attempt, P1.1)
-    [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
+    [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, ... (see RUNTIME_*_KEYS); agent
+                       environment variables are listed in `.forge/env.toml` instead (agent_factory.envlist)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
     [prompts]   layout = "persona-first" | "shared-prefix"  (prompt order, design 7.3.3; owner decision W8)
     [roles.<role>]     group = "<group>"   (instead of runtime/model/profile; see agent_factory.ext.settings)
@@ -220,9 +221,19 @@ RUNTIME_BOOL_KEYS = frozenset({"native_skills", "exclusive_skills"})
 RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
 
 
+# Tool selection belongs to forge (E-1): `--tools` gets each role's list, so configured arguments may not name tools.
+TOOL_FLAGS = ("--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools")
+TOOL_ARG_KEYS = ("read_only_args", "write_args", "extra_args")
+
+
 def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> None:
     where = f"runtimes.{name}"
-    allowed = RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | RUNTIME_BOOL_KEYS | {"env"}
+    if "env" in overrides:
+        raise reader.fail(
+            f"[{where}] env is not supported: list each variable, with its reason, per runtime and role in"
+            " .forge/env.toml on the base branch"
+        )
+    allowed = RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | RUNTIME_BOOL_KEYS
     reader.only_keys(overrides, set(allowed), f"[{where}]")
     for key in overrides:
         if key in RUNTIME_STRING_KEYS:
@@ -233,9 +244,13 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
             reader.integer(overrides, key, where, 1, 1)
         elif key in RUNTIME_BOOL_KEYS:
             reader.boolean(overrides, key, where, False)
-    env = overrides.get("env", {})
-    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
-        raise reader.fail(f"{where}.env must be a table of strings")
+    for key in TOOL_ARG_KEYS:
+        flagged = [a for a in overrides.get(key, []) if a.split("=", 1)[0] in TOOL_FLAGS]
+        if flagged:
+            raise reader.fail(
+                f"{where}.{key}: {flagged[0].split('=', 1)[0]} is set by forge from each role's tools in"
+                " .forge/env.toml; remove it here"
+            )
     if overrides.get("commit") not in (None, "agent", "tool"):
         raise reader.fail(f'{where}.commit must be "agent" or "tool"')
     kind = overrides.get("kind")
