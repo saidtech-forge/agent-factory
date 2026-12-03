@@ -102,8 +102,10 @@ Every diagram is generated or status-annotated from one file,
 | `command` | your own argv template with `{prompt_file}`, `{cwd}`, `{model}`, `{output_file}` | custom tools | pending verification |
 
 Only the implementer may modify files, and only in its own worktree. Every other role is read-only, enforced by the
-runtime's own sandbox where it has one and by a before/after git snapshot check in all cases. Verified flags per CLI
-are kept in [docs/RUNTIMES.md](docs/RUNTIMES.md).
+runtime's own sandbox where it has one and by a before/after git snapshot check in all cases. Every agent and verify
+process starts from an empty environment and receives only the variables `.forge/env.toml` on the base branch lists
+for it; Claude Code roles also get only their listed tools. Verified flags per CLI are kept in
+[docs/RUNTIMES.md](docs/RUNTIMES.md).
 
 ## Documentation
 
