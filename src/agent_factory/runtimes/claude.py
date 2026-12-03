@@ -27,6 +27,11 @@ WRITE_ARGS = [
     "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
     "--strict-mcp-config",
 ]
+# E-2, on every run and not replaceable by read_only_args/write_args: nothing in the worktree configures the agent.
+# `--setting-sources user` skips the project and local settings files (`.claude/settings*.json`: permission rules,
+# hooks, env); `--safe-mode` skips CLAUDE.md and rules files, skills, subagents, commands, hooks and MCP servers.
+# Verified with planted files on 2.1.302, see docs/RUNTIMES-facts.md.
+CONTROLLED_SOURCES_ARGS = ["--safe-mode", "--setting-sources", "user", "--strict-mcp-config"]
 
 
 def parse_result_json(stdout: str) -> dict | None:
@@ -60,6 +65,7 @@ class ClaudeRuntime(Adapter):
 
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         argv = [exe, "-p", "--output-format", "json", "--no-session-persistence", *self.capability_args(capability)]
+        argv += [arg for arg in CONTROLLED_SOURCES_ARGS if arg != "--strict-mcp-config" or arg not in argv]
         if model:
             argv += ["--model", model]
         if capability == WRITE and self.overrides.get("exclusive_skills"):
