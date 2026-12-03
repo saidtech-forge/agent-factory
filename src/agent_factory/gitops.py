@@ -240,6 +240,11 @@ def push_branch(cfg: Config, ticket: Ticket) -> None:
     git(Path(ticket.worktree), "push", "--porcelain", "origin", f"HEAD:refs/heads/{ticket.branch}")
 
 
+# Paths no ticket may add, modify or delete, whatever `[verify] protected` says: the agents' environment and tool
+# lists (E-1) are read from the base branch, and a branch must not be able to land a change to them.
+ALWAYS_PROTECTED = (".forge/env.toml",)
+
+
 @lru_cache(maxsize=256)
 def _glob_regex(pattern: str) -> re.Pattern[str]:
     pattern = pattern.strip().lstrip("/")
@@ -273,10 +278,9 @@ def path_matches(path: str, patterns: list[str]) -> bool:
 
 
 def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = None) -> list[str]:
-    """Protected paths that the ticket modified or deleted relative to the base (added files are allowed).
-    Committed and uncommitted changes to tracked files both count. Pass `base_ref` to skip the fetch."""
-    if not cfg.protected:
-        return []
+    """Protected paths that the ticket modified or deleted relative to the base (added files are allowed), plus any
+    change to an `ALWAYS_PROTECTED` path, additions included. Committed and uncommitted changes to tracked files both
+    count. Pass `base_ref` to skip the fetch."""
     worktree = ensure_worktree(cfg, ticket)
     base_ref = base_ref or fetch_base(cfg)
     merge_base = git(worktree, "merge-base", base_ref, "HEAD").stdout.strip()
@@ -284,6 +288,6 @@ def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = Non
     parts = [part for part in raw.split("\0") if part]
     hits = []
     for status, name in zip(parts[0::2], parts[1::2], strict=False):
-        if status[:1] != "A" and path_matches(name, cfg.protected):
+        if name in ALWAYS_PROTECTED or (status[:1] != "A" and path_matches(name, cfg.protected)):
             hits.append(name)
     return sorted(set(hits))
