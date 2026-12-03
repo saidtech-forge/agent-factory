@@ -108,7 +108,8 @@ def test_run_role_records_identical_argv_with_and_without_the_new_parameters(cla
     assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1, skills=[]) == ("ok", "PASS")
     first, *others = calls()
     for other in others:
-        assert other["argv"] == first["argv"] and other["cwd"] == first["cwd"]
+        # each step gets its own throwaway review checkout (E-2), in the same place
+        assert other["argv"] == first["argv"] and Path(other["cwd"]).parent == Path(first["cwd"]).parent
         assert _without_nonce(other["stdin"]) == _without_nonce(first["stdin"])
     assert all(a["member"] is None and a["group_name"] is None for a in store.attempts(ticket.id))
 

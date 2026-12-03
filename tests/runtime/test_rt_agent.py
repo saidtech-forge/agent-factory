@@ -52,7 +52,9 @@ def test_ok_writes_artifact_and_records_attempt(setup):
     assert artifact.read_text(encoding="utf-8") == "VERDICT: PASS\n\nLooks right.\n"
     attempts = store.attempts(ticket.id)
     assert [(a["role"], a["runtime"], a["outcome"]) for a in attempts] == [("reviewer-correctness", "fake", "ok")]
-    assert Path(calls()[0]["cwd"]) == Path(ticket.worktree)
+    review = Path(calls()[0]["cwd"])
+    assert review.parent == Path(store.state_dir) / "review", "a read-only role runs in a throwaway checkout (E-2)"
+    assert not review.exists()
     assert "attempt.ok" in kinds(store, ticket.id)
 
 
@@ -112,7 +114,8 @@ def test_read_only_violation_is_detected_and_not_retried(setup):
     build, _ = setup
     cfg, store, ticket = build(mode="write")
     outcome, reason = agent.run_role(cfg, store, ticket, "reviewer-security", 1)
-    assert outcome == "violation" and str(ticket.worktree) in reason
+    # the fake writes into its cwd: the role's throwaway review checkout (E-2)
+    assert outcome == "violation" and str(Path(store.state_dir) / "review" / "T1-reviewer-security-") in reason
     assert [a["outcome"] for a in store.attempts(ticket.id)] == ["violation"]
     assert not (Path(store.artifact_dir(ticket.id)) / "review-1-security.md").exists()
 
