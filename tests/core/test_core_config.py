@@ -185,7 +185,6 @@ profile = "solution-architect"
 [runtimes.codex]
 model = "gpt-5-codex"
 extra_args = ["-c", "model_reasoning_effort=high"]
-env = { CODEX_HOME = "C:/codex" }
 
 [runtimes.hermes]
 prompt_via = "file"
@@ -205,7 +204,7 @@ def test_role_defaults_panel_alternate_and_runtime_overrides_are_accepted(tmp_pa
     assert cfg.review_panel == {"low": ["reviewer-correctness", "reviewer-tests"], "security": ["reviewer-security"]}
     assert cfg.signer_alternate == {"runtime": "hermes", "model": None, "profile": "solution-architect"}
     assert "alternate" not in cfg.roles["signer"] and "defaults" not in cfg.roles and "panel" not in cfg.roles
-    assert cfg.runtimes["codex"]["env"] == {"CODEX_HOME": "C:/codex"}
+    assert cfg.runtimes["codex"]["extra_args"] == ["-c", "model_reasoning_effort=high"]
     assert cfg.runtimes["hermes"]["max_turns"] == 50
 
 
@@ -224,7 +223,11 @@ def test_role_defaults_panel_alternate_and_runtime_overrides_are_accepted(tmp_pa
         ('[roles.signer.alternate]\nruntime = "claude"\ntimeout = 3\n', "unknown key(s) in [roles.signer.alternate]"),
         ('[runtimes.codex]\nmodle = "x"\n', "unknown key(s) in [runtimes.codex]: modle"),
         ('[runtimes.codex]\nextra_args = "-v"\n', "runtimes.codex.extra_args must be a list"),
-        ("[runtimes.codex]\nenv = { A = 1 }\n", "runtimes.codex.env must be a table of strings"),
+        ('[runtimes.codex]\nenv = { A = "1" }\n', "[runtimes.codex] env is not supported"),
+        ('[runtimes.claude]\nwrite_args = ["--tools", "Bash"]\n', "write_args: --tools is set by forge"),
+        ('[runtimes.claude]\nextra_args = ["--tools=Bash"]\n', "runtimes.claude.extra_args: --tools is set by forge"),
+        ('[runtimes.claude]\nread_only_args = ["--allowedTools", "Bash"]\n', "--allowedTools is set by forge"),
+        ('[runtimes.claude]\nextra_args = ["--disallowedTools=Read"]\n', "--disallowedTools is set by forge"),
         ('[runtimes.x]\nkind = "telepathy"\n', "runtimes.x.kind must be one of"),
         ('[runtimes.x]\nkind = "command"\n', "needs argv"),
         ("[runtimes.hermes]\nmax_turns = 0\n", "runtimes.hermes.max_turns must be >= 1"),
