@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 """Fake agent CLI for adapter tests. Behaviour comes from environment variables:
 
-FAKE_AGENT_DIR     directory where each invocation is recorded as calls.jsonl (argv, cwd, stdin)
+FAKE_AGENT_DIR     directory where each invocation is recorded as calls.jsonl (argv, cwd, stdin, env names)
 FAKE_AGENT_FLAVOR  claude | codex | hermes | opencode | plain  (output format to imitate)
 FAKE_AGENT_REPLY   final message to return (default "VERDICT: PASS\n\nok")
 FAKE_AGENT_MODE    reply | sleep | write | bad-then-good | fail
@@ -33,7 +33,8 @@ if "--version" in argv:
 
 stdin_text = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read().decode("utf-8")
 with (record_dir / "calls.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin_text}) + "\n")
+    record = {"argv": argv, "cwd": os.getcwd(), "stdin": stdin_text, "env_names": sorted(os.environ)}
+    fh.write(json.dumps(record) + "\n")
 calls = sum(1 for _ in (record_dir / "calls.jsonl").open(encoding="utf-8"))
 
 if mode == "sleep":
