@@ -44,9 +44,16 @@ Agent processes do not inherit forge's environment. Each starts from empty and r
    `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`; codex `CODEX_HOME`, `OPENAI_API_KEY`; hermes
    `HERMES_HOME`; opencode `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`; command templates nothing);
 3. the variables `.forge/env.toml` lists for its runtime and role, each with a reason;
-4. `[runtimes.<name>] env` values from config, and `NO_COLOR=1`.
+4. `NO_COLOR=1`.
 
-A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list.
+A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list;
+forge's own git commands in ticket worktrees get 1 only, except `fetch`, `push`, `pull`, `clone` and `ls-remote`.
+`[runtimes.<name>] env` in config is not accepted.
+
+The list is read from the base commit: `refs/remotes/origin/<base>` (else `refs/heads/<base>`) resolved once per
+attempt and per verify run. Each attempt records the list's git blob id (`env_list_blob`, `absent` without a file) and
+that commit (`env_list_base`). An agent that changes tags, remote-tracking refs, branches named like the base or the
+shared `.git/config` has the change undone and its attempt fails (`git.tampered`).
 
 ```toml
 # .forge/env.toml, read from the base branch only; no ticket may add, modify or delete it
@@ -64,11 +71,16 @@ env = { TEST_DATABASE_URL = "local test database of the integration tests" }
 ```
 
 A list may hold the runtime's own model login and local or test credentials, never a production, store or signing
-credential: a name such as `PROD_DATABASE_URL`, `ANDROID_KEYSTORE_PASSWORD`, `NPM_TOKEN` or `GITHUB_TOKEN` makes the
-list invalid, and an invalid list refuses every attempt and fails verify. The check reads names, not values.
+credential. The check is default-deny by name: a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASS`, `KEY`,
+`CREDENTIAL`, `AUTH`, `PRIVATE` or `PROD`, the word `PAT`, or starting with a signing, store, cloud or registry prefix
+(`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`, `DOCKER_`, `CI_JOB_TOKEN`, `GL_TOKEN`, `NPM_`, `GITHUB_`,
+`GOOGLE_APPLICATION_`, ...) makes the list invalid. The exceptions are the runtime's own login variables (item 2,
+under that runtime only) and names starting `TEST_`, `LOCAL_` or `DEV_`. An invalid list refuses every attempt and
+fails verify. The check reads names, not values.
 
-Tools: Claude Code gets `--tools` on every run, the capability's set (`Read,Grep,Glob` read-only;
-`Read,Grep,Glob,Edit,Write,NotebookEdit,Bash` write) narrowed by the role's `tools`, never widened. Codex, Hermes,
+Tools: Claude Code gets `--tools=<list>` on every run, the capability's set (`Read,Grep,Glob` read-only;
+`Read,Grep,Glob,Edit,Write,NotebookEdit,Bash` write) narrowed by the role's `tools` (and the runtime's `defaults`
+`tools`), never widened. Tool flags in configured args fail config load. Codex, Hermes,
 OpenCode and command templates have no per-tool switch; `forge doctor` says so (`tools <name>`), and read-only roles
 on them rely on the CLI's sandbox and forge's snapshot check. `forge doctor` also lists, by name only, the variables of
 its environment that reach no agent or verify command: check it when a build or verify command starts failing after

@@ -107,6 +107,10 @@ process starts from an empty environment and receives only the variables `.forge
 for it; Claude Code roles also get only their listed tools. Verified flags per CLI are kept in
 [docs/RUNTIMES.md](docs/RUNTIMES.md).
 
+Upgrading: agents and verify commands no longer see `JAVA_HOME`, `ANDROID_HOME`, `VIRTUAL_ENV`, `NODE_OPTIONS`,
+proxies or CA bundles unless `.forge/env.toml` lists them, and `[runtimes.<name>] env` is no longer accepted. `forge
+doctor` shows what is held back under `env not passed`.
+
 ## Documentation
 
 | Document | For |

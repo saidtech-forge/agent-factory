@@ -11,21 +11,41 @@ list the merged pull requests of each release.
 - Every agent process starts from an empty environment. It receives only the operating system's own variables, git's
   identity and config variables, what its runtime needs to start and sign in (for Claude Code `CLAUDE_CONFIG_DIR`,
   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`), and the variables its runtime and
-  role list in `.forge/env.toml`, each with a reason. `[runtimes.<name>] env` values still apply.
+  role list in `.forge/env.toml`, each with a reason. The sign-in probe of preflight uses the same environment.
+- **Breaking:** `[runtimes.<name>] env` is removed; config with it fails to load and points to `.forge/env.toml`.
 - Verify commands also start from empty and get only the `[verify]` list of the same file, never an agent's list.
-- `.forge/env.toml` is read from the base branch only, so a ticket branch that edits it changes nothing for that
+  Forge's own git commands in ticket worktrees get the same built-in defaults; only `fetch`, `push`, `pull`,
+  `clone` and `ls-remote` keep forge's environment, for credentials and proxies.
+- `.forge/env.toml` is read from the base commit only, so a ticket branch that edits it changes nothing for that
   ticket. Adding, modifying or deleting it fails verify, whatever `[verify] protected` says (additions included).
-- A listed name that looks like a production, store or signing credential (`PROD_*`, `*_KEYSTORE_*`, `NPM_TOKEN`,
-  `GITHUB_TOKEN`, ...) makes the list invalid; an invalid list on the base refuses every attempt (`preflight.failed`,
-  check `env-list`) and fails verify. The check reads names only.
-- Claude Code runs always get `--tools`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
+- The base is always a fully qualified ref (`refs/remotes/origin/<base>`, else `refs/heads/<base>`), resolved to a
+  commit once per attempt and once per verify run; the list, the base config and the protected-path diff are read
+  from that commit. A branch or tag named `origin/<base>` cannot shadow it. `forge run` fetches the base once per run.
+- Each agent attempt snapshots tags, remote-tracking refs, base-named branches and the shared `.git/config`. If the
+  agent changed them, forge restores them (a moved `refs/remotes/origin/<base>` is fetched again) and fails the
+  attempt as a `violation` with a `git.tampered` event.
+- The name check is default-deny: a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASS`, `KEY`, `CREDENTIAL`,
+  `AUTH`, `PRIVATE` or `PROD`, the word `PAT`, or starting with a signing, store, cloud or registry prefix (`CSC_`,
+  `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`, `DOCKER_`, `CI_JOB_TOKEN`, `GL_TOKEN`, `NPM_`, `GITHUB_`, ...) makes the
+  list invalid, except a runtime's own model login under that runtime and names starting `TEST_`, `LOCAL_` or `DEV_`.
+  An invalid list on the base refuses every attempt (`preflight.failed`, check `env-list`) and fails verify. The
+  check reads names only. `version` must be the integer 1.
+- Claude Code runs always get `--tools=<list>`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
   NotebookEdit,Bash` for the implementer (it had only an `--allowedTools` permission list before), narrowed by the
-  role's `tools` list, never widened. `--tools` in configured `read_only_args`/`write_args` is dropped.
-- The `attempt-start` event records `env_list_sha256`, the hash of the list the attempt ran under.
+  role's `tools` list, never widened; a role's list also narrows the runtime's `defaults` list. `--tools`,
+  `--allowedTools` and `--disallowedTools` in configured `read_only_args`, `write_args` or `extra_args` fail config
+  load.
+- The `attempt-start` event records `env_list_blob` (the git blob id of `.forge/env.toml` at the base commit, or
+  `absent`) and `env_list_base` (that commit); the verify report names both.
 - `forge status --json` has `"features": ["E-1"]`, so a caller can check at run time that this build has it.
 - `forge doctor` reports the list (`env list`, FAIL when invalid), per used runtime whether it can restrict tools
   (`tools <name>`; codex, hermes, opencode and command templates cannot), and the names of the variables in its own
-  environment that reach no agent or verify command (`env not passed`, names only, never values).
+  environment that reach no agent or verify command (`env not passed`, names only, never values), counted from the
+  effective lists of the configured runtimes and roles. It warns about runtimes the list names that no role uses.
+- **Upgrade note:** verify commands and agents no longer see `JAVA_HOME`, `ANDROID_HOME`, `VIRTUAL_ENV`,
+  `NODE_OPTIONS`, proxies (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or CA bundles (`SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) unless `.forge/env.toml` lists them. Run `forge doctor`: `env not
+  passed` names every variable that is now held back.
 
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 
