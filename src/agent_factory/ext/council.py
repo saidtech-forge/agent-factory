@@ -216,10 +216,11 @@ def _personas_dir(council: CouncilSettings | None) -> str:
 
 
 def base_commit(cfg: Any) -> str | None:
-    """The commit project personas are read from: `origin/<base>`, else the local `<base>` branch."""
+    """The commit project personas are read from: `origin/<base>`, else the local `<base>` branch (fully qualified
+    refs, so a branch or tag named `origin/<base>` cannot shadow them)."""
     from agent_factory.gitops import git
 
-    for ref in (f"origin/{cfg.base_branch}", cfg.base_branch):
+    for ref in (f"refs/remotes/origin/{cfg.base_branch}", f"refs/heads/{cfg.base_branch}"):
         try:
             proc = git(Path(cfg.project_root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
         except OSError:
