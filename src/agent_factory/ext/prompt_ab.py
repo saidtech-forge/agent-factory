@@ -36,7 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import roles
+from agent_factory import envlist, roles
 
 FIELDS = (
     "ticket",
@@ -461,7 +461,8 @@ def run_case(
         states = {path: checkout_state(path) for path in watched}
         before = agent.snapshots(watched)
         started = time.perf_counter()
-        result = runtime.run(prompt, worktree, READ_ONLY, model, profile, timeout_s, log_path)
+        policy = envlist.load(Path(cfg.project_root), cfg.base_branch).role(runtime.name, call.role)
+        result = runtime.run(prompt, worktree, READ_ONLY, model, profile, timeout_s, log_path, policy=policy)
         latency = time.perf_counter() - started
         context = {"persona": call.seat} if call.role == "council" else None
         changed = agent.changed_since(before, watched)
