@@ -47,8 +47,8 @@ Agent processes do not inherit forge's environment. Each starts from empty and r
 4. `NO_COLOR=1`.
 
 A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list.
-Forge's own git commands get 1 plus `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null` (they read real
-objects and history only); network commands add the ssh agent, askpass, Git Credential Manager, proxy, CA bundle and
+Forge's own git commands get 1 plus `GIT_NO_REPLACE_OBJECTS=1`, `GIT_GRAFT_FILE=/dev/null` and
+`-c core.commitGraph=false` (they read real objects and history only); network commands, and forge's `gh` calls, add the ssh agent, askpass, Git Credential Manager, proxy, CA bundle and
 `gh` credential-helper variables, nothing else. `[runtimes.<name>] env` in config is not accepted.
 
 The list is read from the base commit: `refs/remotes/origin/<base>` (else `refs/heads/<base>`) resolved once per
@@ -56,9 +56,11 @@ attempt and per verify run. Each attempt records the list's git blob id (`env_li
 that commit (`env_list_base`).
 
 Shared git state (`agent_factory.gitguard`) is recorded at `forge run` start and checked after every agent attempt,
-after every verify run and before every network git command: config (shared, per worktree, global), hooks,
-`info/attributes`, `info/grafts`, `objects/info/alternates`, `refs/replace/*`, the remote-tracking base ref, refs
-named like the base and each worktree's `.git` link. A change is never put back; the run pauses (`git.tampered`,
+after every verify run, and before and after every network git command: config values (repository, global and system,
+includes followed) and their files, per-worktree config, hooks, `info/attributes`, `info/exclude`, `info/grafts`,
+`objects/info/alternates`, `shallow`, the global ignore and attributes files, `refs/replace/*`, the remote-tracking base
+ref, refs named like the base, and each worktree's `gitdir`, `commondir` and `.git` link. The list and the base
+config are read with their object ids hashed again. A change is never put back; the run pauses (`git.tampered`,
 `git-hold`), and `forge doctor` fails with the changed names until the owner removes `.forge/state/git-tampered.json`.
 
 ```toml

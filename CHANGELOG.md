@@ -15,26 +15,39 @@ list the merged pull requests of each release.
 - **Breaking:** `[runtimes.<name>] env` is removed; config with it fails to load and points to `.forge/env.toml`.
 - Verify commands also start from empty and get only the `[verify]` list of the same file, never an agent's list.
 - Every git command forge runs gets the same built-in defaults plus `GIT_NO_REPLACE_OBJECTS=1` and
-  `GIT_GRAFT_FILE=/dev/null`, so `git replace` refs and `info/grafts` cannot show forge a different base tree, env
-  list or protected-path diff. Inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object directories and
+  `GIT_GRAFT_FILE=/dev/null` and `-c core.commitGraph=false`, so `git replace` refs, `info/grafts` and a forged
+  commit-graph cannot show forge a different base tree, env list or protected-path diff. Inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object directories and
   `GIT_CONFIG_*` entries are never passed. `fetch`, `push`, `pull`, `clone` and `ls-remote` (also after global options
   such as `-c k=v`) add only what reaching the remote needs: the ssh agent, askpass programs, Git Credential Manager
   (`GCM_*`), proxies, CA bundles and the `gh` credential helper's `GH_TOKEN`/`GITHUB_TOKEN`. Forge's fetches take no
-  tags, and a ticket branch is pushed from the project, never from its worktree.
+  tags, and a ticket branch is pushed from the project, never from its worktree. Forge's `gh` calls get the same
+  network environment (plus `GH_PROMPT_DISABLED`, `GH_NO_UPDATE_NOTIFIER`, `GH_REPO`, `GH_PAGER`, `NO_COLOR`).
+- `.forge/env.toml` and `.forge/config.toml` are read from the base commit with their object ids hashed again: a
+  loose object rewritten in place (same id, other content) refuses the attempt or fails verify.
+- After the sync before landing, verify also compares trees without history: `.forge/env.toml` at the ticket's HEAD
+  must be the base's own blob (absent on both counts), and configured protected paths that exist on the base must be
+  unchanged.
 - `.forge/env.toml` is read from the base commit only, so a ticket branch that edits it changes nothing for that
   ticket. Adding, modifying or deleting it fails verify, whatever `[verify] protected` says (additions included).
 - The base is always a fully qualified ref (`refs/remotes/origin/<base>`, else `refs/heads/<base>`), resolved to a
   commit once per attempt and once per verify run; the list, the base config and the protected-path diff are read
   from that commit. A branch or tag named `origin/<base>` cannot shadow it. `forge run` fetches the base once per run.
 - Shared git state is recorded once at `forge run` start, before any agent, and checked (never restored) after
-  every agent attempt, after every verify run and before every network git command: the shared and per-worktree
-  config (remote URLs, `url.*.insteadOf`, includes), `info/attributes`, `info/grafts`, `objects/info/alternates`,
-  hooks, `refs/replace/*`, the remote-tracking base ref, refs named like the base, the owner's global git config,
-  and each worktree's `.git` link. A change fails closed: a `git.tampered` event names what changed (names only),
-  the attempt is a `violation` only when no other agent or verify run was running since the last clean check
-  (otherwise it is `git-hold` and nobody is blamed), the run starts no new attempt, no push or fetch runs, and
+  every agent attempt, after every verify run, and before and after every network git command: the effective values
+  of the repository, global and system config (includes followed) and the files they come from, per-worktree config,
+  `info/attributes`, `info/exclude`, `info/grafts`, `objects/info/alternates`, `shallow`, hooks, each linked
+  worktree's `gitdir`, `commondir` and `.git` link, the global ignore and attributes files (and
+  `core.excludesFile`/`core.attributesFile`), `refs/replace/*`, the remote-tracking base ref, and refs named like
+  the base (the local base branch only when there is no remote-tracking base). A change fails closed: a
+  `git.tampered` event names what changed (names only), the run starts no new attempt, no push or fetch runs, and
   `.forge/state/git-tampered.json` makes `forge doctor` fail (`git state`, with the names) so `forge run` does not
-  start again until the owner has looked and removed it. Forge's own fetch of the base updates the record.
+  start again until the owner has looked and removed it. The attempt is a `violation` only when no other agent or
+  verify run was running since the last clean check and the change can run code or redirect forge (hooks, config
+  such as `core.*`, `url.*`, `credential.*`, `remote.*`, files, refs other than the local base); otherwise it is
+  `git-hold` and nobody is blamed. Not recorded: local config keys that run nothing (`branch.*.merge`,
+  `branch.*.vscode-merge-base`, `remote.*.fetch`, `gc.*`, `maintenance.*`). Accepted as forge's own: the base ref
+  `fetch_base` moved, to the commit that fetch reported, and the worktree admin directories forge's own
+  `git worktree add/remove/prune` created or removed (review checkouts under `extensions.worktreeConfig` included).
 - The name check is default-deny and matches whole words of the name: `TOKEN`, `SECRET`, `PASSWORD`, `PASS`,
   `KEY`, `CREDENTIAL`, `AUTH`, `PAT`, `PRIVATE`, `PROD`, `DSN` and similar, words that contain an unambiguous one
   (`KEYSTOREPASS`), signing, store, cloud and registry prefixes (`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`,
@@ -45,8 +58,10 @@ list the merged pull requests of each release.
   holds `PROD`, `LIVE`, `SECRET`, `PRIVATE` or a credential prefix; a runtime's own model login passes only in that
   runtime's tables. Names that change how the agent CLI, git or a shell starts are refused (`CLAUDE_CODE_SIMPLE`,
   `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
-  `LD_PRELOAD`, `DYLD_*`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `GIT_*` other than the identity names);
-  `NODE_OPTIONS` and `PYTHONPATH` only in `[verify]`. An invalid list on the base refuses every attempt
+  `LD_PRELOAD`, `DYLD_*`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `GIT_*` other than the identity names,
+  `PS4`, `PROMPT_COMMAND`); `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONHOME`
+  and `LD_LIBRARY_PATH` only in `[verify]`, `ANTHROPIC_BASE_URL` only in Claude's tables; camelCase names are split
+  into words (`signingKey`); `NEXT_PUBLIC_*` and `EXPO_PUBLIC_*` (public by design) pass. An invalid list on the base refuses every attempt
   (`preflight.failed`, check `env-list`) and fails verify. The check reads names only. `version` must be the integer 1.
 - Claude Code runs always get `--tools=<list>`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
   NotebookEdit,Bash` for the implementer (it had only an `--allowedTools` permission list before), narrowed by the
