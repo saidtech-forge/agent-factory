@@ -646,9 +646,13 @@ def test_status_lists_e2_only_when_every_runtime_is_controlled(project, capsys, 
     assert all(name in check.detail for name in uncontrolled)
 
 
-@pytest.mark.parametrize(("version", "listed"), [("2.1.210 (Claude Code)", True), ("2.1.211 (Claude Code)", False)])
+@pytest.mark.parametrize(
+    ("version", "listed"),
+    [("2.1.210 (Claude Code)", True), ("2.1.313 (Claude Code)", True), ("2.1.314 (Claude Code)", False)],
+)
 def test_status_drops_e2_for_a_claude_older_than_it_needs(project, fake_claude, capsys, monkeypatch, version, listed):
-    """Before 2.1.211 nested and path-scoped `.claude/rules` loaded with the project source excluded."""
+    """Before 2.1.211 nested `.claude/rules` loaded, and before 2.1.314 excluded settings files still supplied some
+    settings, with the project source excluded."""
     from agent_factory import doctor
     from agent_factory.cli import main
     from agent_factory.config import load_config
@@ -664,7 +668,7 @@ def test_status_drops_e2_for_a_claude_older_than_it_needs(project, fake_claude, 
     assert data["e2_uncontrolled_runtimes"] == (["claude"] if listed else [])
     assert ("E-2" in data["features"]) is not listed
     check = doctor.check_controlled_sources(load_config(project))
-    assert (check.status, "older than 2.1.211" in check.detail) == (("WARN", True) if listed else ("PASS", False))
+    assert (check.status, "older than 2.1.314" in check.detail) == (("WARN", True) if listed else ("PASS", False))
 
 
 def test_group_members_count_for_the_e2_feature(project):

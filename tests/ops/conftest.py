@@ -21,7 +21,7 @@ if "--version" in sys.argv:
 FAKE_CLAUDE = """\
 import sys
 if "--version" in sys.argv:
-    print("2.1.302 (Claude Code)")
+    print("2.1.336 (Claude Code)")
 """
 
 FAKE_HERMES = """\
