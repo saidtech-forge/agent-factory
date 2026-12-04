@@ -115,7 +115,7 @@ class Orchestrator:
         self._lock = threading.Lock()
         # Worktree creation, pushes and landing touch the shared .git (config, remote refs); git does not
         # serialise those across processes, so tickets take turns for them.
-        self._repo_lock = gitops.REPO_LOCK  # shared with the read-only roles' review checkouts (E-2)
+        self._repo_lock = threading.Lock()
         self.main_store: Any = None
         self.held: str | None = None  # a run or daily budget limit: no new attempts this run (design 6.7)
         self.connector: Any = None  # the optional Mahmoud OS connector (design 9), loaded only when enabled

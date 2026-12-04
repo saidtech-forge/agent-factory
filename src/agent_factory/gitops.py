@@ -49,15 +49,18 @@ def git_binary() -> str:
 HOOKS_PATH_OFF = "/dev/null"
 HOOKS_OFF_CONFIG = (("core.hooksPath", HOOKS_PATH_OFF), ("core.fsmonitor", "false"))
 HOOKS_OFF = tuple(arg for key, value in HOOKS_OFF_CONFIG for arg in ("-c", f"{key}={value}"))
-# Shared-.git mutations (worktree add/remove/prune, pushes, landing) take turns within one forge process: git does
-# not serialise them. The orchestrator holds it for worktree creation, pushes and landing; review checkouts too.
-REPO_LOCK = threading.RLock()
+# Worktree administration (add, remove, prune) on the shared .git takes turns within one forge process: git does
+# not serialise it. Narrow on purpose: held only around those commands, never across a landing (the orchestrator's
+# own repo lock covers pushes and landing, which can run a whole verify), so review checkouts are never held up by
+# another ticket's landing. Always taken after the repo lock, never before it.
+WORKTREE_LOCK = threading.RLock()
 
 
 def hooks_off_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """`GIT_CONFIG_COUNT` entries that turn hooks off for every git command an agent runs, appended after the ones
-    `environ` already holds, so they come last and win (env config outranks config files). An inherited count that
-    is not a number makes git fail anyway; it is replaced, starting from 0."""
+    """Env entries that turn hooks off for every git command an agent runs (env config outranks config files).
+    Git reads `GIT_CONFIG_COUNT` entries first and `GIT_CONFIG_PARAMETERS` (the `-c` form) after them, last one
+    winning, so forge's settings are appended at the end of both, after whatever `environ` already holds. An
+    inherited count that is not a number makes git fail anyway; it is replaced, starting from 0."""
     environ = os.environ if environ is None else environ
     count = str(environ.get("GIT_CONFIG_COUNT") or "0").strip()
     start = int(count) if count.isdigit() else 0
@@ -65,6 +68,8 @@ def hooks_off_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     for offset, (key, value) in enumerate(HOOKS_OFF_CONFIG):
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
         env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    params = [environ.get("GIT_CONFIG_PARAMETERS", "").strip(), *(f"'{k}'='{v}'" for k, v in HOOKS_OFF_CONFIG)]
+    env["GIT_CONFIG_PARAMETERS"] = " ".join(p for p in params if p)
     return env
 
 
@@ -135,20 +140,24 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     if _is_worktree(path):
         return path
     root = cfg.project_root
-    git(root, "worktree", "prune")
-    if path.exists() and any(path.iterdir()):
-        # Leftover directory that git no longer knows as a worktree: keep its contents, out of the way.
-        path.rename(path.with_name(f"{path.name}.stale-{time.strftime('%Y%m%d%H%M%S')}"))
-    path.parent.mkdir(parents=True, exist_ok=True)
     base_ref = fetch_base(cfg)
-    if _ref_exists(root, f"refs/heads/{ticket.branch}"):
-        git(root, "worktree", "add", str(path), ticket.branch)
-    else:
-        remote_branch = f"origin/{ticket.branch}"
-        if _has_remote(root):
-            git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
-        start = remote_branch if _ref_exists(root, remote_branch) else base_ref
-        git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
+    local = _ref_exists(root, f"refs/heads/{ticket.branch}")
+    remote_branch = f"origin/{ticket.branch}"
+    if not local and _has_remote(root):
+        git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
+    with WORKTREE_LOCK:
+        if _is_worktree(path):
+            return path
+        git(root, "worktree", "prune")
+        if path.exists() and any(path.iterdir()):
+            # Leftover directory that git no longer knows as a worktree: keep its contents, out of the way.
+            path.rename(path.with_name(f"{path.name}.stale-{time.strftime('%Y%m%d%H%M%S')}"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if local:
+            git(root, "worktree", "add", str(path), ticket.branch)
+        else:
+            start = remote_branch if _ref_exists(root, remote_branch) else base_ref
+            git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
     return path
 
 
@@ -182,7 +191,8 @@ def remove_checkout(
 ) -> list[str]:
     """Remove a linked worktree directory and prune it; returns the paths that could not be deleted."""
     if path.exists():
-        git(root, "worktree", "remove", "--force", str(path), check=False)
+        with WORKTREE_LOCK:
+            git(root, "worktree", "remove", "--force", str(path), check=False)
     for attempt in range(attempts):
         if not path.exists():
             break
@@ -192,7 +202,8 @@ def remove_checkout(
             _rmtree(path)
         except OSError:
             pass
-    git(root, "worktree", "prune", check=check_prune)
+    with WORKTREE_LOCK:
+        git(root, "worktree", "prune", check=check_prune)
     if not path.exists():
         return []
     return sorted(str(p) for p in path.rglob("*") if p.is_file()) or [str(path)]
@@ -208,18 +219,17 @@ def review_checkout_dir(state_dir: Path) -> Path:
 
 def add_review_checkout(worktree: Path, dest: Path) -> Path:
     """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
-    none of the ignored or untracked ones a cycle left behind. Created with git hooks off, under REPO_LOCK."""
+    none of the ignored or untracked ones a cycle left behind. Created with git hooks off, under WORKTREE_LOCK."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with REPO_LOCK:
+    with WORKTREE_LOCK:
         git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
     return dest
 
 
 def drop_review_checkout(root: Path, dest: Path) -> list[str]:
-    """Remove a review checkout under REPO_LOCK. Never raises for a failed prune, so it cannot replace the step's
-    result; returns what could not be deleted (the caller reports it as `worktree.leftover`)."""
-    with REPO_LOCK:
-        return remove_checkout(root, dest, check_prune=False)
+    """Remove a review checkout (its git commands under WORKTREE_LOCK). Never raises for a failed prune, so it cannot
+    replace the step's result; returns what could not be deleted (the caller reports it as `worktree.leftover`)."""
+    return remove_checkout(root, dest, check_prune=False)
 
 
 @contextmanager
