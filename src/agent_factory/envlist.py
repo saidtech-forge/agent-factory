@@ -361,7 +361,7 @@ def load(project_root: Path, base_branch: str, base: str | None = None) -> EnvLi
     it the last fetched base (`refs/remotes/origin/<base>`, else `refs/heads/<base>`, never a short name an agent
     could shadow) is resolved here once. Everything is read from that commit. A missing file means built-ins only."""
     from agent_factory.config import BUILTIN_ROLES
-    from agent_factory.gitops import base_ref, git
+    from agent_factory.gitops import GitError, base_ref, git, read_blob
 
     if base is None:
         found = git(
@@ -376,13 +376,14 @@ def load(project_root: Path, base_branch: str, base: str | None = None) -> EnvLi
     if base is None:
         return EnvList(ABSENT, f"{base_branch} (no commit: built-in defaults only)")
     spec = f"{base}:{ENV_RELPATH.as_posix()}"
-    blob = git(project_root, "rev-parse", "--verify", "--quiet", spec, check=False).stdout.strip()
-    if not blob:
+    try:
+        found = read_blob(project_root, base, ENV_RELPATH.as_posix())
+        text = found[1].decode("utf-8") if found else ""
+    except (GitError, UnicodeDecodeError) as exc:
+        raise EnvListError(f"{spec}: cannot read: {exc}") from exc
+    if found is None:
         return EnvList(ABSENT, f"{spec} (absent: built-in defaults only)", base=base)
-    shown = git(project_root, "cat-file", "blob", blob, check=False)
-    if shown.returncode != 0:
-        raise EnvListError(f"{spec}: cannot read: {shown.stderr.strip()}")
-    return parse(shown.stdout, spec, BUILTIN_ROLES, blob, base)
+    return parse(text, spec, BUILTIN_ROLES, found[0], base)
 
 
 def pick(names: Mapping[str, str] | set[str] | list[str], parent: Mapping[str, str] | None = None) -> dict[str, str]:

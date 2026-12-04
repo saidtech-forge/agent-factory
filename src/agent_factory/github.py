@@ -14,6 +14,8 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agent_factory.gitops import gh_env
+
 if TYPE_CHECKING:
     from agent_factory.config import Config
     from agent_factory.state import Ticket
@@ -99,6 +101,7 @@ class GitHub:
             capture_output=True,
             timeout=300,
             stdin=None if stdin is not None else subprocess.DEVNULL,
+            env=gh_env(),
         )
         stdout = proc.stdout.decode("utf-8", errors="replace")
         if proc.returncode not in ok_codes:
@@ -221,6 +224,7 @@ class GitHub:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=gh_env(),
             )
         except OSError:
             return False

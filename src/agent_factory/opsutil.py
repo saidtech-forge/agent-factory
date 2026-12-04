@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from agent_factory.gitops import HOOKS_OFF, git_env
+from agent_factory.gitops import HOOKS_OFF, gh_env, git_env
 
 INTAKE_LABEL = "forge"
 INTAKE_LABEL_SPEC = ("1d76db", "Queue this issue for Agent Factory")
@@ -65,7 +65,7 @@ def git(root: Path, *args: str, timeout: float | None = 120) -> subprocess.Compl
 def gh(
     root: Path, *args: str, stdin: str | None = None, timeout: float | None = 120
 ) -> subprocess.CompletedProcess[str]:
-    return run([gh_binary(), *args], cwd=root, stdin=stdin, timeout=timeout)
+    return run([gh_binary(), *args], cwd=root, stdin=stdin, timeout=timeout, env=gh_env())
 
 
 def find_project_root(start: Path | str | None = None) -> Path:
