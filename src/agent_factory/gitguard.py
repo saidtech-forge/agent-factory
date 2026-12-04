@@ -51,7 +51,7 @@ ADMIN_FILES = ("gitdir", "commondir", "config.worktree")
 ABSENT = "absent"
 # Local config keys that run nothing and cannot redirect forge: editors and tools write them while forge runs.
 _HARMLESS_KEYS = re.compile(
-    r"(branch\..+\.(vscode-merge-base|remote|merge|description|rebase)|remote\..+\.fetch|gc\..+|maintenance\..+)\Z"
+    r"(branch\..+\.(vscode-merge-base|remote|merge|description|rebase)|gc\..+|maintenance\..+)\Z"
 )
 # Config keys that can start a program, load other config or redirect what forge reads or where it pushes.
 _DANGEROUS_KEYS = (
@@ -80,7 +80,12 @@ def common_dir(cwd: Path) -> Path | None:
 
 
 def _home() -> Path:
-    return Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or Path.home())
+    """Home as git finds it: $HOME; on Windows, then %HOMEDRIVE%%HOMEPATH% if it exists, then %USERPROFILE%."""
+    home = os.environ.get("HOME")
+    if not home and os.name == "nt":
+        drive_path = os.environ.get("HOMEDRIVE", "") + os.environ.get("HOMEPATH", "")
+        home = drive_path if drive_path and Path(drive_path).is_dir() else os.environ.get("USERPROFILE")
+    return Path(home) if home else Path.home()
 
 
 def _xdg_git() -> Path:
@@ -141,8 +146,7 @@ def _config(root: Path, items: dict[str, str]) -> dict[str, str]:
     return last
 
 
-def admin_names(root: Path) -> set[str]:
-    common = common_dir(root)
+def admin_names(common: Path | None) -> set[str]:
     worktrees = (common / "worktrees") if common else None
     return {p.name for p in worktrees.iterdir() if p.is_dir()} if worktrees and worktrees.is_dir() else set()
 
@@ -159,9 +163,12 @@ def _admin_items(common: Path, names: set[str] | None = None) -> dict[str, str]:
 
 def snapshot(root: Path, base_branch: str) -> dict[str, str]:
     """Name -> digest of everything guarded (values are hashed, never kept)."""
+    return _snapshot(root, base_branch, common_dir(root))
+
+
+def _snapshot(root: Path, base_branch: str, common: Path | None) -> dict[str, str]:
     from agent_factory.gitops import git
 
-    common = common_dir(root)
     if common is None:
         return {}
     items = {f"file:{rel}": _digest(_read(common / rel)) for rel in COMMON_FILES}
@@ -187,7 +194,10 @@ def broken_links(root: Path) -> list[str]:
     """Linked worktrees whose `.git` file no longer points at git's own record of them, or whose record no longer
     points at this repository (`commondir`): an agent could point either at a repository of its own, with its own
     config and history."""
-    common = common_dir(root)
+    return _broken_links(common_dir(root))
+
+
+def _broken_links(common: Path | None) -> list[str]:
     broken = []
     for record in sorted((common / "worktrees").glob("*/gitdir") if common else []):
         admin = record.parent
@@ -224,7 +234,8 @@ class Guard:
         self.root, self.base_branch, self.state_dir = Path(root), base_branch, Path(state_dir)
         self.lock = threading.RLock()
         self.admin_lock = threading.Lock()  # a leaf lock: taken under WORKTREE_LOCK by forge's worktree admin
-        self.baseline = snapshot(self.root, base_branch)
+        self.common = common_dir(self.root)  # the registry key: `lookup` finds this guard only by it
+        self.baseline = _snapshot(self.root, base_branch, self.common)
         self.admin: dict[str, str] = {}  # forge's own worktree admin files, accepted since the baseline
         self.active: set[str] = set()
         self.suspects: set[str] = set()
@@ -244,10 +255,11 @@ class Guard:
         # forge's own review checkouts (E-2) are added and removed under WORKTREE_LOCK: a half-made one has git's
         # record before its `.git` file and must not read as a broken link
         with WORKTREE_LOCK:
-            now = snapshot(self.root, self.base_branch)
+            common = common_dir(self.root)
+            now = _snapshot(self.root, self.base_branch, common)
             with self.admin_lock:
                 expected = {**self.baseline, **self.admin}
-            return [*diff(expected, now), *broken_links(self.root)]
+            return [*diff(expected, now), *_broken_links(common)]
 
     def begin(self, who: str) -> None:
         with self.lock:
@@ -271,6 +283,12 @@ class Guard:
         fresh = sorted(set(changed) - set(self.tampered))
         suspects = sorted(self.suspects | {who})
         blamed = any(map(dangerous, fresh)) and suspects == [who] and not self.tampered
+        if changed == [self.base_name] and not self.tampered:
+            # the owner's own fetch or pull, or an editor's auto-fetch: fine when it is origin's real tip
+            if self._is_origin_tip():
+                self.suspects = set(self.active)
+                return Finding([])
+            blamed = False
         if fresh:
             self.tampered = sorted(set(self.tampered) | set(changed))
             self._persist(
@@ -278,26 +296,56 @@ class Guard:
             )
         return Finding(changed, blamed, suspects, bool(fresh))
 
+    @property
+    def base_name(self) -> str:
+        return f"ref:refs/remotes/origin/{self.base_branch}"
+
+    def base_commit(self) -> str | None:
+        """The base commit as recorded and accepted (`refs/remotes/origin/<base>`, else the local base branch):
+        what attempts read the env list from, never the ref an agent could have moved since."""
+        with self.lock:
+            return self.baseline.get(self.base_name) or self.baseline.get(f"ref:refs/heads/{self.base_branch}")
+
+    def _is_origin_tip(self) -> bool:
+        """Under the lock: the remote-tracking base ref names origin's current tip (`git ls-remote`); then it is
+        accepted."""
+        from agent_factory.gitops import _run_git
+
+        name = self.base_name.removeprefix("ref:")
+        local = _run_git(self.root, ("rev-parse", "--verify", "--quiet", name), False, 60).stdout.strip()
+        remote = _run_git(self.root, ("ls-remote", "origin", f"refs/heads/{self.base_branch}"), False, 120)
+        tip = remote.stdout.split()[0] if remote.returncode == 0 and remote.stdout.split() else ""
+        if not local or local != tip:
+            return False
+        self.baseline[self.base_name] = local
+        self._save()
+        return True
+
+    def _save(self) -> None:
+        """The record `forge doctor` compares against, with forge's own accepted moves (never values)."""
+        with self.admin_lock:
+            items = {**self.baseline, **self.admin}
+        self._persist(BASELINE_FILE, {"recorded_at": time.time(), "items": items})
+
     def accept_base(self, sha: str | None) -> None:
         """After `fetch_base`, under the lock: the remote-tracking base ref is the commit that fetch reported. With
         nothing reported (already up to date) nothing is accepted, so any other move still shows as a change."""
         if sha:
             with self.lock:
-                self.baseline[f"ref:refs/remotes/origin/{self.base_branch}"] = sha
+                self.baseline[self.base_name] = sha
+                self._save()
 
     def accept_admin(self, before: set[str]) -> None:
         """After forge's own worktree admin, under WORKTREE_LOCK: the admin directories it added or removed."""
-        common = common_dir(self.root)
-        if common is None:
-            return
-        after = admin_names(self.root)
+        after = admin_names(self.common)
         touched = before ^ after
-        if not touched:
+        if not touched or self.common is None:
             return
-        items = _admin_items(common, touched)
+        items = _admin_items(self.common, touched)
         gone = {f"file:worktrees/{name}/{rel}": ABSENT for name in before - after for rel in ADMIN_FILES}
         with self.admin_lock:
             self.admin |= gone | items
+        self._save()
 
 
 _GUARDS: dict[Path, Guard] = {}

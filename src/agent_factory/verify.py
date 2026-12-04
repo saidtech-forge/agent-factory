@@ -23,6 +23,7 @@ from agent_factory import envlist, gitguard
 from agent_factory.config import CONFIG_RELPATH, Config, ConfigError, parse_config
 from agent_factory.gitops import (
     GitError,
+    ObjectMismatch,
     changed_protected,
     ensure_worktree,
     fetch_base,
@@ -183,12 +184,14 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         if dirty:
             problems.append("the worktree has uncommitted changes or untracked files; commit or remove them first")
             log.append(f"$ git status --porcelain --untracked-files=all\n{dirty}\n")
-        protected = changed_protected(
-            dataclasses.replace(cfg, protected=base.protected), ticket, base_ref=commit or base_ref
-        )
-        if after_sync and commit:
-            drift = protected_drift(dataclasses.replace(cfg, protected=base.protected), ticket, commit)
-            protected = sorted(set(protected) | set(drift))
+        scoped = dataclasses.replace(cfg, protected=base.protected)
+        try:
+            protected = changed_protected(scoped, ticket, base_ref=commit or base_ref)
+            if after_sync and commit:
+                protected = sorted(set(protected) | set(protected_drift(scoped, ticket, commit)))
+        except ObjectMismatch as exc:  # E-1: a changed object store never passes as "nothing protected changed"
+            protected = ["(unreadable: the object store was changed)"]
+            log.append(f"{exc}\n")
         if protected:
             problems.append(f"protected paths modified or deleted: {', '.join(protected)}")
         lines.append(f"Protected paths changed: {', '.join(protected) or 'none'}")

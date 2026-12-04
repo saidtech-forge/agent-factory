@@ -219,28 +219,99 @@ class ObjectMismatch(GitError):
     """An object's content no longer hashes to its id: the object store was changed in place."""
 
 
+class VerifiedObjects:
+    """Objects read through one `git cat-file --batch`, each hashed again against its id (E-1): a loose object
+    rewritten in place (a commit, a tree on the path, the blob) keeps its id while git returns other content, which
+    raises ObjectMismatch. Trees are parsed here, so the walk from a commit to a path uses verified objects only."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.algorithm = git(root, "rev-parse", "--show-object-format").stdout.strip() or "sha1"
+        self.raw_size = hashlib.new(self.algorithm).digest_size
+        args = ["cat-file", "--batch"]
+        self.proc = subprocess.Popen(
+            [git_binary(), *HOOKS_OFF, *args],
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_env(args),
+        )
+
+    def __enter__(self) -> VerifiedObjects:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.close()
+        self.proc.wait(timeout=60)
+
+    def get(self, oid: str, kind: str) -> bytes:
+        stdin, stdout = self.proc.stdin, self.proc.stdout
+        assert stdin is not None and stdout is not None
+        stdin.write(oid.encode() + b"\n")
+        stdin.flush()
+        header = stdout.readline().decode("utf-8", "replace").split()
+        if len(header) != 3 or header[1] != kind:
+            raise GitError(["cat-file", "--batch"], 1, f"{oid}: expected a {kind}, got {' '.join(header[1:])}")
+        data = stdout.read(int(header[2]))
+        stdout.read(1)
+        actual = hashlib.new(self.algorithm, kind.encode() + b" %d\0" % len(data) + data).hexdigest()
+        if actual != oid:
+            raise ObjectMismatch(["cat-file", kind, oid], 1, f"object {oid} hashes to {actual}: the store was changed")
+        return data
+
+    def tree(self, oid: str) -> dict[str, tuple[str, str]]:
+        """name -> (mode, id) of a verified tree."""
+        data, entries, index = self.get(oid, "tree"), {}, 0
+        while index < len(data):
+            space = data.index(b" ", index)
+            nul = data.index(b"\0", space)
+            raw = data[nul + 1 : nul + 1 + self.raw_size]
+            entries[data[space + 1 : nul].decode("utf-8", "surrogateescape")] = (data[index:space].decode(), raw.hex())
+            index = nul + 1 + self.raw_size
+        return entries
+
+    def root_tree(self, commit: str) -> str:
+        first = self.get(commit, "commit").split(b"\n", 1)[0].decode()
+        if not first.startswith("tree "):
+            raise GitError(["cat-file", "commit", commit], 1, f"{commit}: no tree line")
+        return first.removeprefix("tree ")
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        """(mode, id) of `path` at `commit`, walked through verified trees, or None when it is not there."""
+        oid, mode = self.root_tree(commit), "40000"
+        for part in path.split("/"):
+            if mode != "40000":
+                return None
+            found = self.tree(oid).get(part)
+            if found is None:
+                return None
+            mode, oid = found
+        return mode, oid
+
+    def files(self, commit: str) -> dict[str, str]:
+        """Every file at `commit` (path -> "mode id"), every tree on the way verified."""
+        out: dict[str, str] = {}
+        pending = [("", self.root_tree(commit))]
+        while pending:
+            prefix, oid = pending.pop()
+            for name, (mode, child) in self.tree(oid).items():
+                if mode == "40000":
+                    pending.append((f"{prefix}{name}/", child))
+                else:
+                    out[f"{prefix}{name}"] = f"{mode} {child}"
+        return out
+
+
 def read_blob(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
-    """The blob id and bytes of `path` at `commit`, or None when there is none. The bytes are hashed again (E-1): a
-    loose object rewritten in place keeps its id while `cat-file` returns other content; that raises ObjectMismatch."""
-    blob = git(root, "rev-parse", "--verify", "--quiet", f"{commit}:{path}", check=False).stdout.strip()
-    if not blob:
-        return None
-    args = ["cat-file", "blob", blob]
-    proc = subprocess.run(
-        [git_binary(), *HOOKS_OFF, *args],
-        cwd=root,
-        capture_output=True,
-        timeout=120,
-        stdin=subprocess.DEVNULL,
-        env=git_env(args),
-    )
-    if proc.returncode != 0:
-        raise GitError(args, proc.returncode, proc.stderr.decode("utf-8", "replace"))
-    algorithm = git(root, "rev-parse", "--show-object-format").stdout.strip() or "sha1"
-    actual = hashlib.new(algorithm, b"blob %d\0" % len(proc.stdout) + proc.stdout).hexdigest()
-    if actual != blob:
-        raise ObjectMismatch(args, 1, f"object {blob} ({commit[:12]}:{path}) hashes to {actual}: the store was changed")
-    return blob, proc.stdout
+    """The blob id and bytes of `path` at `commit`, or None when there is none. The commit, every tree on the path and
+    the blob are hashed again (`VerifiedObjects`); a changed object raises ObjectMismatch."""
+    with VerifiedObjects(root) as objects:
+        found = objects.entry(commit, path)
+        if found is None or found[0] == "40000":
+            return None
+        return found[1], objects.get(found[1], "blob")
 
 
 def _has_remote(root: Path, name: str = "origin") -> bool:
@@ -338,7 +409,7 @@ def forge_worktree_admin(root: Path) -> Iterator[None]:
     from agent_factory import gitguard
 
     guard = gitguard.lookup(root)
-    before = gitguard.admin_names(guard.root) if guard is not None else set()
+    before = gitguard.admin_names(guard.common) if guard is not None else set()
     try:
         yield
     finally:
@@ -570,6 +641,9 @@ def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = Non
     for status, name in zip(parts[0::2], parts[1::2], strict=False):
         if name in ALWAYS_PROTECTED or (status[:1] != "A" and path_matches(name, cfg.protected)):
             hits.append(name)
+    head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    with VerifiedObjects(worktree) as objects:  # E-1: not through trees git reads unverified
+        hits += [name for name in ALWAYS_PROTECTED if objects.entry(merge_base, name) != objects.entry(head, name)]
     return sorted(set(hits))
 
 
@@ -579,11 +653,8 @@ def protected_drift(cfg: Config, ticket: Ticket, base: str) -> list[str]:
     after a sync with the base, when HEAD holds every base change: `ALWAYS_PROTECTED` paths must match exactly
     (absent on both counts as a match), configured protected paths that exist on the base must be unchanged."""
     worktree = ensure_worktree(cfg, ticket)
-
-    def entries(rev: str) -> dict[str, str]:
-        listed = git(worktree, "ls-tree", "-r", "-z", "--full-tree", rev).stdout
-        return {name: meta for meta, _, name in (item.partition("\t") for item in listed.split("\0") if item)}
-
-    on_base, on_head = entries(base), entries("HEAD")
+    head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    with VerifiedObjects(worktree) as objects:  # every tree of both listings hashed again
+        on_base, on_head = objects.files(base), objects.files(head)
     names = set(ALWAYS_PROTECTED) | {name for name in on_base if path_matches(name, cfg.protected)}
     return sorted(name for name in names if on_base.get(name) != on_head.get(name))
