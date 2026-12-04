@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from agent_factory import envlist
+from agent_factory import envlist, gitguard
 from agent_factory.config import CONFIG_RELPATH, Config, ConfigError, parse_config
 from agent_factory.gitops import changed_protected, ensure_worktree, fetch_base, git, short_ref
 from agent_factory.state import artifact_path
@@ -178,16 +178,24 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         lines.append(f"Protected paths changed: {', '.join(protected) or 'none'}")
         if not base.verify_commands:
             lines.append("No verify commands are configured on the base branch.")
-        for command in base.verify_commands:
-            marker = out_dir / f"{stem}.pid"
-            code, output, seconds = run_command(base.shell, command, worktree, marker, envlist.verify_env(listed))
-            status = "PASS" if code == 0 else "FAIL"
-            lines.append(f"- {status} `{command}` (exit {code}, {seconds:.1f}s)")
-            if output and not output.endswith("\n"):
-                output += "\n"
-            log.append(f"$ {command}\n{output}[exit {code} after {seconds:.1f}s]\n")
-            if code != 0:
-                problems.append(f"command failed: {command} (exit {code})")
+        guard, who = gitguard.for_project(cfg), f"verify:{ticket.id}:{stem}"
+        guard.begin(who)
+        try:
+            for command in base.verify_commands:
+                marker = out_dir / f"{stem}.pid"
+                code, output, seconds = run_command(base.shell, command, worktree, marker, envlist.verify_env(listed))
+                status = "PASS" if code == 0 else "FAIL"
+                lines.append(f"- {status} `{command}` (exit {code}, {seconds:.1f}s)")
+                if output and not output.endswith("\n"):
+                    output += "\n"
+                log.append(f"$ {command}\n{output}[exit {code} after {seconds:.1f}s]\n")
+                if code != 0:
+                    problems.append(f"command failed: {command} (exit {code})")
+        finally:
+            found = guard.end(who)  # E-1: verify commands run the branch's code, which can change shared git state
+        if found.changed:
+            blame = "verify commands changed it" if found.blamed else "not attributed: other agents were running"
+            problems.append(f"shared git state changed during this run ({blame}): {', '.join(found.changed)}")
         if not dirty and base.verify_commands:
             # Commands must judge the committed head: one that rewrites tracked files (a formatter, a code
             # generator) would let later commands pass on contents that are not in the commit.

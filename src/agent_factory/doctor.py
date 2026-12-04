@@ -636,7 +636,28 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         if run_checks:
             checks += run_verify_checks(cfg)
     checks += check_state(root)
+    checks += check_git_state(root, cfg)
     return checks
+
+
+def check_git_state(root: Path, cfg: Any | None) -> list[Check]:
+    """E-1: a run that found shared git state changed (`gitguard`) leaves a record; until the owner has looked and
+    removed it, `forge run` does not start (its baseline would take the change as the known-good state)."""
+    from agent_factory import gitguard
+
+    record = gitguard.tampered_record(root)
+    if record is None:
+        return []
+    found = ", ".join(record.get("changed") or []) or "unknown"
+    detail = f"changed during a run (names only): {found}"
+    if record.get("suspects"):
+        detail += f"; running then: {', '.join(record['suspects'])}"
+    baseline = gitguard.recorded_baseline(root)
+    if baseline and cfg is not None:
+        now = gitguard.diff(baseline, gitguard.snapshot(root, cfg.base_branch)) + gitguard.broken_links(root)
+        detail += f"; differs from that run's baseline now: {', '.join(now) or 'nothing'}"
+    where = gitguard.state_dir_of(root) / gitguard.TAMPERED_FILE
+    return [_fail("git state", f"{detail}; inspect .git, undo what you did not do, then delete {where}")]
 
 
 def report(checks: list[Check], as_json: bool = False) -> int:
