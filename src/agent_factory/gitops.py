@@ -14,7 +14,6 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -40,20 +39,92 @@ def git_binary() -> str:
 
 
 # Git commands that reach the remote and may need the user's credentials (credential helper, ssh agent, tokens).
-# Every other git command forge runs gets only the system and git defaults (E-1): a ticket worktree's config can name
-# programs git starts (hooks, fsmonitor, diff drivers), and they must not see forge's environment.
 NETWORK_COMMANDS = frozenset({"fetch", "push", "pull", "clone", "ls-remote"})
+# E-1: forge's own git commands start from the system and git identity defaults (`envlist.verify_env`), never from
+# forge's whole environment: the repository config can name programs git starts (diff drivers, credential helpers),
+# and they must not see forge's variables. Inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, object directories and
+# GIT_CONFIG_* entries are never passed. Network commands add only what reaching the remote can need.
+NETWORK_ENV = (
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "GIT_ASKPASS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    # `gh auth git-credential`, the helper `gh auth setup-git` installs, signs in with these
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+)
+NETWORK_ENV_PREFIXES = ("GCM_",)  # Git Credential Manager
+# Every forge git command reads the real objects and history: `git replace` refs and `info/grafts` an agent wrote
+# could otherwise show forge a different base tree (the env list, protected paths) than the one origin has.
+NEUTRAL_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"}
+_OPTIONS_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+
+
+def subcommand(args: tuple[str, ...] | list[str]) -> str:
+    """The git subcommand of `args`, past global options (`-c k=v fetch` is a fetch)."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in _OPTIONS_WITH_VALUE:
+            skip = True
+        elif not arg.startswith("-"):
+            return arg
+    return ""
 
 
 def git_env(args: tuple[str, ...] | list[str]) -> dict[str, str]:
     """The environment of one of forge's own git commands."""
     from agent_factory import envlist
 
-    command = next((a for a in args if not a.startswith("-")), "")
-    return dict(os.environ) if command in NETWORK_COMMANDS else envlist.verify_env(None)
+    env = envlist.verify_env(None)
+    if subcommand(args) in NETWORK_COMMANDS:
+        env |= envlist.pick(NETWORK_ENV)
+        env |= {k: v for k, v in os.environ.items() if k.upper().startswith(NETWORK_ENV_PREFIXES)}
+    return {**env, **NEUTRAL_ENV}
 
 
 def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) -> subprocess.CompletedProcess[str]:
+    command = subcommand(args)
+    if command not in NETWORK_COMMANDS:
+        return _run_git(cwd, args, check, timeout)
+    from agent_factory import gitguard
+
+    guard = gitguard.lookup(cwd)
+    if guard is None:
+        return _run_git(cwd, args, check, timeout)
+    with guard.lock:  # E-1: never reach the remote with shared git state an agent changed
+        found = guard.check(f"git {command}")
+        if found.changed:
+            raise GitError(list(args), 1, f"shared git state changed during this run: {', '.join(found.changed)}")
+        proc = _run_git(cwd, args, check, timeout)
+        if command == "fetch":
+            guard.accept_base()
+        return proc
+
+
+def _run_git(cwd: Path, args: tuple[str, ...], check: bool, timeout: float | None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [git_binary(), *args],
         cwd=cwd,
@@ -108,7 +179,7 @@ def fetch_base(cfg: Config) -> str:
     branch that does not exist on origin (e.g. a fresh repository) falls back to the local base branch.
     """
     if _has_remote(cfg.project_root):
-        args = ["fetch", "--quiet", "origin", _tracking_refspec(cfg.base_branch)]
+        args = ["fetch", "--quiet", "--no-tags", "origin", _tracking_refspec(cfg.base_branch)]
         proc = git(cfg.project_root, *args, check=False)
         if proc.returncode != 0:
             output = proc.stdout + proc.stderr
@@ -267,8 +338,10 @@ def sync_with_base(cfg: Config, ticket: Ticket) -> tuple[bool, str]:
 
 
 def push_branch(cfg: Config, ticket: Ticket) -> None:
-    """Push the ticket branch to origin. Never forced: a diverged remote raises GitError."""
-    git(Path(ticket.worktree), "push", "--porcelain", "origin", f"HEAD:refs/heads/{ticket.branch}")
+    """Push the ticket branch to origin. Never forced: a diverged remote raises GitError. Run from the project, never
+    the worktree, whose `.git` file an agent could point at a repository (and config) of its own (E-1)."""
+    ref = f"refs/heads/{ticket.branch}"
+    git(cfg.project_root, "push", "--porcelain", "origin", f"{ref}:{ref}")
 
 
 # Paths no ticket may add, modify or delete, whatever `[verify] protected` says: the agents' environment and tool
@@ -322,69 +395,3 @@ def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = Non
         if name in ALWAYS_PROTECTED or (status[:1] != "A" and path_matches(name, cfg.protected)):
             hits.append(name)
     return sorted(set(hits))
-
-
-# Shared repository state an agent can reach from its worktree, and that forge relies on (E-1): refs that name or
-# could shadow the base, tags, other remotes, and the shared config. Forge never changes these during an attempt;
-# remote-tracking branches of tickets are left out because forge fetches them for other tickets concurrently.
-@dataclass(frozen=True)
-class RepoGuard:
-    refs: dict[str, str]
-    base: str | None
-    config: bytes | None
-
-
-def _guarded_refs(root: Path, base_branch: str) -> dict[str, str]:
-    patterns = ["refs/tags", "refs/remotes", f"refs/heads/{base_branch}", "refs/heads/origin", "refs/heads/refs"]
-    out = git(root, "for-each-ref", "--format=%(refname) %(objectname)", *patterns, check=False).stdout
-    refs = dict(line.split(" ", 1) for line in out.splitlines() if line)
-    return {name: sha for name, sha in refs.items() if not name.startswith("refs/remotes/origin/")}
-
-
-def _common_config(root: Path) -> Path | None:
-    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).stdout.strip()
-    return Path(common) / "config" if common else None
-
-
-def guard_repo(cfg: Config) -> RepoGuard:
-    root = cfg.project_root
-    base = f"refs/remotes/origin/{cfg.base_branch}"
-    current = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
-    config = _common_config(root)
-    saved = config.read_bytes() if config is not None and config.is_file() else None
-    return RepoGuard(_guarded_refs(root, cfg.base_branch), current, saved)
-
-
-def restore_repo(cfg: Config, before: RepoGuard) -> list[str]:
-    """Undo what an agent changed in the guarded state since `before` and name it (empty when nothing changed).
-    A moved `refs/remotes/origin/<base>` is fetched again; it counts as tampering only when the fetch disagrees."""
-    root, changed = cfg.project_root, []
-    after = _guarded_refs(root, cfg.base_branch)
-    for name in sorted(set(before.refs) | set(after)):
-        if before.refs.get(name) == after.get(name):
-            continue
-        changed.append(name)
-        if name in before.refs:
-            git(root, "update-ref", name, before.refs[name])
-        else:
-            git(root, "update-ref", "-d", name)
-    config = _common_config(root)
-    if config is not None and (config.read_bytes() if config.is_file() else None) != before.config:
-        changed.append(".git/config")
-        if before.config is None:
-            config.unlink(missing_ok=True)
-        else:
-            config.write_bytes(before.config)
-    base = f"refs/remotes/origin/{cfg.base_branch}"
-    left = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
-    if left != before.base:
-        try:
-            fetch_base(cfg)
-            fetched = git(root, "rev-parse", "--verify", "--quiet", base, check=False).stdout.strip() or None
-        except GitError:
-            fetched = None
-        if fetched != left:
-            changed.append(base)
-            if fetched is None:
-                git(root, "update-ref", base, before.base) if before.base else git(root, "update-ref", "-d", base)
-    return changed
