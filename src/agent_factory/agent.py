@@ -488,12 +488,13 @@ def _attempt_slot(
     outcome, detail, attempt_id = "invalid", "", None
     signatures = (getattr(getattr(cfg, "group_policy", None), "signatures", None) or {}).get(settings.runtime)
     enforce = budget.enforced(cfg)
-    try:  # E-1: the role's variables and tools, from the base commit only (an invalid list starts nothing)
-        policy = envlist.load(Path(cfg.project_root), cfg.base_branch).role(settings.runtime, role)
+    guard = gitguard.for_project(cfg)  # E-1: the shared git state forge trusts, recorded before the first agent
+    try:  # E-1: the role's variables and tools, from the base commit the guard recorded (invalid: nothing starts)
+        listed = envlist.load(Path(cfg.project_root), cfg.base_branch, guard.base_commit())
+        policy = listed.role(settings.runtime, role)
     except envlist.EnvListError as exc:
         return _refused(store, ticket, role, cycle, member, preflight.Refusal("env-list", str(exc)), False)
     recorded.update(env_list_blob=policy.blob, env_list_base=policy.base)
-    guard = gitguard.for_project(cfg)  # E-1: the shared git state forge trusts, recorded before the first agent
     while used[0] < max_attempts:
         if guard.tampered:
             return GIT_HOLD, f"shared git state changed during this run: {', '.join(guard.tampered)}", None, attempt_id
