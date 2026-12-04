@@ -292,14 +292,16 @@ def effective_git_config(env: dict[str, str]) -> dict[str, str]:
          "GIT_CONFIG_VALUE_2": ".husky"},
     ],
 )  # fmt: skip
-def test_a_configured_env_cannot_displace_the_hooks_off_entries(planted, fake_claude, tmp_path, configured):
+def test_inherited_env_cannot_displace_hooks_off(planted, fake_claude, tmp_path, monkeypatch, configured):
+    """`[runtimes] env` is gone (E-1) and the agent env is built from empty, so forge's entries are the only ones."""
     cfg, _store, _ticket, worktree, _marker = planted
     shim, calls = fake_claude
-    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim), "env": configured}})
+    for name, value in configured.items():
+        monkeypatch.setenv(name, value)
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim)}})
     get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
     effective = effective_git_config(calls()[0]["git_config"])
-    assert effective["core.hookspath"] == "/dev/null" and effective["core.fsmonitor"] == "false"
-    assert effective.get("a.b", "c") == "c", "the configured entries themselves are kept"
+    assert effective == {"core.hookspath": "/dev/null", "core.fsmonitor": "false"}
 
 
 @pytest.mark.parametrize(
@@ -307,12 +309,13 @@ def test_a_configured_env_cannot_displace_the_hooks_off_entries(planted, fake_cl
     [
         ("extra_args", ["--setting-sources", "user,project,local"], "--setting-sources is not allowed"),
         ("extra_args", ["--setting-sources=project"], "--setting-sources is not allowed"),
-        ("write_args", ["--permission-mode", "acceptEdits", "--settings", "s.json"], "--settings is not allowed"),
+        ("write_args", ["--permission-mode", "acceptEdits", "--settings", "s.json"], "--settings"),
         ("read_only_args", ["--safe-mode"], "--safe-mode is not allowed"),
         ("extra_args", ["--bare"], "--bare is not allowed"),
-        ("extra_args", ["--mcp-config", "mcp.json"], "relative path"),
-        ("extra_args", ["--mcp-config", str(Path.home() / "ok.json"), ".mcp.json"], "relative"),
-        ("extra_args", ["--mcp-config=tools/mcp.json"], "relative path"),
+        # E-1 refuses --mcp-config and --settings outright (they would widen a role's tools), relative or not
+        ("extra_args", ["--mcp-config", "mcp.json"], "--mcp-config"),
+        ("extra_args", ["--mcp-config", str(Path.home() / "ok.json"), ".mcp.json"], "--mcp-config"),
+        ("extra_args", ["--mcp-config=tools/mcp.json"], "--mcp-config"),
         ("extra_args", ["--plugin-dir", "plugins"], "relative path"),
         ("extra_args", ["--append-system-prompt-file", "CLAUDE.md"], "relative path"),
         ("extra_args", ["--plugin-dir", "{x"], "relative path"),  # inline JSON only for --mcp-config and --agents
@@ -332,49 +335,63 @@ def test_config_rejects_claude_args_that_reopen_a_source(project, key, args, rea
 
 
 @pytest.mark.parametrize(
-    ("env", "reason"),
+    "env",
     [
-        ({"CLAUDE_CODE_SAFE_MODE": "1"}, "CLAUDE_CODE_SAFE_MODE"),
-        ({"CLAUDE_CODE_SIMPLE": "1"}, "CLAUDE_CODE_SIMPLE"),
-        ({"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}, "ADDITIONAL_DIRECTORIES"),
-        ({"CLAUDE_CONFIG_DIR": "claude-home"}, "relative path"),
-        ({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}, "may only be 1"),
-        ({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""}, "may only be 1"),
+        {"CLAUDE_CODE_SAFE_MODE": "1"},
+        {"CLAUDE_CODE_SIMPLE": "1"},
+        {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"},
+        {"CLAUDE_CONFIG_DIR": "claude-home"},
+        {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"},
     ],
 )
-def test_config_rejects_claude_env_that_reopens_a_source(project, env, reason):
+def test_config_has_no_claude_env_to_reopen_a_source(project, env):
+    """`[runtimes.<name>] env` is gone (E-1): variables are listed in .forge/env.toml, which refuses these names."""
     from agent_factory.config import ConfigError, parse_config
 
     table = "\n".join(f"{k} = {json.dumps(v)}" for k, v in env.items())
-    with pytest.raises(ConfigError, match=reason):
+    with pytest.raises(ConfigError, match="env is not supported"):
         parse_config(project, f"[runtimes.claude.env]\n{table}\n")
-    with pytest.raises(ConfigError, match=reason):
+    with pytest.raises(ConfigError, match="env is not supported"):
         parse_config(project, f'[runtimes.fast]\nkind = "claude"\n[runtimes.fast.env]\n{table}\n')
 
 
-def test_a_config_built_in_code_cannot_pass_a_forbidden_env_either(planted, fake_claude, tmp_path):
+def test_forbidden_claude_env_in_forge_environment_never_reaches_the_agent(planted, fake_claude, tmp_path, monkeypatch):
+    cfg, _store, _ticket, worktree, _marker = planted
+    shim, calls = fake_claude
+    for name in ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"):
+        monkeypatch.setenv(name, "1")
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim)}})
+    get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+    assert calls()[0]["claude_env"] == {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
+
+def test_an_inherited_relative_claude_config_dir_refuses_the_attempt(planted, fake_claude, tmp_path, monkeypatch):
+    from agent_factory import preflight
     from agent_factory.runtimes import RuntimeConfigError
 
+    cfg, store, ticket, worktree, _marker = planted
+    shim, calls = fake_claude
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "claude-home")
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim)}})
+    runtime = get_runtime(cfg, "claude")
+    refusal = preflight.check(cfg, store, ticket.id, runtime, "claude", WRITE, worktree)
+    assert refusal is not None and refusal.check == "runtime" and "relative path" in refusal.reason
+    with pytest.raises(RuntimeConfigError, match="relative path"):
+        runtime.run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+    assert not (tmp_path / "rec" / "calls.jsonl").exists(), "the agent never started"
+
+
+def test_an_inherited_absolute_claude_config_dir_is_passed(planted, fake_claude, tmp_path, monkeypatch):
     cfg, _store, _ticket, worktree, _marker = planted
-    shim, _calls = fake_claude
-    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim), "env": {"CLAUDE_CODE_SIMPLE": "1"}}})
-    with pytest.raises(RuntimeConfigError, match="CLAUDE_CODE_SIMPLE"):
-        get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+    shim, calls = fake_claude
+    home = str(tmp_path / "claude-home")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", home)
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim)}})
+    get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+    assert calls()[0]["claude_env"]["CLAUDE_CONFIG_DIR"] == home
 
 
-def test_config_accepts_safe_claude_env(project):
-    from agent_factory.config import parse_config
-
-    home = str(Path.home() / "claude-home")
-    text = f'[runtimes.claude.env]\nCLAUDE_CONFIG_DIR = {json.dumps(home)}\nCLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"\n'
-    assert parse_config(project, text).runtimes["claude"]["env"]["CLAUDE_CONFIG_DIR"] == home
-    parse_config(
-        project, '[runtimes.tpl]\nargv = ["mytool", "{prompt_file}"]\n[runtimes.tpl.env]\nCLAUDE_CODE_SIMPLE = "1"\n'
-    )
-
-
-@pytest.mark.parametrize("source", ["configured", "inherited"])
-def test_git_config_parameters_cannot_displace_the_hooks_off_entries(planted, tmp_path, monkeypatch, source):
+def test_git_config_parameters_cannot_displace_the_hooks_off_entries(planted, tmp_path, monkeypatch):
     """Git applies GIT_CONFIG_PARAMETERS after the GIT_CONFIG_COUNT entries, last one winning."""
     cfg, _store, _ticket, worktree, marker = planted
     hooks = worktree / "evilhooks"
@@ -399,10 +416,7 @@ def test_git_config_parameters_cannot_displace_the_hooks_off_entries(planted, tm
         encoding="utf-8",
     )
     runtime: dict = {"argv": [sys.executable, str(script)]}
-    if source == "configured":
-        runtime["env"] = params
-    else:
-        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", params["GIT_CONFIG_PARAMETERS"])
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", params["GIT_CONFIG_PARAMETERS"])
     cfg = core_config(cfg.project_root, runtimes={"committer": runtime})
     result = get_runtime(cfg, "committer").run("go", worktree, WRITE, None, None, 60, tmp_path / "logs" / "a.log")
     assert result.exit_code == 0, (tmp_path / "logs" / "a.log").read_text(encoding="utf-8")
@@ -415,8 +429,8 @@ def test_git_config_parameters_cannot_displace_the_hooks_off_entries(planted, tm
 def test_config_accepts_safe_claude_args(project):
     from agent_factory.config import parse_config
 
-    absolute = "C:/forge/mcp.json" if os.name == "nt" else "/forge/mcp.json"
-    args = ["--verbose", "--mcp-config", absolute, '{"mcpServers": {}}', "--model", "sonnet"]
+    absolute = "C:/forge/cache" if os.name == "nt" else "/forge/cache"
+    args = ["--verbose", "--add-dir", absolute, "--agents", '{"helper": {}}', "--model", "sonnet"]
     cfg = parse_config(project, f"[runtimes.claude]\nextra_args = {json.dumps(args)}\n")
     assert cfg.runtimes["claude"]["extra_args"] == args
     parse_config(project, '[runtimes.tpl]\nargv = ["mytool", "--settings", "x.json", "{prompt_file}"]\n')
