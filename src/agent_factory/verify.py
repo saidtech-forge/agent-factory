@@ -21,7 +21,16 @@ from typing import TYPE_CHECKING
 
 from agent_factory import envlist, gitguard
 from agent_factory.config import CONFIG_RELPATH, Config, ConfigError, parse_config
-from agent_factory.gitops import changed_protected, ensure_worktree, fetch_base, git, short_ref
+from agent_factory.gitops import (
+    GitError,
+    changed_protected,
+    ensure_worktree,
+    fetch_base,
+    git,
+    protected_drift,
+    read_blob,
+    short_ref,
+)
 from agent_factory.state import artifact_path
 
 if TYPE_CHECKING:
@@ -42,10 +51,14 @@ def base_config(cfg: Config, base_ref: str | None = None, base: str | None = Non
     base_ref = base_ref or fetch_base(cfg)
     label = f"{short_ref(base_ref)}:{CONFIG_RELPATH.as_posix()}"
     base = base or base_commit(cfg, base_ref)
-    proc = git(cfg.project_root, "show", f"{base}:{CONFIG_RELPATH.as_posix()}", check=False) if base else None
-    if proc is None or proc.returncode != 0:
+    try:  # E-1: hashed again, so a loose object rewritten in place cannot change the committed config
+        found = read_blob(cfg.project_root, base, CONFIG_RELPATH.as_posix()) if base else None
+        text = found[1].decode("utf-8") if found else ""
+    except (GitError, UnicodeDecodeError) as exc:
+        raise ConfigError(Path(label), f"cannot read: {exc}") from exc
+    if found is None:
         return cfg, f"working-copy config ({label} not found)"
-    return parse_config(cfg.project_root, proc.stdout, Path(label)), label
+    return parse_config(cfg.project_root, text, Path(label)), label
 
 
 def git_bash() -> str | None:
@@ -173,6 +186,9 @@ def run_verify(cfg: Config, ticket: Ticket, cycle: int, after_sync: bool = False
         protected = changed_protected(
             dataclasses.replace(cfg, protected=base.protected), ticket, base_ref=commit or base_ref
         )
+        if after_sync and commit:
+            drift = protected_drift(dataclasses.replace(cfg, protected=base.protected), ticket, commit)
+            protected = sorted(set(protected) | set(drift))
         if protected:
             problems.append(f"protected paths modified or deleted: {', '.join(protected)}")
         lines.append(f"Protected paths changed: {', '.join(protected) or 'none'}")
