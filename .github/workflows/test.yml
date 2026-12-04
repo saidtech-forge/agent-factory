@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.12"]
     defaults:
       run:
@@ -62,6 +62,148 @@ jobs:
             echo "::error::Test modules exist but pytest collected nothing (exit 5)."
           fi
           exit "$status"
+
+      - name: Upload coverage to Codecov
+        if: always() && hashFiles('coverage.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage.xml
+          flags: ${{ runner.os }}-py${{ matrix.python }}
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+  pytest-windows:
+    name: pytest-windows (py${{ matrix.python }} shard ${{ matrix.shard }}/4)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - name: Configure git for test repositories
+        run: |
+          git config --global user.name "forge-ci"
+          git config --global user.email "forge-ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+
+      - name: Record this shard's test ids
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          uv run pytest --collect-only -q -p no:cacheprovider --splits 4 --group "$SHARD" --splitting-algorithm least_duration | grep -E '^tests/.*::' | LC_ALL=C sort > "ids.$SHARD.txt"
+          echo "shard $SHARD collected $(wc -l < "ids.$SHARD.txt") tests"
+          test -s "ids.$SHARD.txt"
+
+      - name: Run pytest shard with coverage
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: uv run pytest -q --cov=agent_factory --cov-report=term --splits 4 --group "$SHARD" --splitting-algorithm least_duration
+
+      - name: Stage shard coverage data
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: mv .coverage "coverage-data.$SHARD"
+
+      - name: Save shard coverage data and test ids
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-py${{ matrix.python }}-${{ matrix.shard }}
+          path: |
+            coverage-data.${{ matrix.shard }}
+            ids.${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Supplies the required check names `pytest (windows-latest, py3.x)`. It must always run (a skipped
+  # required check counts as passing) and fail unless every Windows shard succeeded.
+  windows-report:
+    name: pytest (windows-latest, py${{ matrix.python }})
+    needs: pytest-windows
+    if: ${{ always() }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require every Windows shard to succeed
+        env:
+          RESULT: ${{ needs.pytest-windows.result }}
+        run: |
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::Windows pytest shards finished with result '$RESULT' (need 'success')."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shard-py${{ matrix.python }}-*
+          path: shard-parts
+          merge-multiple: true
+
+      - name: Verify every test ran exactly once across the shards
+        run: |
+          uv run pytest --collect-only -q -p no:cacheprovider | grep -E '^tests/.*::' | LC_ALL=C sort > ids.full.txt
+          cat shard-parts/ids.{1,2,3,4}.txt | LC_ALL=C sort > ids.union.txt
+          echo "full collection: $(wc -l < ids.full.txt) ids; shard union: $(wc -l < ids.union.txt) ids"
+          LC_ALL=C sort -u ids.full.txt > ids.full.uniq
+          LC_ALL=C sort -u ids.union.txt > ids.union.uniq
+          LC_ALL=C comm -23 ids.full.uniq ids.union.uniq > ids.missing.txt
+          LC_ALL=C comm -13 ids.full.uniq ids.union.uniq > ids.unexpected.txt
+          LC_ALL=C uniq -d ids.union.txt > ids.duplicated.txt
+          if [[ -s ids.full.txt ]] && ! [[ -s ids.missing.txt || -s ids.unexpected.txt || -s ids.duplicated.txt ]] && cmp -s ids.full.txt ids.union.txt; then
+            echo "Every collected test ran in exactly one shard."
+            exit 0
+          fi
+          for kind in missing unexpected duplicated; do
+            if [[ -s "ids.$kind.txt" ]]; then
+              echo "::error::Tests $kind across shards: $(wc -l < "ids.$kind.txt")"
+              cat "ids.$kind.txt"
+            fi
+          done
+          echo "::error::Shard union does not equal the full collection."
+          exit 1
+
+      - name: Reassemble the complete Windows coverage report
+        run: |
+          uv run coverage combine shard-parts/coverage-data.{1,2,3,4}
+          uv run coverage report
+          uv run coverage xml
 
       - name: Upload coverage to Codecov
         if: always() && hashFiles('coverage.xml') != ''

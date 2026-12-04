@@ -74,6 +74,6 @@ def test_ops_sources_carry_copyright(path: Path) -> None:
     assert path.read_text(encoding="utf-8").splitlines()[0] == f"# {COPYRIGHT}"
 
 
-@pytest.mark.parametrize("path", [*ASSETS.iterdir(), SKILL], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [*sorted(ASSETS.iterdir()), SKILL], ids=lambda p: p.name)
 def test_assets_carry_copyright(path: Path) -> None:
     assert COPYRIGHT in path.read_text(encoding="utf-8")
