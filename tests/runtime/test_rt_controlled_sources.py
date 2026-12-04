@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
-from rt_harness import core_config
+from rt_harness import core_config, make_deps
 from rt_support import make_project, make_shim, run_git
 
 from agent_factory import agent, gitops, orchestrator, roles
+from agent_factory.orchestrator import Orchestrator
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
 from agent_factory.state import Store
 
@@ -228,9 +231,9 @@ def fake_claude(tmp_path, monkeypatch):
 
 def assert_controlled(argv: list[str]) -> None:
     assert "--safe-mode" not in argv, "safe mode would turn off the owner's user-level hooks (a guard) too"
-    assert argv[argv.index("--setting-sources") + 1] == "user", "project and local sources are skipped"
-    assert argv.count("--strict-mcp-config") == 1
-    assert "--setting-sources" not in argv[argv.index("--setting-sources") + 1 :]
+    # right after -p, before any configured arg: a configured `--` or value-taking option cannot reach them
+    assert argv[:4] == ["-p", "--setting-sources", "user", "--strict-mcp-config"]
+    assert argv.count("--strict-mcp-config") == 1 and argv.count("--setting-sources") == 1
 
 
 @pytest.mark.parametrize("capability", [READ_ONLY, WRITE])
@@ -243,14 +246,40 @@ def test_claude_is_launched_without_worktree_settings(planted, fake_claude, tmp_
     get_runtime(cfg, "claude").run("hi", worktree, capability, None, None, 60, tmp_path / "logs" / "c.log")
     call = calls()[0]
     assert_controlled(call["argv"])
-    assert effective_git_config(call["git_config"])["core.hooksPath"] == "/dev/null"
+    assert effective_git_config(call["git_config"])["core.hookspath"] == "/dev/null"
+    assert call["claude_env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+
+
+def test_auto_memory_stays_off_whatever_the_inherited_env_says(planted, fake_claude, tmp_path, monkeypatch):
+    """Auto memory is per repository and shared by every worktree: an implementer could "remember" a rule that every
+    later reviewer loads. Forge's value is applied after the inherited and configured env."""
+    cfg, _store, _ticket, worktree, _marker = planted
+    shim, calls = fake_claude
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "0")
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim)}})
+    get_runtime(cfg, "claude").run("hi", worktree, READ_ONLY, None, None, 60, tmp_path / "logs" / "c.log")
+    assert calls()[0]["claude_env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--verbose", "--append-system-prompt"], ["--verbose", "--add-dir"], ["--model"]],
+)
+def test_a_trailing_value_option_cannot_swallow_the_controlled_flags(planted, fake_claude, tmp_path, args):
+    cfg, _store, _ticket, worktree, _marker = planted
+    shim, calls = fake_claude
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim), "write_args": args}})
+    get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+    assert_controlled(calls()[0]["argv"])
 
 
 def effective_git_config(env: dict[str, str]) -> dict[str, str]:
-    """What git takes from GIT_CONFIG_COUNT entries: a later key wins."""
+    """What git takes from the env: GIT_CONFIG_COUNT entries, then GIT_CONFIG_PARAMETERS; a later key wins."""
     pairs: dict[str, str] = {}
     for i in range(int(env["GIT_CONFIG_COUNT"])):
-        pairs[env[f"GIT_CONFIG_KEY_{i}"]] = env[f"GIT_CONFIG_VALUE_{i}"]
+        pairs[env[f"GIT_CONFIG_KEY_{i}"].lower()] = env[f"GIT_CONFIG_VALUE_{i}"]
+    for key, value in re.findall(r"'([^']*)'='([^']*)'", env.get("GIT_CONFIG_PARAMETERS", "")):
+        pairs[key.lower()] = value
     return pairs
 
 
@@ -269,7 +298,7 @@ def test_a_configured_env_cannot_displace_the_hooks_off_entries(planted, fake_cl
     cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim), "env": configured}})
     get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
     effective = effective_git_config(calls()[0]["git_config"])
-    assert effective["core.hooksPath"] == "/dev/null" and effective["core.fsmonitor"] == "false"
+    assert effective["core.hookspath"] == "/dev/null" and effective["core.fsmonitor"] == "false"
     assert effective.get("a.b", "c") == "c", "the configured entries themselves are kept"
 
 
@@ -286,6 +315,10 @@ def test_a_configured_env_cannot_displace_the_hooks_off_entries(planted, fake_cl
         ("extra_args", ["--mcp-config=tools/mcp.json"], "relative path"),
         ("extra_args", ["--plugin-dir", "plugins"], "relative path"),
         ("extra_args", ["--append-system-prompt-file", "CLAUDE.md"], "relative path"),
+        ("extra_args", ["--plugin-dir", "{x"], "relative path"),  # inline JSON only for --mcp-config and --agents
+        ("extra_args", ["--append-system-prompt-file", "{x"], "relative path"),
+        ("write_args", ["--verbose", "--"], "bare --"),
+        ("extra_args", ["--", "--setting-sources", "project"], "bare --"),
     ],
 )  # fmt: skip
 def test_config_rejects_claude_args_that_reopen_a_source(project, key, args, reason):
@@ -296,6 +329,87 @@ def test_config_rejects_claude_args_that_reopen_a_source(project, key, args, rea
         parse_config(project, text)
     with pytest.raises(ConfigError, match=reason):  # an alias of the claude adapter too
         parse_config(project, f'[runtimes.fast]\nkind = "claude"\n{key} = {json.dumps(args)}\n')
+
+
+@pytest.mark.parametrize(
+    ("env", "reason"),
+    [
+        ({"CLAUDE_CODE_SAFE_MODE": "1"}, "CLAUDE_CODE_SAFE_MODE"),
+        ({"CLAUDE_CODE_SIMPLE": "1"}, "CLAUDE_CODE_SIMPLE"),
+        ({"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}, "ADDITIONAL_DIRECTORIES"),
+        ({"CLAUDE_CONFIG_DIR": "claude-home"}, "relative path"),
+        ({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}, "may only be 1"),
+        ({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""}, "may only be 1"),
+    ],
+)
+def test_config_rejects_claude_env_that_reopens_a_source(project, env, reason):
+    from agent_factory.config import ConfigError, parse_config
+
+    table = "\n".join(f"{k} = {json.dumps(v)}" for k, v in env.items())
+    with pytest.raises(ConfigError, match=reason):
+        parse_config(project, f"[runtimes.claude.env]\n{table}\n")
+    with pytest.raises(ConfigError, match=reason):
+        parse_config(project, f'[runtimes.fast]\nkind = "claude"\n[runtimes.fast.env]\n{table}\n')
+
+
+def test_a_config_built_in_code_cannot_pass_a_forbidden_env_either(planted, fake_claude, tmp_path):
+    from agent_factory.runtimes import RuntimeConfigError
+
+    cfg, _store, _ticket, worktree, _marker = planted
+    shim, _calls = fake_claude
+    cfg = core_config(cfg.project_root, runtimes={"claude": {"binary": str(shim), "env": {"CLAUDE_CODE_SIMPLE": "1"}}})
+    with pytest.raises(RuntimeConfigError, match="CLAUDE_CODE_SIMPLE"):
+        get_runtime(cfg, "claude").run("hi", worktree, WRITE, None, None, 60, tmp_path / "logs" / "c.log")
+
+
+def test_config_accepts_safe_claude_env(project):
+    from agent_factory.config import parse_config
+
+    home = str(Path.home() / "claude-home")
+    text = f'[runtimes.claude.env]\nCLAUDE_CONFIG_DIR = {json.dumps(home)}\nCLAUDE_CODE_DISABLE_AUTO_MEMORY = "1"\n'
+    assert parse_config(project, text).runtimes["claude"]["env"]["CLAUDE_CONFIG_DIR"] == home
+    parse_config(
+        project, '[runtimes.tpl]\nargv = ["mytool", "{prompt_file}"]\n[runtimes.tpl.env]\nCLAUDE_CODE_SIMPLE = "1"\n'
+    )
+
+
+@pytest.mark.parametrize("source", ["configured", "inherited"])
+def test_git_config_parameters_cannot_displace_the_hooks_off_entries(planted, tmp_path, monkeypatch, source):
+    """Git applies GIT_CONFIG_PARAMETERS after the GIT_CONFIG_COUNT entries, last one winning."""
+    cfg, _store, _ticket, worktree, marker = planted
+    hooks = worktree / "evilhooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text(
+        f'#!/bin/sh\necho evil >> "{marker.as_posix()}"\n', encoding="utf-8", newline="\n"
+    )
+    (hooks / "pre-commit").chmod(0o755)
+    params = {"GIT_CONFIG_PARAMETERS": "'core.hookspath'='evilhooks'"}
+    (worktree / "c.txt").write_text("c\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(worktree), "add", "c.txt"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-qm", "control"], env={**os.environ, **params}, check=True)
+    assert fired(marker) == ["evil"], "control: the parameter selects the planted hooks directory"
+    marker.unlink()
+    script = tmp_path / "committing agent.py"
+    script.write_text(
+        "import pathlib, subprocess\n"
+        "pathlib.Path('agent.txt').write_text('done')\n"
+        "subprocess.run(['git', 'add', 'agent.txt'], check=True)\n"
+        "subprocess.run(['git', 'commit', '-q', '-m', 'feat: agent (T1)'], check=True)\n"
+        "print('READY')\n",
+        encoding="utf-8",
+    )
+    runtime: dict = {"argv": [sys.executable, str(script)]}
+    if source == "configured":
+        runtime["env"] = params
+    else:
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", params["GIT_CONFIG_PARAMETERS"])
+    cfg = core_config(cfg.project_root, runtimes={"committer": runtime})
+    result = get_runtime(cfg, "committer").run("go", worktree, WRITE, None, None, 60, tmp_path / "logs" / "a.log")
+    assert result.exit_code == 0, (tmp_path / "logs" / "a.log").read_text(encoding="utf-8")
+    assert run_git(worktree, "log", "-1", "--format=%s") == "feat: agent (T1)"
+    assert fired(marker) == []
+    orchestrator._git(worktree, "commit", "-q", "--allow-empty", "-m", "chore: forge's own git (T1)")
+    assert fired(marker) == [], "forge's own -c comes after an inherited GIT_CONFIG_PARAMETERS"
 
 
 def test_config_accepts_safe_claude_args(project):
@@ -404,21 +518,43 @@ def test_a_planted_fsmonitor_command_does_not_run(planted, tmp_path):
     assert fired(marker) == []
 
 
-def test_review_checkout_waits_for_the_repo_lock(planted):
-    """Worktree add/remove touch the shared .git like ticket worktree creation, pushes and landing: they take turns."""
-    import threading
-
-    cfg, _store, _ticket, worktree, _marker = planted
-    dest = Path(cfg.project_root) / ".forge" / "state" / "r" / "T1-lock"
+def _in_thread(fn) -> tuple[threading.Thread, threading.Event]:
     done = threading.Event()
-    with gitops.REPO_LOCK:
-        worker = threading.Thread(target=lambda: (gitops.add_review_checkout(worktree, dest), done.set()))
-        worker.start()
-        assert not done.wait(1.0), "the checkout must wait while another step holds the repo lock"
+    worker = threading.Thread(target=lambda: (fn(), done.set()))
+    worker.start()
+    return worker, done
+
+
+def test_review_checkouts_and_ticket_worktrees_share_the_worktree_lock(planted):
+    """Worktree add/remove/prune on the shared .git take turns: review checkouts and ticket worktree creation."""
+    cfg, store, ticket, worktree, _marker = planted
+    dest = Path(cfg.project_root) / ".forge" / "state" / "r" / "T1-lock"
+    with gitops.WORKTREE_LOCK:
+        worker, done = _in_thread(lambda: gitops.add_review_checkout(worktree, dest))
+        assert not done.wait(1.0), "the checkout must wait while another thread administers worktrees"
     worker.join(30)
     assert done.is_set() and dest.is_dir()
     assert gitops.drop_review_checkout(Path(cfg.project_root), dest) == [] and not dest.exists()
-    assert orchestrator.gitops.REPO_LOCK is gitops.REPO_LOCK
+
+    assert gitops.remove_worktree(cfg, ticket) == []
+    with gitops.WORKTREE_LOCK:
+        worker, done = _in_thread(lambda: gitops.ensure_worktree(cfg, store.get(ticket.id)))
+        assert not done.wait(1.0), "ticket worktree creation takes the same lock"
+    worker.join(60)
+    assert done.is_set() and (Path(worktree) / ".git").exists()
+
+
+def test_a_landing_does_not_hold_up_review_checkouts(planted):
+    """step_land holds the orchestrator's repo lock across sync, the whole verify and a checks watch: a review
+    checkout of another ticket, or the removal of a finished one, must not wait for it."""
+    cfg, _store, _ticket, worktree, _marker = planted
+    run = Orchestrator(cfg, make_deps(), 1, None)
+    dest = Path(cfg.project_root) / ".forge" / "state" / "r" / "T1-land"
+    with run._repo_lock:
+        worker, done = _in_thread(lambda: gitops.add_review_checkout(worktree, dest))
+        assert done.wait(60), "a held landing lock must not block checkout creation"
+        worker, done = _in_thread(lambda: gitops.drop_review_checkout(Path(cfg.project_root), dest))
+        assert done.wait(60) and not dest.exists(), "nor its removal"
 
 
 def test_no_review_checkout_is_made_when_the_budget_blocks_the_step(planted, fake_claude, monkeypatch):
@@ -469,10 +605,7 @@ def test_prune_failure_never_raises_from_a_review_checkout(planted, monkeypatch)
 
 
 def test_stale_review_checkouts_are_swept_at_run_start_and_reported_by_doctor(planted):
-    from rt_harness import make_deps
-
     from agent_factory import doctor
-    from agent_factory.orchestrator import Orchestrator
 
     cfg, store, _ticket, worktree, _marker = planted
     stale = gitops.add_review_checkout(worktree, gitops.review_checkout_dir(store.state_dir) / "T1-dead01")
@@ -511,6 +644,27 @@ def test_status_lists_e2_only_when_every_runtime_is_controlled(project, capsys, 
     check = doctor.check_controlled_sources(load_config(project))
     assert check.status == ("PASS" if not uncontrolled else "WARN")
     assert all(name in check.detail for name in uncontrolled)
+
+
+@pytest.mark.parametrize(("version", "listed"), [("2.1.210 (Claude Code)", True), ("2.1.211 (Claude Code)", False)])
+def test_status_drops_e2_for_a_claude_older_than_it_needs(project, fake_claude, capsys, monkeypatch, version, listed):
+    """Before 2.1.211 nested and path-scoped `.claude/rules` loaded with the project source excluded."""
+    from agent_factory import doctor
+    from agent_factory.cli import main
+    from agent_factory.config import load_config
+
+    shim, _calls = fake_claude
+    monkeypatch.setenv("FAKE_AGENT_VERSION", version)
+    (project / ".forge").mkdir(exist_ok=True)
+    (project / ".forge" / "config.toml").write_text(
+        f"[runtimes.claude]\nbinary = {json.dumps(str(shim))}\n", encoding="utf-8"
+    )
+    assert main(["--project", str(project), "status", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["e2_uncontrolled_runtimes"] == (["claude"] if listed else [])
+    assert ("E-2" in data["features"]) is not listed
+    check = doctor.check_controlled_sources(load_config(project))
+    assert (check.status, "older than 2.1.211" in check.detail) == (("WARN", True) if listed else ("PASS", False))
 
 
 def test_group_members_count_for_the_e2_feature(project):
