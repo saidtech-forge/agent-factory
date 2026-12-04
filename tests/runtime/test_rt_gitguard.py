@@ -88,9 +88,14 @@ def test_an_agent_changing_shared_git_state_fails_closed_and_nothing_is_put_back
     # and link with it; the implementer works in the ticket worktree, which stays
     role = "implementer" if plant.startswith("worktree-") else "reviewer-correctness"
     outcome, detail = agent.run_role(cfg, store, ticket, role, 1)
-    assert outcome == "violation" and "agent changed shared git state" in detail
+    # a remote-tracking base that is not origin's tip holds the run, but blames nobody: an owner's fetch looks the same
+    blamed = plant != "remote-tracking"
+    if blamed:
+        assert outcome == "violation" and "agent changed shared git state" in detail
+    else:
+        assert outcome == agent.GIT_HOLD and "shared git state changed" in detail
     (event,) = [e for e in store.events(ticket.id) if e["kind"] == "git.tampered"]
-    assert event["data"]["blamed"] and any(PLANTS[plant] in name for name in event["data"]["changed"])
+    assert event["data"]["blamed"] == blamed and any(PLANTS[plant] in name for name in event["data"]["changed"])
     after = gitguard.snapshot(project, "main")
     assert gitguard.diff(gitguard.recorded_baseline(project), after) or gitguard.broken_links(project), "put back"
     # nothing reaches the remote, no hook runs, and no further attempt starts

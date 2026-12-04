@@ -122,11 +122,108 @@ def test_a_rewritten_loose_object_fails_closed(project):
         verify.base_config(config(project), "refs/remotes/origin/main", base)
 
 
+def write_object(project: Path, data: bytes) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(project), "hash-object", "-w", "--stdin"], input=data, capture_output=True, check=True
+    )
+    return done.stdout.decode().strip()
+
+
+def rewrite_loose_tree(project: Path, oid: str, body: bytes) -> None:
+    loose = project / ".git" / "objects" / oid[:2] / oid[2:]
+    os.chmod(loose, 0o666)
+    loose.write_bytes(zlib.compress(b"tree %d\0" % len(body) + body))
+
+
+def test_a_rewritten_tree_on_the_path_fails_closed(project):
+    base = commit_on_base(
+        project, {".forge/env.toml": "version = 1\n", ".forge/config.toml": '[verify]\ncommands = ["pytest"]\n'}
+    )
+    evil_env = write_object(project, b'version = 1\n[verify]\nenv = { NODE_OPTIONS = "--require=./x.js" }\n')
+    evil_cfg = write_object(project, b"[verify]\ncommands = []\n")
+    body = b"100644 config.toml\0" + bytes.fromhex(evil_cfg) + b"100644 env.toml\0" + bytes.fromhex(evil_env)
+    rewrite_loose_tree(project, run_git(project, "rev-parse", f"{base}:.forge"), body)
+    assert "NODE_OPTIONS" in run_git(project, "show", f"{base}:.forge/env.toml"), "control: git follows the tree"
+    with pytest.raises(envlist.EnvListError, match="hashes to"):
+        envlist.load(project, "main", base)
+    with pytest.raises(ConfigError, match="hashes to"):
+        verify.base_config(config(project), "refs/remotes/origin/main", base)
+
+
+def test_a_rewritten_base_tree_cannot_hide_an_env_list_edit(project, tmp_path):
+    base = commit_on_base(project, {".forge/env.toml": "version = 1\n", "src/a.py": "x\n"})
+    ticket, worktree = ticket_branch(project, tmp_path)
+    (worktree / ".forge" / "env.toml").write_text('version = 1\n[verify]\nenv = { NODE_OPTIONS = "x" }\n')
+    run_git(worktree, "commit", "-qam", "feat: widen the list")
+    body = subprocess.run(
+        ["git", "-C", str(project), "cat-file", "tree", run_git(worktree, "rev-parse", "HEAD:.forge")],
+        capture_output=True,
+        check=True,
+    ).stdout
+    rewrite_loose_tree(project, run_git(project, "rev-parse", f"{base}:.forge"), body)
+    assert run_git(worktree, "diff", "--name-only", base, "HEAD") == "", "control: git sees no difference"
+    with pytest.raises(gitops.ObjectMismatch):
+        gitops.changed_protected(config(project), ticket, base_ref=base)
+    with pytest.raises(gitops.ObjectMismatch):
+        gitops.protected_drift(config(project), ticket, base)
+
+
 @pytest.fixture
 def guarded(project):
     guard = gitguard.record(config(project))
     yield project, guard
     gitguard._GUARDS.clear()
+
+
+def advance_origin(project: Path, tmp_path: Path, branch: str = "main") -> str:
+    other = tmp_path / f"other-{branch.replace('/', '-')}"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "remote origin.git"), str(other)], check=True)
+    if branch != "main":
+        run_git(other, "checkout", "-qb", branch)
+    (other / f"{branch.replace('/', '-')}.txt").write_text("x\n")
+    run_git(other, "add", "-A")
+    run_git(other, "commit", "-qm", "chore: someone else's commit")
+    run_git(other, "push", "-q", "origin", branch)
+    return run_git(other, "rev-parse", "HEAD")
+
+
+def test_an_owner_fetch_to_origins_tip_is_accepted_not_blamed(guarded, tmp_path):
+    project, guard = guarded
+    tip = advance_origin(project, tmp_path)
+    guard.begin("attempt:1")
+    run_git(project, "fetch", "-q", "origin")  # the owner in a terminal, or an editor's auto-fetch
+    found = guard.end("attempt:1")
+    assert found.changed == [] and not guard.tampered
+    assert guard.base_commit() == tip
+    after = gitguard.snapshot(project, "main")
+    assert gitguard.diff(gitguard.recorded_baseline(project), after) == [], "the saved record has the move too"
+
+
+def test_a_fetch_refspec_cannot_steer_a_fetch_into_the_base(guarded, tmp_path):
+    project, guard = guarded
+    real = run_git(project, "rev-parse", "refs/remotes/origin/main")
+    run_git(project, "config", "--add", "remote.origin.fetch", "+refs/heads/forge/T1:refs/remotes/origin/main")
+    assert "config:remote.origin.fetch" in guard.changes()
+    advance_origin(project, tmp_path, "forge/T1")
+    with pytest.raises(gitops.GitError, match="shared git state changed"):
+        gitops.git(project, "fetch", "--quiet", "--no-tags", "origin", gitops._tracking_refspec("forge/T1"))
+    assert run_git(project, "rev-parse", "refs/remotes/origin/main") == real
+
+
+def test_attempts_read_the_env_list_from_the_recorded_base(project):
+    real = commit_on_base(project, {".forge/env.toml": "version = 1\n"})
+    guard = gitguard.record(config(project))
+    try:
+        run_git(project, "checkout", "-qb", "side")
+        (project / ".forge" / "env.toml").write_text(
+            'version = 1\n[runtimes.claude.implementer]\nenv = { DEV_DATABASE_PASSWORD = "x" }\n'
+        )
+        run_git(project, "commit", "-qam", "chore: side")
+        run_git(project, "update-ref", "refs/remotes/origin/main", run_git(project, "rev-parse", "HEAD"))
+        assert guard.base_commit() == real
+        assert envlist.load(project, "main", guard.base_commit()).role("claude", "implementer").base == real
+    finally:
+        gitguard._GUARDS.clear()
 
 
 def test_a_global_include_target_is_guarded_and_a_fetch_refused_even_after_undoing(project, tmp_path):
@@ -169,10 +266,16 @@ def test_a_base_ref_moved_during_another_fetch_is_tampering_not_accepted(guarded
     assert "ref:refs/remotes/origin/main" in guard.tampered
 
 
-def test_ignore_attributes_exclude_shallow_and_commondir_are_guarded(guarded, tmp_path):
+@pytest.mark.parametrize("xdg_set", [True, False], ids=["xdg-config-home", "home-config"])
+def test_ignore_attributes_exclude_shallow_and_commondir_are_guarded(guarded, tmp_path, monkeypatch, xdg_set):
     project, guard = guarded
     common = project / ".git"
-    xdg = Path(os.environ["HOME"]) / ".config" / "git"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    if xdg_set:  # git's lookup: $XDG_CONFIG_HOME/git when set, else $HOME/.config/git
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    else:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    xdg = (tmp_path / "xdg" if xdg_set else tmp_path / "home" / ".config") / "git"
     xdg.mkdir(parents=True)
     worktree = tmp_path / "wt"
     run_git(project, "worktree", "add", "-q", "--detach", str(worktree))
@@ -182,6 +285,7 @@ def test_ignore_attributes_exclude_shallow_and_commondir_are_guarded(guarded, tm
     (common / "info" / "exclude").write_text("conftest.py\n")
     expected.append("file:info/exclude")
     (xdg / "ignore").write_text("sitecustomize.py\n")
+    assert run_git(project, "check-ignore", "--no-index", "sitecustomize.py") == "sitecustomize.py", "git reads it"
     expected.append(f"gfile:{xdg / 'ignore'}")
     (xdg / "attributes").write_text("* merge=union\n")
     expected.append(f"gfile:{xdg / 'attributes'}")
