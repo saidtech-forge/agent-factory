@@ -59,9 +59,16 @@ Shared git state (`agent_factory.gitguard`) is recorded at `forge run` start and
 after every verify run, and before and after every network git command: config values (repository, global and system,
 includes followed) and their files, per-worktree config, hooks, `info/attributes`, `info/exclude`, `info/grafts`,
 `objects/info/alternates`, `shallow`, the global ignore and attributes files, `refs/replace/*`, the remote-tracking base
-ref, refs named like the base, and each worktree's `gitdir`, `commondir` and `.git` link. The list and the base
-config are read with their object ids hashed again. A change is never put back; the run pauses (`git.tampered`,
-`git-hold`), and `forge doctor` fails with the changed names until the owner removes `.forge/state/git-tampered.json`.
+ref, refs named like the base, and each worktree's `gitdir`, `commondir` and `.git` link. The env list and the base
+config are read through one `git cat-file --batch`: the commit, the root tree, every subtree on the path and the blob
+are each hashed again (SHA-1 or SHA-256, as the repository uses) and the path is walked from forge's own parse of
+those trees. Verify's post-sync protected check lists the base and the head from every tree, each hashed the same way,
+and both checks compare `.forge/env.toml` at the merge base and the head through verified trees (the `git diff` they
+also run is not object-verified). Any object whose content does not hash to its id
+fails closed. A remote-tracking base ref moved by the owner (a fetch, a pull, an editor's auto-fetch) is accepted
+when `git ls-remote origin` shows it is origin's tip; otherwise the run holds without blaming an attempt. A change is
+never put back; the run pauses (`git.tampered`, `git-hold`), and `forge doctor` fails with the changed names until the
+owner removes `.forge/state/git-tampered.json`.
 
 ```toml
 # .forge/env.toml, read from the base branch only; no ticket may add, modify or delete it

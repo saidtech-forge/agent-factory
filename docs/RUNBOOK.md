@@ -119,6 +119,11 @@ git status
 git merge --no-commit --no-ff origin/main; git diff --name-only --diff-filter=U; git merge --abort
 ```
 
+Fetching (or pulling, or letting an editor auto-fetch) while `forge run` is running is fine: when it moves
+`origin/main`, forge checks it against `git ls-remote origin` and accepts it if it is origin's tip. A remote-tracking
+base that does not match origin (for example a local `git update-ref`) pauses the run (`git-hold`) without blaming an
+agent; see `forge doctor`.
+
 **Fix.**
 
 - Let the implementer resolve it: the sync aborts cleanly on conflict and the ticket returns to `implement`; if it
