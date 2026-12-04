@@ -115,23 +115,30 @@ def _guarded_ref(name: str, base: str, local_base: bool) -> bool:
     return False
 
 
-def _config(root: Path, scope: str, prefix: str, items: dict[str, str]) -> None:
-    """Effective values of one config scope, includes followed (`<prefix>:<key>`), and the files they come from."""
+_SCOPES = {"local": "config", "worktree": "config", "global": "gconfig", "system": "sconfig"}
+
+
+def _config(root: Path, items: dict[str, str]) -> dict[str, str]:
+    """Effective config values by scope, includes followed (`config:`, `gconfig:`, `sconfig:<key>`), and the global
+    and system files they come from, in one git call. Returns the last value of each key (for paths it names)."""
     from agent_factory.gitops import git
 
-    listed = git(root, "config", scope, "--includes", "--show-origin", "--list", "-z", check=False).stdout
+    listed = git(root, "config", "--list", "--show-scope", "--show-origin", "--includes", "-z", check=False).stdout
     parts = listed.split("\0")
     values: dict[str, list[str]] = {}
-    for origin, entry in zip(parts[0::2], parts[1::2], strict=False):
+    last: dict[str, str] = {}
+    for scope, origin, entry in zip(parts[0::3], parts[1::3], parts[2::3], strict=False):
+        prefix = _SCOPES.get(scope)
         key, _, value = entry.partition("\n")
         key = key.lower()
-        if scope == "--local" and _HARMLESS_KEYS.match(key):
+        if prefix is None or (prefix == "config" and _HARMLESS_KEYS.match(key)):
             continue
-        values.setdefault(key, []).append(value)
-        source = origin.removeprefix("file:")
-        if origin.startswith("file:") and scope != "--local":
-            items[f"global:{source}"] = _digest(_read(Path(source)))
-    items |= {f"{prefix}:{key}": _digest("\0".join(v).encode()) for key, v in values.items()}
+        values.setdefault(f"{prefix}:{key}", []).append(value)
+        last[key] = value
+        if prefix != "config" and origin.startswith("file:"):
+            items[f"global:{origin.removeprefix('file:')}"] = _digest(_read(Path(origin.removeprefix("file:"))))
+    items |= {name: _digest("\0".join(v).encode()) for name, v in values.items()}
+    return last
 
 
 def admin_names(root: Path) -> set[str]:
@@ -164,14 +171,10 @@ def snapshot(root: Path, base_branch: str) -> dict[str, str]:
         items[f"hook:{path.name}"] = _digest(_read(path)) if path.is_file() else "dir"
     for path in _global_configs():
         items[f"global:{path}"] = _digest(_read(path))
-    _config(root, "--local", "config", items)
-    _config(root, "--global", "gconfig", items)
-    _config(root, "--system", "sconfig", items)
+    last = _config(root, items)
     ignore_files = {_xdg_git() / "ignore", _xdg_git() / "attributes"}
-    for key in ("core.excludesFile", "core.attributesFile"):
-        named = git(root, "config", "--path", "--get", key, check=False).stdout.strip()
-        if named:
-            ignore_files.add(Path(named))
+    named = (last.get("core.excludesfile"), last.get("core.attributesfile"))
+    ignore_files |= {Path(os.path.expanduser(value)) for value in named if value}
     items |= {f"gfile:{path}": _digest(_read(path)) for path in sorted(ignore_files)}
     refs = git(root, "for-each-ref", "--format=%(refname) %(objectname)", check=False).stdout
     pairs = [line.partition(" ")[::2] for line in refs.splitlines()]
@@ -299,6 +302,7 @@ class Guard:
 
 _GUARDS: dict[Path, Guard] = {}
 _REGISTRY = threading.Lock()
+_FIRST_USE = threading.Lock()
 
 
 def state_dir_of(root: Path) -> Path:
@@ -319,9 +323,10 @@ def for_project(cfg: Any) -> Guard:
     """The project's guard, recording its baseline on first use in this process."""
     root = Path(cfg.project_root)
     common = common_dir(root) or root.resolve()
-    with _REGISTRY:
-        guard = _GUARDS.get(common)
-    return guard if guard is not None else record(cfg)
+    with _FIRST_USE:  # parallel seats asking at once share one baseline (and one record of forge's own admin)
+        with _REGISTRY:
+            guard = _GUARDS.get(common)
+        return guard if guard is not None else record(cfg)
 
 
 def lookup(cwd: Path) -> Guard | None:
