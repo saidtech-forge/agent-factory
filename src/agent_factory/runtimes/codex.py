@@ -9,7 +9,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from agent_factory.gitops import HOOKS_OFF
+from agent_factory.gitops import HOOKS_OFF, git_env
 from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessOutcome, int_or_none, read_text
 
 # approval_policy=never matters: with the user's default on-request policy an escalation request from inside the
@@ -61,6 +61,7 @@ def git_common_dir(cwd: Path) -> str | None:
         capture_output=True,
         text=True,
         check=False,
+        env=git_env(["rev-parse"]),
     )
     return proc.stdout.strip() or None if proc.returncode == 0 else None
 
