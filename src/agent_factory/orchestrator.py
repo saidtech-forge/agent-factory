@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import agent, connectors, roles
+from agent_factory import agent, connectors, gitguard, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
@@ -33,6 +33,7 @@ from agent_factory.gitops import git_env
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
+HOLDS = ("budget-hold", agent.GIT_HOLD)  # the ticket stays where it is; the run starts no new attempts
 DOCTOR_FAIL = 2  # doctor exits 1 for WARN-only, 2 when any check FAILs
 ACTIVE_PHASES = ("triage", "plan", "implement", "verify", "review", "signoff", "land")
 TERMINAL_PHASES = ("landed", "declined")
@@ -121,6 +122,7 @@ class Orchestrator:
         self.main_store: Any = None
         self.held: str | None = None  # a run or daily budget limit: no new attempts this run (design 6.7)
         self.connector: Any = None  # the optional Mahmoud OS connector (design 9), loaded only when enabled
+        self.guard: Any = None  # E-1: shared git state recorded at run start (gitguard)
 
     # -- per-thread collaborators: each worker thread owns its own Store/GitHub instance --------------------------
 
@@ -164,6 +166,8 @@ class Orchestrator:
             except self.deps.gitops.GitError as exc:
                 self.say(f"forge run: could not fetch the base branch; using the last fetched one ({exc})")
                 self.main_store.event(None, "base.fetch-failed", {"error": str(exc)[-500:]})
+            # E-1: the shared git state every later check compares with, recorded before any agent of this run
+            self.guard = gitguard.record(self.cfg)
             for name in groups.clear_unavailable(self.cfg, self.main_store):
                 self.say(f"forge run: agent-group member {name} is available again")
             self.connector = connectors.load(self.cfg)
@@ -322,6 +326,10 @@ class Orchestrator:
         return [t for t in self.main_store.list(phases) if self.wanted(t)]
 
     def actionable(self) -> list[str]:
+        if self.guard is not None and self.guard.tampered and not self.held:
+            self.main_store.event(None, "git.tampered", {"changed": self.guard.tampered})
+            self.held = f"shared git state changed during this run: {', '.join(self.guard.tampered)}"
+            self.say(f"forge run: {self.held}; no new attempts; see `forge doctor`")
         if self.held:
             return []
         due = []
@@ -432,7 +440,7 @@ class Orchestrator:
             return self.needs_owner(store, ticket, f"{role}: no agent-group member can run: {detail}")
         if outcome == "budget":
             return self.needs_owner(store, ticket, f"{role}: {detail}")
-        if outcome == "budget-hold":
+        if outcome in HOLDS:
             return self.hold(ticket, detail)
         self.needs_owner(store, ticket, f"{role} attempt failed ({outcome}): {detail}")
 
@@ -574,6 +582,10 @@ class Orchestrator:
     def step_verify(self, store: Any, ticket: Any) -> None:
         cycle = max(1, int(ticket.cycle or 0))
         ok, _report = self.deps.verify.run_verify(self.cfg, ticket, cycle)
+        tampered = gitguard.for_project(self.cfg).tampered
+        if not ok and tampered:  # the branch is not to blame for what another agent may have changed
+            store.event(ticket.id, "git.tampered", {"found_by": f"verify {cycle}", "changed": tampered})
+            return self.hold(ticket, f"verify {cycle}: shared git state changed during this run")
         if ok:
             for hop in jev.upgrade(self.cfg, store, store.get(ticket.id)):  # routed tickets only (6.4)
                 self.say(f"[{ticket.id}] JEV route upgraded {hop['from']} -> {hop['to']} ({hop['threshold']})")
@@ -617,11 +629,11 @@ class Orchestrator:
             results = list(pool.map(lambda role: self._review_one(ticket.id, role, cycle), todo))
         route = (ticket.route or {}).get("sha256")
         store.event(ticket.id, "review.panel", {"cycle": cycle, "route": route, "results": [list(r) for r in results]})
-        held = [verdict for _, outcome, verdict in results if outcome == "budget-hold"]
+        held = [verdict for _, outcome, verdict in results if outcome in HOLDS]
         failures = [
             f"{role} ({outcome}: {verdict})"
             for role, outcome, verdict in results
-            if outcome not in ("ok", "wait", "budget", "budget-hold")
+            if outcome not in ("ok", "wait", "budget", *HOLDS)
         ]
         if held:
             self.hold(ticket, held[0])  # the run starts no new attempts, whatever this ticket does next
