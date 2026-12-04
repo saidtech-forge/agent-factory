@@ -84,7 +84,10 @@ def test_an_agent_changing_shared_git_state_fails_closed_and_nothing_is_put_back
     cfg = planting(project, plant, leak)
     store, ticket, _ = ticket_with_commit(project, cfg, f"g-{plant}")
     gitguard.record(cfg)
-    outcome, detail = agent.run_role(cfg, store, ticket, "reviewer-correctness", 1)
+    # a reviewer runs in a throwaway checkout (E-2) that is removed after the step, taking its own worktree config
+    # and link with it; the implementer works in the ticket worktree, which stays
+    role = "implementer" if plant.startswith("worktree-") else "reviewer-correctness"
+    outcome, detail = agent.run_role(cfg, store, ticket, role, 1)
     assert outcome == "violation" and "agent changed shared git state" in detail
     (event,) = [e for e in store.events(ticket.id) if e["kind"] == "git.tampered"]
     assert event["data"]["blamed"] and any(PLANTS[plant] in name for name in event["data"]["changed"])

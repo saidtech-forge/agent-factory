@@ -147,7 +147,12 @@ class Guard:
             pass
 
     def changes(self) -> list[str]:
-        return [*diff(self.baseline, snapshot(self.root, self.base_branch)), *broken_links(self.root)]
+        from agent_factory.gitops import WORKTREE_LOCK
+
+        # forge's own review checkouts (E-2) are added and removed under WORKTREE_LOCK: a half-made one has git's
+        # record before its `.git` file and must not read as a broken link
+        with WORKTREE_LOCK:
+            return [*diff(self.baseline, snapshot(self.root, self.base_branch)), *broken_links(self.root)]
 
     def begin(self, who: str) -> None:
         with self.lock:
