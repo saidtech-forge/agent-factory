@@ -108,8 +108,10 @@ for it; Claude Code roles also get only their listed tools. Verified flags per C
 [docs/RUNTIMES.md](docs/RUNTIMES.md).
 
 Upgrading: agents and verify commands no longer see `JAVA_HOME`, `ANDROID_HOME`, `VIRTUAL_ENV`, `NODE_OPTIONS`,
-proxies or CA bundles unless `.forge/env.toml` lists them, and `[runtimes.<name>] env` is no longer accepted. `forge
-doctor` shows what is held back under `env not passed`.
+proxies or CA bundles unless `.forge/env.toml` lists them (`NODE_OPTIONS` and `PYTHONPATH` for verify only), and
+`[runtimes.<name>] env` is no longer accepted. `forge doctor` shows what is held back under `env not passed`. A change
+to the repository's or the global git config, hooks or base refs while `forge run` runs pauses the run; `forge doctor`
+names it.
 
 ## Documentation
 

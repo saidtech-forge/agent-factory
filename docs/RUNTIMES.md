@@ -46,14 +46,20 @@ Agent processes do not inherit forge's environment. Each starts from empty and r
 3. the variables `.forge/env.toml` lists for its runtime and role, each with a reason;
 4. `NO_COLOR=1`.
 
-A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list;
-forge's own git commands in ticket worktrees get 1 only, except `fetch`, `push`, `pull`, `clone` and `ls-remote`.
-`[runtimes.<name>] env` in config is not accepted.
+A name the parent does not have is not passed. Verify commands get 1 and the `[verify]` list, never an agent's list.
+Forge's own git commands get 1 plus `GIT_NO_REPLACE_OBJECTS=1` and `GIT_GRAFT_FILE=/dev/null` (they read real
+objects and history only); network commands add the ssh agent, askpass, Git Credential Manager, proxy, CA bundle and
+`gh` credential-helper variables, nothing else. `[runtimes.<name>] env` in config is not accepted.
 
 The list is read from the base commit: `refs/remotes/origin/<base>` (else `refs/heads/<base>`) resolved once per
 attempt and per verify run. Each attempt records the list's git blob id (`env_list_blob`, `absent` without a file) and
-that commit (`env_list_base`). An agent that changes tags, remote-tracking refs, branches named like the base or the
-shared `.git/config` has the change undone and its attempt fails (`git.tampered`).
+that commit (`env_list_base`).
+
+Shared git state (`agent_factory.gitguard`) is recorded at `forge run` start and checked after every agent attempt,
+after every verify run and before every network git command: config (shared, per worktree, global), hooks,
+`info/attributes`, `info/grafts`, `objects/info/alternates`, `refs/replace/*`, the remote-tracking base ref, refs
+named like the base and each worktree's `.git` link. A change is never put back; the run pauses (`git.tampered`,
+`git-hold`), and `forge doctor` fails with the changed names until the owner removes `.forge/state/git-tampered.json`.
 
 ```toml
 # .forge/env.toml, read from the base branch only; no ticket may add, modify or delete it
@@ -71,16 +77,22 @@ env = { TEST_DATABASE_URL = "local test database of the integration tests" }
 ```
 
 A list may hold the runtime's own model login and local or test credentials, never a production, store or signing
-credential. The check is default-deny by name: a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASS`, `KEY`,
-`CREDENTIAL`, `AUTH`, `PRIVATE` or `PROD`, the word `PAT`, or starting with a signing, store, cloud or registry prefix
-(`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`, `DOCKER_`, `CI_JOB_TOKEN`, `GL_TOKEN`, `NPM_`, `GITHUB_`,
-`GOOGLE_APPLICATION_`, ...) makes the list invalid. The exceptions are the runtime's own login variables (item 2,
-under that runtime only) and names starting `TEST_`, `LOCAL_` or `DEV_`. An invalid list refuses every attempt and
-fails verify. The check reads names, not values.
+credential. The check is default-deny by name (whole words of the name): `TOKEN`, `SECRET`, `PASSWORD`, `PASS`,
+`KEY`, `CREDENTIAL`, `AUTH`, `PAT`, `PRIVATE`, `PROD`, `DSN` and similar; signing, store, cloud and registry prefixes
+(`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`, `DOCKER_`, `NPM_`, `GITHUB_`, `GOOGLE_APPLICATION_`, ...);
+credential files and sessions (`KUBECONFIG`, `NETRC`, `BW_SESSION`, `CLOUDSDK_CONFIG`); and the URL, URI, DSN or
+connection string of a datastore or webhook (`DATABASE_URL`, `MONGODB_URI`, `SLACK_WEBHOOK_URL`). Harmless names
+such as `SSH_AUTH_SOCK`, `DOCKER_HOST`, `NPM_CONFIG_REGISTRY` or `TOKENIZERS_PARALLELISM` are allowed. The exceptions
+are the runtime's own login variables (item 2, in that runtime's tables only) and names starting `TEST_`, `LOCAL_` or
+`DEV_` that hold no `PROD`, `LIVE`, `SECRET`, `PRIVATE` or credential prefix. Names that change how the agent CLI,
+git or a shell starts (`CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE`, `LD_PRELOAD`, `DYLD_*`, `BASH_ENV`,
+`PYTHONSTARTUP`, `GIT_*` other than identity) are refused; `NODE_OPTIONS` and `PYTHONPATH` only in `[verify]`. An
+invalid list refuses every attempt and fails verify. The check reads names, not values.
 
 Tools: Claude Code gets `--tools=<list>` on every run, the capability's set (`Read,Grep,Glob` read-only;
 `Read,Grep,Glob,Edit,Write,NotebookEdit,Bash` write) narrowed by the role's `tools` (and the runtime's `defaults`
-`tools`), never widened. Tool flags in configured args fail config load. Codex, Hermes,
+`tools`), never widened. Tool flags, `--mcp-config`, `--settings` and the permission-bypass flags in configured args
+fail config load. Codex, Hermes,
 OpenCode and command templates have no per-tool switch; `forge doctor` says so (`tools <name>`), and read-only roles
 on them rely on the CLI's sandbox and forge's snapshot check. `forge doctor` also lists, by name only, the variables of
 its environment that reach no agent or verify command: check it when a build or verify command starts failing after

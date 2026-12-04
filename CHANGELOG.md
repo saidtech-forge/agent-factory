@@ -14,38 +14,59 @@ list the merged pull requests of each release.
   role list in `.forge/env.toml`, each with a reason. The sign-in probe of preflight uses the same environment.
 - **Breaking:** `[runtimes.<name>] env` is removed; config with it fails to load and points to `.forge/env.toml`.
 - Verify commands also start from empty and get only the `[verify]` list of the same file, never an agent's list.
-  Forge's own git commands in ticket worktrees get the same built-in defaults; only `fetch`, `push`, `pull`,
-  `clone` and `ls-remote` keep forge's environment, for credentials and proxies.
+- Every git command forge runs gets the same built-in defaults plus `GIT_NO_REPLACE_OBJECTS=1` and
+  `GIT_GRAFT_FILE=/dev/null`, so `git replace` refs and `info/grafts` cannot show forge a different base tree, env
+  list or protected-path diff. Inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object directories and
+  `GIT_CONFIG_*` entries are never passed. `fetch`, `push`, `pull`, `clone` and `ls-remote` (also after global options
+  such as `-c k=v`) add only what reaching the remote needs: the ssh agent, askpass programs, Git Credential Manager
+  (`GCM_*`), proxies, CA bundles and the `gh` credential helper's `GH_TOKEN`/`GITHUB_TOKEN`. Forge's fetches take no
+  tags, and a ticket branch is pushed from the project, never from its worktree.
 - `.forge/env.toml` is read from the base commit only, so a ticket branch that edits it changes nothing for that
   ticket. Adding, modifying or deleting it fails verify, whatever `[verify] protected` says (additions included).
 - The base is always a fully qualified ref (`refs/remotes/origin/<base>`, else `refs/heads/<base>`), resolved to a
   commit once per attempt and once per verify run; the list, the base config and the protected-path diff are read
   from that commit. A branch or tag named `origin/<base>` cannot shadow it. `forge run` fetches the base once per run.
-- Each agent attempt snapshots tags, remote-tracking refs, base-named branches and the shared `.git/config`. If the
-  agent changed them, forge restores them (a moved `refs/remotes/origin/<base>` is fetched again) and fails the
-  attempt as a `violation` with a `git.tampered` event.
-- The name check is default-deny: a name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASS`, `KEY`, `CREDENTIAL`,
-  `AUTH`, `PRIVATE` or `PROD`, the word `PAT`, or starting with a signing, store, cloud or registry prefix (`CSC_`,
-  `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`, `DOCKER_`, `CI_JOB_TOKEN`, `GL_TOKEN`, `NPM_`, `GITHUB_`, ...) makes the
-  list invalid, except a runtime's own model login under that runtime and names starting `TEST_`, `LOCAL_` or `DEV_`.
-  An invalid list on the base refuses every attempt (`preflight.failed`, check `env-list`) and fails verify. The
-  check reads names only. `version` must be the integer 1.
+- Shared git state is recorded once at `forge run` start, before any agent, and checked (never restored) after
+  every agent attempt, after every verify run and before every network git command: the shared and per-worktree
+  config (remote URLs, `url.*.insteadOf`, includes), `info/attributes`, `info/grafts`, `objects/info/alternates`,
+  hooks, `refs/replace/*`, the remote-tracking base ref, refs named like the base, the owner's global git config,
+  and each worktree's `.git` link. A change fails closed: a `git.tampered` event names what changed (names only),
+  the attempt is a `violation` only when no other agent or verify run was running since the last clean check
+  (otherwise it is `git-hold` and nobody is blamed), the run starts no new attempt, no push or fetch runs, and
+  `.forge/state/git-tampered.json` makes `forge doctor` fail (`git state`, with the names) so `forge run` does not
+  start again until the owner has looked and removed it. Forge's own fetch of the base updates the record.
+- The name check is default-deny and matches whole words of the name: `TOKEN`, `SECRET`, `PASSWORD`, `PASS`,
+  `KEY`, `CREDENTIAL`, `AUTH`, `PAT`, `PRIVATE`, `PROD`, `DSN` and similar, words that contain an unambiguous one
+  (`KEYSTOREPASS`), signing, store, cloud and registry prefixes (`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`,
+  `DOCKER_`, `NPM_`, `GITHUB_`, ...), credential files and sessions (`KUBECONFIG`, `NETRC`, `BW_SESSION`,
+  `CLOUDSDK_CONFIG`), and URLs, URIs, DSNs or connection strings of a datastore or webhook (`DATABASE_URL`,
+  `REDIS_URL`, `SLACK_WEBHOOK_URL`). Well-known harmless names (`SSH_AUTH_SOCK`, `DOCKER_HOST`, `NPM_CONFIG_REGISTRY`,
+  `TOKENIZERS_PARALLELISM`, `GIT_ASKPASS`, ...) are allowed. A `TEST_`, `LOCAL_` or `DEV_` name passes unless it
+  holds `PROD`, `LIVE`, `SECRET`, `PRIVATE` or a credential prefix; a runtime's own model login passes only in that
+  runtime's tables. Names that change how the agent CLI, git or a shell starts are refused (`CLAUDE_CODE_SIMPLE`,
+  `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
+  `LD_PRELOAD`, `DYLD_*`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `GIT_*` other than the identity names);
+  `NODE_OPTIONS` and `PYTHONPATH` only in `[verify]`. An invalid list on the base refuses every attempt
+  (`preflight.failed`, check `env-list`) and fails verify. The check reads names only. `version` must be the integer 1.
 - Claude Code runs always get `--tools=<list>`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
   NotebookEdit,Bash` for the implementer (it had only an `--allowedTools` permission list before), narrowed by the
   role's `tools` list, never widened; a role's list also narrows the runtime's `defaults` list. `--tools`,
-  `--allowedTools` and `--disallowedTools` in configured `read_only_args`, `write_args` or `extra_args` fail config
-  load.
+  `--allowedTools`, `--disallowedTools`, `--mcp-config`, `--settings`, `--dangerously-skip-permissions`,
+  `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` in configured `read_only_args`,
+  `write_args` or `extra_args` fail config load.
 - The `attempt-start` event records `env_list_blob` (the git blob id of `.forge/env.toml` at the base commit, or
   `absent`) and `env_list_base` (that commit); the verify report names both.
-- `forge status --json` has `"features": ["E-1"]`, so a caller can check at run time that this build has it.
+- `forge status --json` has `"features": ["E-1"]`, and `forge --version` (or `forge version`) prints a second line
+  `features: E-1`, so a caller can check at run time that this build has it.
 - `forge doctor` reports the list (`env list`, FAIL when invalid), per used runtime whether it can restrict tools
   (`tools <name>`; codex, hermes, opencode and command templates cannot), and the names of the variables in its own
   environment that reach no agent or verify command (`env not passed`, names only, never values), counted from the
   effective lists of the configured runtimes and roles. It warns about runtimes the list names that no role uses.
 - **Upgrade note:** verify commands and agents no longer see `JAVA_HOME`, `ANDROID_HOME`, `VIRTUAL_ENV`,
   `NODE_OPTIONS`, proxies (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or CA bundles (`SSL_CERT_FILE`,
-  `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) unless `.forge/env.toml` lists them. Run `forge doctor`: `env not
-  passed` names every variable that is now held back.
+  `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) unless `.forge/env.toml` lists them (`NODE_OPTIONS` and `PYTHONPATH`
+  in `[verify]` only). Run `forge doctor`: `env not passed` names every variable that is now held back. Changing
+  the repository's git config, hooks or the global git config while `forge run` runs now pauses the run.
 
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 
