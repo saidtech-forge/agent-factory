@@ -126,6 +126,9 @@ _SECRET_WORDS = frozenset(
 _SECRET_INFIXES = ("PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "CREDENTIAL", "APIKEY", "ACCESSKEY", "PRIVATEKEY")
 _SECRET_INFIXES += ("KEYSTORE", "STOREPASS", "KEYPASS", "AUTHTOKEN", "TOKEN")
 _NOT_PASS = ("BYPASS", "COMPASS", "ENCOMPASS", "SURPASS", "TRESPASS")  # words ending in PASS that are not one
+# Whole words, or runs of words, anywhere in the name: a payment vendor, service-account keys and key files, an Android
+# keystore (`RELEASE_STORE_FILE`) and a Play Store upload key.
+_SECRET_PHRASES = ("STRIPE", "SERVICE_ACCOUNT", "SERVICEACCOUNT", "KEYFILE", "STORE_FILE", "PLAY_STORE")
 _SECRET_NAMES = frozenset({"KUBECONFIG", "NETRC", "BW_SESSION", "CLOUDSDK_CONFIG", "STRIPE_SK", "PGPASSFILE"})
 _SECRET_NAMES |= {"DOCKER_CONFIG", "PGPASS"}
 _SECRET_PREFIXES = (
@@ -158,7 +161,7 @@ _SECRET_PREFIXES = (
     "GPG_",
     "COSIGN_",
     "OP_SESSION_",
-    "STRIPE_",
+    "STRIPE_",  # also as a word anywhere (_SECRET_PHRASES)
     "SUPABASE_SERVICE",
 )
 # A URL, URI or DSN of a datastore or webhook carries its password or its signing secret.
@@ -290,7 +293,12 @@ def forbidden_reason(name: str, logins: frozenset[str] = frozenset(), *, verify:
         return "a credential file or session"
     if upper.startswith(_SECRET_PREFIXES):
         return "a signing, store, cloud, registry or platform credential"
-    word = _secret_word(_words(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()))  # signingKey too
+    words = _words(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper())  # signingKey too
+    joined = f"_{'_'.join(words)}_"
+    phrase = next((p for p in _SECRET_PHRASES if f"_{p}_" in joined), None)
+    if phrase:
+        return f"a credential, key file or keystore ({phrase})"
+    word = _secret_word(words)
     if word:
         return f"looks like a secret or production setting ({word})"
     return _endpoint(upper)
