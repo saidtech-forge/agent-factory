@@ -34,6 +34,7 @@ from itertools import takewhile
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from agent_factory.gitops import HOOKS_OFF
 from agent_factory.opsutil import resolve_shell
 from agent_factory.runtimes import WRITE
 
@@ -102,7 +103,7 @@ def check(
 def _git_dir(cwd: Path) -> Path | None:
     try:
         proc = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--absolute-git-dir"],
+            ["git", *HOOKS_OFF, "-C", str(cwd), "rev-parse", "--absolute-git-dir"],
             capture_output=True,
             text=True,
             timeout=PROBE_TIMEOUT_S,
