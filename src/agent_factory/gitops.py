@@ -13,7 +13,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,9 +41,41 @@ def git_binary() -> str:
     return found
 
 
+# E-2: no git hook runs for forge or its agents. A ticket branch (or an agent with a shell) can change `.git/hooks`,
+# a `core.hooksPath` directory inside the tree (husky and the like) or `core.fsmonitor`. Command-line `-c` outranks
+# every config file. The literal `/dev/null` on every platform: on Windows `os.devnull` is `nul`, which git takes as
+# a relative directory (an untracked `nul/pre-commit` in the worktree made every commit fail with "cannot spawn"),
+# while Git for Windows maps `/dev/null` to the null device and never to a `dev/null` folder (both checked on 2.55).
+HOOKS_PATH_OFF = "/dev/null"
+HOOKS_OFF_CONFIG = (("core.hooksPath", HOOKS_PATH_OFF), ("core.fsmonitor", "false"))
+HOOKS_OFF = tuple(arg for key, value in HOOKS_OFF_CONFIG for arg in ("-c", f"{key}={value}"))
+# Worktree administration (add, remove, prune) on the shared .git takes turns within one forge process: git does
+# not serialise it. Narrow on purpose: held only around those commands, never across a landing (the orchestrator's
+# own repo lock covers pushes and landing, which can run a whole verify), so review checkouts are never held up by
+# another ticket's landing. Always taken after the repo lock, never before it.
+WORKTREE_LOCK = threading.RLock()
+
+
+def hooks_off_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Env entries that turn hooks off for every git command an agent runs (env config outranks config files).
+    Git reads `GIT_CONFIG_COUNT` entries first and `GIT_CONFIG_PARAMETERS` (the `-c` form) after them, last one
+    winning, so forge's settings are appended at the end of both, after whatever `environ` already holds. An
+    inherited count that is not a number makes git fail anyway; it is replaced, starting from 0."""
+    environ = os.environ if environ is None else environ
+    count = str(environ.get("GIT_CONFIG_COUNT") or "0").strip()
+    start = int(count) if count.isdigit() else 0
+    env = {"GIT_CONFIG_COUNT": str(start + len(HOOKS_OFF_CONFIG))}
+    for offset, (key, value) in enumerate(HOOKS_OFF_CONFIG):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    params = [environ.get("GIT_CONFIG_PARAMETERS", "").strip(), *(f"'{k}'='{v}'" for k, v in HOOKS_OFF_CONFIG)]
+    env["GIT_CONFIG_PARAMETERS"] = " ".join(p for p in params if p)
+    return env
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
-        [git_binary(), *args],
+        [git_binary(), *HOOKS_OFF, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -105,20 +140,24 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     if _is_worktree(path):
         return path
     root = cfg.project_root
-    git(root, "worktree", "prune")
-    if path.exists() and any(path.iterdir()):
-        # Leftover directory that git no longer knows as a worktree: keep its contents, out of the way.
-        path.rename(path.with_name(f"{path.name}.stale-{time.strftime('%Y%m%d%H%M%S')}"))
-    path.parent.mkdir(parents=True, exist_ok=True)
     base_ref = fetch_base(cfg)
-    if _ref_exists(root, f"refs/heads/{ticket.branch}"):
-        git(root, "worktree", "add", str(path), ticket.branch)
-    else:
-        remote_branch = f"origin/{ticket.branch}"
-        if _has_remote(root):
-            git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
-        start = remote_branch if _ref_exists(root, remote_branch) else base_ref
-        git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
+    local = _ref_exists(root, f"refs/heads/{ticket.branch}")
+    remote_branch = f"origin/{ticket.branch}"
+    if not local and _has_remote(root):
+        git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
+    with WORKTREE_LOCK:
+        if _is_worktree(path):
+            return path
+        git(root, "worktree", "prune")
+        if path.exists() and any(path.iterdir()):
+            # Leftover directory that git no longer knows as a worktree: keep its contents, out of the way.
+            path.rename(path.with_name(f"{path.name}.stale-{time.strftime('%Y%m%d%H%M%S')}"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if local:
+            git(root, "worktree", "add", str(path), ticket.branch)
+        else:
+            start = remote_branch if _ref_exists(root, remote_branch) else base_ref
+            git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
     return path
 
 
@@ -144,9 +183,16 @@ def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float
 
     Returns the paths that could not be deleted (empty when the directory is gone) so callers can report them.
     """
-    path = Path(ticket.worktree)
+    return remove_checkout(cfg.project_root, Path(ticket.worktree), attempts, delay)
+
+
+def remove_checkout(
+    root: Path, path: Path, attempts: int = 3, delay: float = 0.5, *, check_prune: bool = True
+) -> list[str]:
+    """Remove a linked worktree directory and prune it; returns the paths that could not be deleted."""
     if path.exists():
-        git(cfg.project_root, "worktree", "remove", "--force", str(path), check=False)
+        with WORKTREE_LOCK:
+            git(root, "worktree", "remove", "--force", str(path), check=False)
     for attempt in range(attempts):
         if not path.exists():
             break
@@ -156,10 +202,57 @@ def remove_worktree(cfg: Config, ticket: Ticket, attempts: int = 3, delay: float
             _rmtree(path)
         except OSError:
             pass
-    git(cfg.project_root, "worktree", "prune")
+    with WORKTREE_LOCK:
+        git(root, "worktree", "prune", check=check_prune)
     if not path.exists():
         return []
     return sorted(str(p) for p in path.rglob("*") if p.is_file()) or [str(path)]
+
+
+# Throwaway review checkouts (E-2) live in `<state>/r/<ticket>-<hex>`: short, so deep trees stay under MAX_PATH.
+REVIEW_DIR = "r"
+
+
+def review_checkout_dir(state_dir: Path) -> Path:
+    return Path(state_dir) / REVIEW_DIR
+
+
+def add_review_checkout(worktree: Path, dest: Path) -> Path:
+    """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
+    none of the ignored or untracked ones a cycle left behind. Created with git hooks off, under WORKTREE_LOCK."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with WORKTREE_LOCK:
+        git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
+    return dest
+
+
+def drop_review_checkout(root: Path, dest: Path) -> list[str]:
+    """Remove a review checkout (its git commands under WORKTREE_LOCK). Never raises for a failed prune, so it cannot
+    replace the step's result; returns what could not be deleted (the caller reports it as `worktree.leftover`)."""
+    return remove_checkout(root, dest, check_prune=False)
+
+
+@contextmanager
+def review_checkout(root: Path, worktree: Path, dest: Path) -> Iterator[Path]:
+    add_review_checkout(worktree, dest)
+    try:
+        yield dest
+    finally:
+        drop_review_checkout(root, dest)
+
+
+def stale_review_checkouts(state_dir: Path) -> list[Path]:
+    folder = review_checkout_dir(state_dir)
+    return sorted(p for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
+
+
+def sweep_review_checkouts(root: Path, state_dir: Path) -> dict[str, list[str]]:
+    """At run start no review step is running (one runner per project): remove every review checkout a crashed run
+    left behind. Returns the removed paths and, per path, what could not be deleted."""
+    result: dict[str, list[str]] = {}
+    for path in stale_review_checkouts(state_dir):
+        result[str(path)] = drop_review_checkout(root, path)
+    return result
 
 
 def leftover_event(worktree: Path, leftover: list[str]) -> dict:

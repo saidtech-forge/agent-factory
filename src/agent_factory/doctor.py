@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agent_factory.gitops import stale_review_checkouts
 from agent_factory.opsutil import (
     INTAKE_LABEL,
     first_line,
@@ -158,6 +159,33 @@ def _probe_binary(cfg: Any, name: str) -> tuple[bool, str]:
         return False, f"`{binary}` not found on PATH"
     version = run([found, "--version"], timeout=30)
     return True, first_line(version.stdout) or first_line(version.stderr) or found
+
+
+def check_controlled_sources(cfg: Any) -> Check:
+    """E-2: settings, hooks, tool servers and instruction files come only from forge for every agent it starts."""
+    from agent_factory.roles import configured_runtimes, e2_version_too_old, uncontrolled_runtimes
+    from agent_factory.runtimes.claude import E2_MIN_VERSION
+
+    uncontrolled = uncontrolled_runtimes(cfg)
+    old = {name: v for name in sorted(configured_runtimes(cfg)) if (v := e2_version_too_old(cfg, name))}
+    if not uncontrolled and not old:
+        return _ok("controlled sources", "every configured runtime loads no settings or instructions from the worktree")
+    problems = []
+    if uncontrolled:
+        problems.append(
+            f"{', '.join(uncontrolled)} may load settings or instruction files (AGENTS.md, project config) from the"
+            " ticket worktree"
+        )
+    if old:
+        minimum = ".".join(map(str, E2_MIN_VERSION))
+        problems += [
+            f"{name} is {version}, older than {minimum}: nested .claude/rules in the worktree still load"
+            for name, version in old.items()
+        ]
+    return _warn(
+        "controlled sources",
+        "; ".join(problems) + "; `forge status --json` does not list E-2 while one is configured",
+    )
 
 
 def check_runtimes(cfg: Any) -> list[Check]:
@@ -509,6 +537,11 @@ def check_state(root: Path) -> list[Check]:
     )
     if orphans:
         checks.append(_warn("worktrees", f"unregistered ticket worktree dirs: {', '.join(orphans)}"))
+    reviews = stale_review_checkouts(state)
+    if reviews:
+        names = ", ".join(p.name for p in reviews)
+        detail = f"{names} under {reviews[0].parent} (in use by a running `forge run`, else the next run removes them)"
+        checks.append(_warn("review checkouts", detail))
     db = state / "forge.db"
     if not db.is_file():
         checks.append(_ok("state", "no state database yet"))
@@ -564,6 +597,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
     checks.append(check_gitignore(root))
     if cfg is not None:
         checks += check_runtimes(cfg)
+        checks.append(check_controlled_sources(cfg))
         checks += check_groups(cfg)
         checks += check_budget(cfg)
         checks += check_prompt_floor(cfg)

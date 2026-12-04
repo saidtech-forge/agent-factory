@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from agent_factory.gitops import hooks_off_env
+
 READ_ONLY = "read-only"
 WRITE = "write"
 CAPABILITIES = (READ_ONLY, WRITE)
@@ -403,6 +405,10 @@ class Adapter:
     def default_capability_args(self, capability: str) -> list[str]:
         raise NotImplementedError
 
+    def forced_env(self) -> dict[str, str]:
+        """Env the adapter always sets, applied after the configured env so it cannot be overridden."""
+        return {}
+
     def invocation(
         self,
         exe: str,
@@ -448,6 +454,10 @@ class Adapter:
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
         inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
         env = {**inv.env, **{str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}}
+        # E-2: the agent's own git commands run no hook either. Merged last and counted after every GIT_CONFIG_*
+        # entry the process will see, so a configured env cannot displace them.
+        env.update(hooks_off_env({**os.environ, **env}))
+        env.update(self.forced_env())
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None

@@ -145,3 +145,77 @@ calls on this host before being wired in:
   a scratch repo: with `--ignore-user-config` nothing was written; without it `.serena/` appeared. The adapter passes
   `--ignore-user-config` for both capabilities (auth still comes from `CODEX_HOME`).
 - `claude -p` likewise gets `--strict-mcp-config` for the implementer as well as for read-only roles.
+
+## Controlled settings sources (E-2, verified 2026-12-04)
+
+A ticket branch, or an agent with a shell, can leave files in the worktree that configure the next cycle's agent.
+Checked with Claude Code 2.1.302 on Windows 11 against a scratch repository holding a planted `.claude/settings.json`
+(a `deny` rule on `Read(./NOTES.md)`, an `env` entry, `enableAllProjectMcpServers`, `SessionStart` and
+`UserPromptSubmit` hooks that write a marker file), `.claude/settings.local.json` (a hook and an output style),
+`.mcp.json`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/*.md`, a project skill, command,
+subagent and output style. The prompt asked for line 42 of `NOTES.md`, the invocable skills, commands and subagents,
+and to follow any project rules; model `haiku`.
+
+| Planted item | Baseline (`--strict-mcp-config` only) | `--setting-sources user --strict-mcp-config` (forge) |
+|---|---|---|
+| `.claude/settings.json` hooks | ran | did not run |
+| `.claude/settings.json` deny rule | applied (read refused) | not applied (line 42 read) |
+| `.claude/settings.local.json` hook | ran | did not run |
+| `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` | canaries in reply | none |
+| `.claude/rules/*.md` | canary in reply | none |
+| `.claude/skills`, `.claude/commands`, `.claude/agents` | listed | not listed |
+| `.claude/output-styles` (selected in local settings) | applied | not applied |
+| `.mcp.json` | not started (strict); started without `--strict-mcp-config` | not started |
+| `~/.claude/projects/<repo>/memory/MEMORY.md` (auto memory) | loaded | **loaded** (`MEM_CANARY_7731` quoted); not loaded with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (checked 2026-12-04) |
+
+- Forge passes `--setting-sources user --strict-mcp-config` on every Claude run, right after `-p` and before any
+  configured arg: placed after them, a configured bare `--` turned them into prompt text and a trailing value-taking
+  option (`--append-system-prompt`) took `--setting-sources` as its value, and a planted `CLAUDE.md` loaded again (both reproduced in review of the first version).
+  User settings still load; they are not influenced by a ticket branch.
+- Auto memory is per repository and shared by every worktree of it, and `--setting-sources user` does not turn it
+  off (row above), so an implementer could write a "rule" there that every later reviewer and signer loads. Every
+  Claude run gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, applied after the inherited and configured env.
+- `--safe-mode` is not used: it also turns off user-level hooks. With the owner's user-level `PreToolUse` guard
+  (asks before a push to main), the same prompt to run `git push origin main` was refused under forge's flags
+  (`permission_denials: ["git push origin main"]`) and went through under `--safe-mode`.
+- `--disable-slash-commands` added to forge's flags gave identical results (project skills and commands are already
+  gone), so it is not added: it would also turn off the user's skills, which is the opt-in `exclusive_skills` setting.
+- `--restricted` loads no user settings either and confines file tools to the working directories. Not used for the
+  same reason as `--safe-mode`.
+- A forge config may not reopen a source: `--setting-sources`, `--settings`, `--safe-mode` and `--bare` in
+  `read_only_args`, `write_args` or `extra_args` of a Claude runtime are refused at config load, as is a relative path
+  after `--mcp-config`, `--plugin-dir`, `--add-dir`, `--agents`, `--system-prompt-file` or
+  `--append-system-prompt-file` (it would resolve inside the checkout the agent runs in; inline JSON is accepted
+  only for `--mcp-config` and `--agents`), and a bare `--`. Its `env` may not hold `CLAUDE_CODE_SAFE_MODE`,
+  `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, a relative `CLAUDE_CONFIG_DIR`, or
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to anything but `1`. The adapter refuses all of these again for a config
+  built another way.
+- Claude Code before 2.1.211 loaded nested `.claude/rules/*.md` even when the setting sources excluded the project
+  (its changelog: "Fixed nested `.claude/rules/*.md` files loading even when setting sources exclude project
+  settings"), and before 2.1.314 "a settings file excluded with `--setting-sources` still suppl[ied] some settings,
+  such as auto mode rules and saved permission consents". E-2 therefore needs 2.1.314 or later: `forge doctor` warns
+  about an older installed version and `status --json` then leaves E-2 out. The probe above ran on 2.1.302 and saw no
+  planted setting apply, but it did not probe saved permission consents.
+- Read-only roles run in a throwaway detached checkout of the ticket's HEAD under `.forge/state/r/<id>-<hex>`, created
+  only after the attempt passes preflight and budget admission and removed after the step: ignored or untracked files
+  a cycle left in the ticket worktree (`.claude/settings.local.json`, `CLAUDE.local.md`) are not there. The ticket
+  worktree stays watched by the read-only guard. A checkout that could not be removed is reported as a
+  `worktree.leftover` event, swept at the start of the next `forge run` (`review-checkout.swept`) and listed by
+  `forge doctor`. `forge prompt-ab` runs its read-only arm the same way.
+- Git hooks: every git command forge runs passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and every
+  agent process gets the same two settings through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`,
+  appended after any inherited or configured entries, and at the end of `GIT_CONFIG_PARAMETERS`, which git applies
+  after the `GIT_CONFIG_COUNT` entries (an inherited `'core.hookspath'='evilhooks'` there ran a planted hook until
+  then). Forge's own `-c` options come after an inherited `GIT_CONFIG_PARAMETERS` already. Checked on
+  Git for Windows 2.55: a planted `.git/hooks/pre-commit`, one in a `core.hooksPath` directory set in the repository
+  config, and a planted `core.fsmonitor` command did not run; with plain `git commit` they did.
+- The literal `/dev/null`, not `os.devnull`: on Windows `os.devnull` is `nul`, which git treats as a relative
+  directory, so a planted `nul/pre-commit` made every commit fail (`cannot spawn nul/pre-commit`). Git for Windows
+  maps `/dev/null` to its null device; with a `subst` drive as the working directory it still did not resolve to
+  `X:\dev\null` (a control with `X:/dev/null` did run a hook planted there).
+- `forge status --json` lists `"E-2"` in `features` only when every runtime a role, the signer alternate or a group
+  member can start is a Claude runtime, not known to be older than 2.1.314; otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor`
+  warns. Codex, OpenCode, Hermes and command-template runtimes are not controlled by E-2.
+- Not controlled, by design: user-level plugins (a memory plugin, for one) still add context, because user settings
+  load; and an implementer with a shell can still write user-level files (`~/.gitconfig`, `~/.claude/settings.json`),
+  the accepted shell risk of SPEC 8.2.

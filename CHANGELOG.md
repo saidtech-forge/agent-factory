@@ -6,6 +6,34 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Settings, hooks and instructions never come from the ticket worktree (E-2)
+
+- Every Claude Code run gets `--setting-sources user --strict-mcp-config`, after the capability args, so
+  `read_only_args`/`write_args` cannot drop them: project and local settings files (permission rules, hooks, env,
+  output style), `.mcp.json`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules`, project skills,
+  commands, subagents and output styles in the worktree no longer configure the agent. The owner's user-level hooks
+  still run. The flags come right after `-p`, before any configured arg. Verified with planted files against Claude
+  Code 2.1.302 (docs/RUNTIMES-facts.md).
+- Every Claude run gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`: auto memory is shared by every worktree of the
+  repository and still loaded under `--setting-sources user`.
+- A Claude runtime's `read_only_args`, `write_args` or `extra_args` with `--setting-sources`, `--settings`,
+  `--safe-mode`, `--bare`, a bare `--`, or a relative `--mcp-config`/`--plugin-dir`/`--add-dir`/`--agents`/system-prompt
+  file, and an `env` with `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`,
+  a relative `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_DISABLE_AUTO_MEMORY` other than `1`, are refused at config load.
+- No git hook or fsmonitor command runs: forge's own git commands pass `-c core.hooksPath=/dev/null
+  -c core.fsmonitor=false`, and every agent process gets the same settings through `GIT_CONFIG_COUNT`, appended after
+  inherited or configured entries, and at the end of `GIT_CONFIG_PARAMETERS` (which git applies after them), so a hook planted in `.git/hooks`, in a `core.hooksPath` directory on the branch
+  (husky) or in a `nul/` directory does not run on forge's or the agent's commits, merges, checkouts or pushes. The
+  change summary for reviewers is built with `--no-ext-diff --no-textconv`.
+- Read-only roles (triager once a worktree exists, planner, reviewers, signer, council) and `forge prompt-ab` run in a
+  throwaway detached checkout of the ticket's HEAD under `.forge/state/r/<id>-<hex>`, created after preflight and
+  budget admission and removed after the step; ignored or untracked files a cycle left behind are not there. The
+  ticket worktree stays watched by the read-only guard. A checkout that could not be removed is a `worktree.leftover`
+  event, is swept at the start of the next `forge run` and is listed by `forge doctor`.
+- `forge status --json` lists `"E-2"` in `features` only when every configured runtime is controlled (a Claude older
+  than 2.1.314 is not: before it, a settings file excluded by `--setting-sources` still supplied some settings);
+  otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor` warns.
+
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 
 - Every attempt is preflighted before budget is reserved or a runtime starts: for the implementer, a writable worktree

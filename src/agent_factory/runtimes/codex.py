@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from agent_factory.gitops import HOOKS_OFF
 from agent_factory.runtimes.base import READ_ONLY, Adapter, Invocation, ProcessOutcome, int_or_none, read_text
 
 # approval_policy=never matters: with the user's default on-request policy an escalation request from inside the
@@ -56,7 +57,7 @@ def carried_settings(path: Path | None = None) -> list[str]:
 
 def git_common_dir(cwd: Path) -> str | None:
     proc = subprocess.run(
-        ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ["git", *HOOKS_OFF, "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True,
         text=True,
         check=False,

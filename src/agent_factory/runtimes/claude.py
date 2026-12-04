@@ -4,8 +4,20 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping, Sequence
+from itertools import takewhile
+from pathlib import Path
 
-from agent_factory.runtimes.base import READ_ONLY, WRITE, Adapter, Invocation, ProcessOutcome, int_or_none
+from agent_factory.runtimes.base import (
+    READ_ONLY,
+    WRITE,
+    Adapter,
+    Invocation,
+    ProcessOutcome,
+    RuntimeConfigError,
+    int_or_none,
+)
 
 # Read-only roles get only file-reading tools. Removing tools (--tools) is what actually holds: an allow-list alone
 # was bypassed on this host by user-level settings, see docs/RUNTIMES-facts.md.
@@ -27,6 +39,71 @@ WRITE_ARGS = [
     "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
     "--strict-mcp-config",
 ]
+# E-2, on every run and not replaceable by read_only_args/write_args: nothing in the worktree configures the agent.
+# `--setting-sources user` skips the project and local sources: `.claude/settings*.json` (permission rules, hooks,
+# env, output style), CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md, .claude/rules, and project skills, commands,
+# subagents and output styles; `--strict-mcp-config` skips `.mcp.json`. User settings still load, so the owner's own
+# hooks (a guard asking before a push to main) keep running; `--safe-mode` is not used because it turns those off.
+# Verified with planted files on 2.1.302, see docs/RUNTIMES-facts.md.
+# They go right after `-p`, before any configured arg: a configured `--` or a trailing option that takes a value
+# would otherwise turn them into prompt text or into that option's value.
+CONTROLLED_SOURCES_ARGS = ["--setting-sources", "user", "--strict-mcp-config"]
+# Auto memory (`~/.claude/projects/<repo>/memory/`, shared by every worktree of the repository) still loads under
+# `--setting-sources user`, and an agent can write to it, so a later reviewer would read what an implementer "learnt".
+CONTROLLED_SOURCES_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+# Configured args may not reopen a source: these are forge's to set, and a relative path would resolve inside the
+# branch-controlled checkout the agent runs in.
+FORBIDDEN_ARGS = ("--setting-sources", "--settings", "--safe-mode", "--bare")
+PATH_ARGS = (
+    "--mcp-config",
+    "--plugin-dir",
+    "--add-dir",
+    "--agents",
+    "--system-prompt-file",
+    "--append-system-prompt-file",
+)
+# Before 2.1.211 path-scoped and nested `.claude/rules` loaded even with the project source excluded; before 2.1.314
+# a settings file excluded by `--setting-sources` still supplied some settings (auto mode rules, saved consents).
+E2_MIN_VERSION = (2, 1, 314)
+JSON_ARGS = ("--mcp-config", "--agents")  # these also take inline JSON instead of a path
+# The env forms of the refused flags, and env that adds instruction files.
+FORBIDDEN_ENV = ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+
+
+def unsafe_arg(args: Sequence[str]) -> str | None:
+    """Why a configured Claude argument list would undo E-2, or None when it is safe."""
+    for index, arg in enumerate(args):
+        if arg == "--":
+            return "a bare -- is not allowed: it would turn the arguments after it into prompt text (E-2)"
+        name, inline, value = arg.partition("=")
+        if name in FORBIDDEN_ARGS:
+            return f"{name} is not allowed: forge sets the settings sources itself (E-2)"
+        if name in PATH_ARGS:
+            values = [value] if inline else list(takewhile(lambda a: not a.startswith("-"), args[index + 1 :]))
+            for item in values:
+                if not ((name in JSON_ARGS and item.lstrip().startswith("{")) or Path(item).is_absolute()):
+                    return f"{name} {item!r} is a relative path, which would resolve inside the ticket checkout (E-2)"
+    return None
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    """`2.1.302 (Claude Code)` -> (2, 1, 302); None when the text holds no version."""
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
+
+
+def unsafe_env(env: Mapping[str, str]) -> str | None:
+    """Why a configured Claude env would undo E-2, or None when it is safe."""
+    for name in FORBIDDEN_ENV:
+        if name in env:
+            return f"{name} is not allowed: it changes which settings or instruction files load (E-2)"
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    if config_dir is not None and not Path(config_dir).is_absolute():
+        return f"CLAUDE_CONFIG_DIR {config_dir!r} is a relative path, which would resolve inside the ticket checkout"
+    memory = env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+    if memory is not None and memory != "1":
+        return "CLAUDE_CODE_DISABLE_AUTO_MEMORY may only be 1: auto memory is shared by every worktree (E-2)"
+    return None
 
 
 def parse_result_json(stdout: str) -> dict | None:
@@ -58,13 +135,24 @@ class ClaudeRuntime(Adapter):
     def default_capability_args(self, capability: str) -> list[str]:
         return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)
 
+    def forced_env(self) -> dict[str, str]:
+        return dict(CONTROLLED_SOURCES_ENV)
+
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
-        argv = [exe, "-p", "--output-format", "json", "--no-session-persistence", *self.capability_args(capability)]
-        if model:
-            argv += ["--model", model]
+        configured = self.capability_args(capability)
+        problem = unsafe_arg([*configured, *map(str, self.overrides.get("extra_args", []))]) or unsafe_env(
+            {str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}
+        )
+        if problem:  # config load rejects these; a Config built another way must not get past them either
+            raise RuntimeConfigError(f"runtime {self.name!r}: {problem}")
+        argv = [exe, "-p", *CONTROLLED_SOURCES_ARGS]
         if capability == WRITE and self.overrides.get("exclusive_skills"):
             # P2, opt-in: only the skills forge put in the prompt apply (verified: no Skill-tool skills remain)
             argv.append("--disable-slash-commands")
+        argv += ["--output-format", "json", "--no-session-persistence"]
+        argv += [arg for arg in configured if arg != "--strict-mcp-config"]
+        if model:
+            argv += ["--model", model]
         return Invocation(argv=argv, stdin_path=prompt_path)
 
     def parse(self, outcome: ProcessOutcome, inv: Invocation) -> tuple[int, str, dict | None]:
