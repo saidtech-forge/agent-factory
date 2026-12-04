@@ -38,6 +38,8 @@ FAKE_RUNTIME_ENV = (
     "FAKE_AGENT_REPLY",
     "FAKE_AGENT_STDERR",
     "FORGE_FAKE_SCENARIO",
+    "FAKE_GH_STATE",  # the fake gh CLIs: forge's gh calls get the reduced env too
+    "FAKE_GH_RT_STATE",
 )
 
 
