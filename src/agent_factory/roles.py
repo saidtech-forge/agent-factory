@@ -334,15 +334,36 @@ def runtime_identity(cfg: Any, runtime: str) -> str:
 E2_CONTROLLED_KINDS = ("claude",)
 
 
-def uncontrolled_runtimes(cfg: Any) -> list[str]:
-    """Runtimes a role, the signer alternate or a group member runs on that E-2 does not control. Empty means
-    every agent forge can start takes its settings and instructions only from forge (`status --json` features)."""
+def configured_runtimes(cfg: Any) -> set[str]:
+    """Every runtime a role, the signer alternate or a group member can start."""
     from agent_factory.config import BUILTIN_ROLES
 
     names = {role_settings(cfg, role).runtime for role in BUILTIN_ROLES}
     names |= {str(signer_alternate(cfg)["runtime"])} if signer_alternate(cfg).get("runtime") else set()
-    names |= {m.runtime for group in (getattr(cfg, "groups", None) or {}).values() for m in group.members}
-    return sorted(name for name in names if not _e2_controlled(cfg, name))
+    return names | {m.runtime for group in (getattr(cfg, "groups", None) or {}).values() for m in group.members}
+
+
+def uncontrolled_runtimes(cfg: Any, *, check_versions: bool = False) -> list[str]:
+    """Runtimes a role, the signer alternate or a group member runs on that E-2 does not control. Empty means
+    every agent forge can start takes its settings and instructions only from forge (`status --json` features).
+    With `check_versions`, a Claude runtime whose installed version is known to be too old counts as uncontrolled."""
+    return sorted(
+        name
+        for name in configured_runtimes(cfg)
+        if not _e2_controlled(cfg, name) or (check_versions and e2_version_too_old(cfg, name))
+    )
+
+
+def e2_version_too_old(cfg: Any, runtime: str) -> str | None:
+    """The installed version of a Claude runtime when it is known and older than E-2 needs, else None."""
+    from agent_factory.runtimes import get_runtime
+    from agent_factory.runtimes.claude import E2_MIN_VERSION, parse_version
+
+    if not _e2_controlled(cfg, runtime):
+        return None
+    ok, version = get_runtime(cfg, runtime).available()
+    found = parse_version(version) if ok else None
+    return version if found is not None and found < E2_MIN_VERSION else None
 
 
 def _e2_controlled(cfg: Any, runtime: str) -> bool:

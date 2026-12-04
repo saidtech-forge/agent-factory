@@ -96,11 +96,12 @@ def cmd_version(args: argparse.Namespace) -> int:
 
 def _features(root: Path) -> dict[str, Any]:
     """`features` for callers that check enhancements at run time. E-2 is listed only when every runtime the config
-    can start is one E-2 controls; `e2_uncontrolled_runtimes` names the others (null: the config does not load)."""
+    can start is one E-2 controls, in a version known to be recent enough; `e2_uncontrolled_runtimes` names the
+    others (null: the config does not load)."""
     from agent_factory.roles import uncontrolled_runtimes
 
     try:
-        uncontrolled: list[str] | None = uncontrolled_runtimes(load_config(root))
+        uncontrolled: list[str] | None = uncontrolled_runtimes(load_config(root), check_versions=True)
     except ConfigError:
         uncontrolled = None
     features = [f for f in FEATURES if f != "E-2" or uncontrolled == []]

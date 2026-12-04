@@ -163,15 +163,28 @@ def _probe_binary(cfg: Any, name: str) -> tuple[bool, str]:
 
 def check_controlled_sources(cfg: Any) -> Check:
     """E-2: settings, hooks, tool servers and instruction files come only from forge for every agent it starts."""
-    from agent_factory.roles import uncontrolled_runtimes
+    from agent_factory.roles import configured_runtimes, e2_version_too_old, uncontrolled_runtimes
+    from agent_factory.runtimes.claude import E2_MIN_VERSION
 
     uncontrolled = uncontrolled_runtimes(cfg)
-    if not uncontrolled:
+    old = {name: v for name in sorted(configured_runtimes(cfg)) if (v := e2_version_too_old(cfg, name))}
+    if not uncontrolled and not old:
         return _ok("controlled sources", "every configured runtime loads no settings or instructions from the worktree")
+    problems = []
+    if uncontrolled:
+        problems.append(
+            f"{', '.join(uncontrolled)} may load settings or instruction files (AGENTS.md, project config) from the"
+            " ticket worktree"
+        )
+    if old:
+        minimum = ".".join(map(str, E2_MIN_VERSION))
+        problems += [
+            f"{name} is {version}, older than {minimum}: nested .claude/rules in the worktree still load"
+            for name, version in old.items()
+        ]
     return _warn(
         "controlled sources",
-        f"{', '.join(uncontrolled)} may load settings or instruction files (AGENTS.md, project config) from the ticket"
-        " worktree; `forge status --json` does not list E-2 while one is configured",
+        "; ".join(problems) + "; `forge status --json` does not list E-2 while one is configured",
     )
 
 
