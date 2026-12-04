@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from agent_factory import __version__, cli
+from agent_factory import FEATURES, __version__, cli
 from agent_factory.cli import main
 from agent_factory.gitops import ensure_worktree, push_branch
 from agent_factory.state import Store
@@ -39,10 +39,12 @@ def load(project, ticket_id):
 
 def test_version(capsys):
     assert main(["version"]) == 0
-    assert capsys.readouterr().out.strip() == f"forge (agent-factory) {__version__}"
+    expected = f"forge (agent-factory) {__version__}\nfeatures: {','.join(FEATURES)}"
+    assert capsys.readouterr().out.strip() == expected
     with pytest.raises(SystemExit) as info:
         main(["--version"])
     assert info.value.code == 0
+    assert capsys.readouterr().out.strip() == expected and "E-1" in FEATURES
 
 
 def test_module_entry_point(tmp_path):

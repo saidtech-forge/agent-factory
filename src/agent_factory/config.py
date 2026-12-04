@@ -224,6 +224,26 @@ RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
 # Tool selection belongs to forge (E-1): `--tools` gets each role's list, so configured arguments may not name tools.
 TOOL_FLAGS = ("--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools")
 TOOL_ARG_KEYS = ("read_only_args", "write_args", "extra_args")
+# E-1: configured args may not add tools (tool servers, settings with permission rules) or skip permission checks.
+WIDENING_FLAGS = ("--mcp-config", "--settings")
+BYPASS_FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions")
+
+
+def tool_arg_problem(args: list[str]) -> str | None:
+    """Why a configured argument list would change a role's tools or permissions, or None."""
+    for index, arg in enumerate(args):
+        name, inline, value = arg.partition("=")
+        if name in TOOL_FLAGS:
+            return f"{name} is set by forge from each role's tools in .forge/env.toml; remove it here"
+        if name in WIDENING_FLAGS:
+            return f"{name} would add tools or permissions beyond the role's list in .forge/env.toml (E-1)"
+        if name in BYPASS_FLAGS:
+            return f"{name} is not allowed: it skips the permission checks that hold a role to its tools (E-1)"
+        if name == "--permission-mode":
+            mode = value if inline else (args[index + 1] if index + 1 < len(args) else "")
+            if mode.strip().lower() == "bypasspermissions":
+                return "--permission-mode bypassPermissions is not allowed: it skips every permission check (E-1)"
+    return None
 
 
 def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> None:
@@ -245,12 +265,9 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
         elif key in RUNTIME_BOOL_KEYS:
             reader.boolean(overrides, key, where, False)
     for key in TOOL_ARG_KEYS:
-        flagged = [a for a in overrides.get(key, []) if a.split("=", 1)[0] in TOOL_FLAGS]
-        if flagged:
-            raise reader.fail(
-                f"{where}.{key}: {flagged[0].split('=', 1)[0]} is set by forge from each role's tools in"
-                " .forge/env.toml; remove it here"
-            )
+        problem = tool_arg_problem([str(a) for a in overrides.get(key, [])])
+        if problem:
+            raise reader.fail(f"{where}.{key}: {problem}")
     if overrides.get("commit") not in (None, "agent", "tool"):
         raise reader.fail(f'{where}.commit must be "agent" or "tool"')
     kind = overrides.get("kind")

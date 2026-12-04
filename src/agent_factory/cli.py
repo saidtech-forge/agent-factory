@@ -89,8 +89,23 @@ def _write(path: Path, text: str) -> None:
 # -- read-only commands ---------------------------------------------------------------------------------------
 
 
+def version_text() -> str:
+    """The version and, on a second line, the enhancements this build has, so a caller can check them without a
+    project (`forge status --json` reports them per project)."""
+    return f"forge (agent-factory) {__version__}\nfeatures: {','.join(FEATURES)}"
+
+
+class _VersionAction(argparse.Action):
+    def __init__(self, option_strings: list[str], dest: str, **kwargs: Any) -> None:
+        super().__init__(option_strings, dest, nargs=0, help="print the version and features, then exit")
+
+    def __call__(self, parser: argparse.ArgumentParser, *_args: Any) -> None:
+        print(version_text())
+        parser.exit()
+
+
 def cmd_version(args: argparse.Namespace) -> int:
-    print(f"forge (agent-factory) {__version__}")
+    print(version_text())
     return EXIT_OK
 
 
@@ -285,7 +300,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="forge", description="Run AI coding agents as a gated delivery pipeline.")
-    parser.add_argument("--version", action="version", version=f"forge (agent-factory) {__version__}")
+    parser.add_argument("--version", action=_VersionAction)
     parser.add_argument(
         "--project", type=Path, default=None, help="project root (default: nearest directory containing .forge/)"
     )
