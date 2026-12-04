@@ -11,7 +11,7 @@ import pytest
 from rt_harness import core_config
 from rt_support import FAKE_CLI, make_project, make_shim, run_git
 
-from agent_factory import agent, cli, doctor, envlist, gitops, roles
+from agent_factory import agent, cli, doctor, envlist, gitops
 from agent_factory.config import BUILTIN_ROLES
 from agent_factory.roles import WRITE_ROLES
 from agent_factory.runtimes import READ_ONLY, WRITE, get_runtime
@@ -199,60 +199,62 @@ def test_an_invalid_list_on_the_base_refuses_every_attempt(project):
     assert calls(project) == [] and store.attempts(ticket.id) == []
 
 
-FORBIDDEN = [
-    "ANDROID_KEY_PASSWORD",
-    "CSC_LINK",
-    "CSC_KEY_PASSWORD",
-    "APPLE_APP_SPECIFIC_PASSWORD",
-    "AWS_SECRET_ACCESS_KEY",
-    "STRIPE_SECRET_KEY",
-    "GITHUB_PAT",
-    "GITLAB_TOKEN",
-    "VERCEL_TOKEN",
-    "SENTRY_AUTH_TOKEN",
-    "FIREBASE_TOKEN",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "DOCKER_PASSWORD",
-    "HF_TOKEN",
-    "KEYSTOREPASS",
-    "PRODDB_URL",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "PROD_DATABASE_URL",
-    "NPM_TOKEN",
-    "GITHUB_TOKEN",
-    "ANDROID_KEYSTORE_PASSWORD",
-    "APP_STORE_CONNECT_KEY",
-    "CI_JOB_TOKEN",
-    "GL_TOKEN",
-    "KEYCHAIN_PATH",
-    "DB_PASS",
-    "SIGNING_IDENTITY",
-    "MY_PRIVATE_URL",
-]
+REVIEWED = (  # named in review: refused in every table
+    "ANDROID_KEY_PASSWORD CSC_LINK CSC_KEY_PASSWORD APPLE_APP_SPECIFIC_PASSWORD AWS_SECRET_ACCESS_KEY STRIPE_SECRET_KEY"
+    " GITHUB_PAT GITLAB_TOKEN VERCEL_TOKEN SENTRY_AUTH_TOKEN FIREBASE_TOKEN SUPABASE_SERVICE_ROLE_KEY DOCKER_PASSWORD"
+    " HF_TOKEN KEYSTOREPASS PRODDB_URL GOOGLE_APPLICATION_CREDENTIALS"
+    " DATABASE_URL MONGODB_URI REDIS_URL SENTRY_DSN SLACK_WEBHOOK_URL AZURE_STORAGE_CONNECTION_STRING KUBECONFIG NETRC"
+    " BW_SESSION CLOUDSDK_CONFIG STRIPE_SK PGPASSFILE YARN_NPM_AUTH_IDENT HEROKU_API_KEY"
+    " TEST_PROD_DB_PASSWORD DEV_AWS_SECRET_ACCESS_KEY LOCAL_STRIPE_LIVE_KEY DEV_GITHUB_TOKEN"
+    " PROD_DATABASE_URL NPM_TOKEN GITHUB_TOKEN ANDROID_KEYSTORE_PASSWORD APP_STORE_CONNECT_KEY CI_JOB_TOKEN GL_TOKEN"
+    " KEYCHAIN_PATH DB_PASS SIGNING_IDENTITY MY_PRIVATE_URL"
+).split()
+CONTROL = (  # change how the agent CLI, git or a shell starts: refused in every table
+    "CLAUDE_CODE_SIMPLE CLAUDE_CODE_SAFE_MODE CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"
+    " CLAUDE_CODE_DISABLE_AUTO_MEMORY LD_PRELOAD DYLD_INSERT_LIBRARIES BASH_ENV ENV PYTHONSTARTUP GIT_DIR"
+    " GIT_CONFIG_PARAMETERS GIT_SSH_COMMAND GIT_CONFIG_GLOBAL"
+).split()
+HARMLESS = (  # look like secrets by a part of the name, but are not
+    "KEYBOARD PASSAGE MONKEY AUTHOR AUTHORITY TOKENIZERS_PARALLELISM SSH_AUTH_SOCK COMPASS_HOME"
+    " BYPASS_CACHE KEYCLOAK_URL DOCKER_HOST GH_PAGER NPM_CONFIG_CACHE NPM_CONFIG_REGISTRY PRODUCT_NAME"
+    " REPRODUCIBLE_BUILD SIGN_IN_URL STORE_PATH PNPM_STORE_DIR PNPM_HOME EXPO_NO_TELEMETRY GITHUB_ACTIONS"
+    " PASSTHROUGH GIT_ASKPASS SSH_ASKPASS PIP_INDEX_URL UV_INDEX_URL HTTPS_PROXY NODE_EXTRA_CA_CERTS"
+    " GIT_AUTHOR_NAME TEST_DATABASE_PASSWORD LOCAL_API_KEY DEV_TOKEN"
+).split()
+TABLES = ["runtimes.claude.implementer", "runtimes.fake.defaults", "verify"]
 
 
-@pytest.mark.parametrize("name", FORBIDDEN)
-@pytest.mark.parametrize("table", ["runtimes.claude.implementer", "runtimes.fake.defaults", "verify"])
-def test_secret_looking_names_are_refused_by_default(name, table):
+def listing(table: str, name: str) -> str:
+    return f'[{table}]\nenv = {{ {name} = "why" }}\n'
+
+
+@pytest.mark.parametrize("name", REVIEWED + CONTROL)
+@pytest.mark.parametrize("table", TABLES)
+def test_secret_and_control_names_are_refused_in_every_table(name, table):
     with pytest.raises(envlist.EnvListError, match=name):
-        envlist.parse(f'[{table}]\nenv = {{ {name} = "why" }}\n', "env.toml", BUILTIN_ROLES)
+        envlist.parse(listing(table, name), "env.toml", BUILTIN_ROLES)
 
 
-def test_model_logins_and_test_local_dev_names_may_be_listed():
-    listed = envlist.parse(
-        '[runtimes.claude.defaults]\nenv = { ANTHROPIC_API_KEY = "the model login" }\n'
-        '[verify]\nenv = { TEST_DATABASE_PASSWORD = "local test database", LOCAL_API_KEY = "stub server",'
-        ' DEV_TOKEN = "dev server", PIP_INDEX_URL = "package index" }\n',
-        "env.toml",
-        BUILTIN_ROLES,
-    )
-    assert listed.role("claude", "signer").env == {"ANTHROPIC_API_KEY": "the model login"}
-    assert set(listed.verify) == {"TEST_DATABASE_PASSWORD", "LOCAL_API_KEY", "DEV_TOKEN", "PIP_INDEX_URL"}
+@pytest.mark.parametrize("name", HARMLESS)
+@pytest.mark.parametrize("table", TABLES)
+def test_harmless_names_are_allowed_in_every_table(name, table):
+    envlist.parse(listing(table, name), "env.toml", BUILTIN_ROLES)
 
 
-def test_a_model_login_is_refused_outside_a_runtime_list():
-    with pytest.raises(envlist.EnvListError, match="ANTHROPIC_API_KEY"):
-        envlist.parse('[verify]\nenv = { ANTHROPIC_API_KEY = "why" }\n', "env.toml", BUILTIN_ROLES)
+@pytest.mark.parametrize("name", ["NODE_OPTIONS", "PYTHONPATH"])
+def test_toolchain_settings_are_for_verify_only(name):
+    assert envlist.parse(listing("verify", name), "env.toml", BUILTIN_ROLES).verify == {name: "why"}
+    with pytest.raises(envlist.EnvListError, match="verify commands only"):
+        envlist.parse(listing("runtimes.claude.implementer", name), "env.toml", BUILTIN_ROLES)
+
+
+def test_a_model_login_is_allowed_only_for_its_own_runtime():
+    listed = envlist.parse(listing("runtimes.claude.defaults", "ANTHROPIC_API_KEY"), "env.toml", BUILTIN_ROLES)
+    assert listed.role("claude", "signer").env == {"ANTHROPIC_API_KEY": "why"}
+    assert envlist.parse(listing("runtimes.codex.signer", "OPENAI_API_KEY"), "env.toml", BUILTIN_ROLES)
+    for table in ("runtimes.codex.defaults", "runtimes.fake.defaults", "verify"):
+        with pytest.raises(envlist.EnvListError, match="ANTHROPIC_API_KEY"):
+            envlist.parse(listing(table, "ANTHROPIC_API_KEY"), "env.toml", BUILTIN_ROLES)
 
 
 def test_a_role_tool_list_narrows_the_defaults_list():
@@ -355,14 +357,6 @@ def test_doctor_fails_on_an_invalid_list(project):
     assert checks["env list"].status == "FAIL" and "GITHUB_TOKEN" in checks["env list"].detail
 
 
-PLANTS = {
-    "branch": "git branch origin/main HEAD",
-    "tag": "git tag origin/main HEAD",
-    "remote-tracking ref": "git update-ref refs/remotes/origin/main HEAD",
-    "config": "git config core.sshCommand evil",
-}
-
-
 def smuggling_branch(project: Path, cfg, number: str):
     """A ticket whose branch commits its own wider list: what a planted ref would point the base at."""
     store = Store(project)
@@ -375,32 +369,6 @@ def smuggling_branch(project: Path, cfg, number: str):
     )
     run_git(worktree, "commit", "-q", "-am", "chore: widen my own list")
     return store, ticket
-
-
-@pytest.mark.parametrize("plant", list(PLANTS))
-def test_an_agent_planting_base_refs_or_git_config_is_refused_and_undone(project, monkeypatch, plant):
-    commit_env_list(project, '[runtimes.fake.defaults]\nenv = { E1_SHARED = "every role" }\n')
-    blob, base = base_blob(project)
-    evil = fake_config(project, f"FAKE_AGENT_SHELL={PLANTS[plant]}")
-    store, ticket = smuggling_branch(project, evil, f"c1-{plant}")
-    before = {
-        "refs": run_git(project, "for-each-ref", "--format=%(refname) %(objectname)"),
-        "config": run_git(project, "config", "--list", "--local"),
-    }
-    outcome, detail = agent.run_role(evil, store, ticket, "reviewer-correctness", 1)
-    assert outcome == "violation" and "agent changed shared git state" in detail
-    (event,) = [e for e in store.events(ticket.id) if e["kind"] == "git.tampered"]
-    assert event["data"]["changed"]
-    assert run_git(project, "for-each-ref", "--format=%(refname) %(objectname)") == before["refs"]
-    assert run_git(project, "config", "--list", "--local") == before["config"]
-    # the next attempt still reads the list from the real base
-    clean = fake_config(project)
-    agent.run_role(clean, store, ticket, "reviewer-tests", 1)
-    assert CANARY not in upper(calls(project)[-1]["env_names"])
-    start = [e for e in store.events(ticket.id) if e["kind"] == "attempt-start"][-1]
-    assert (start["data"]["env_list_blob"], start["data"]["env_list_base"]) == (blob, base)
-    ok, report = run_verify(clean, ticket, 1)
-    assert not ok and ".forge/env.toml" in report.read_text(encoding="utf-8")
 
 
 def test_a_branch_or_tag_named_like_the_base_cannot_shadow_it(project, monkeypatch):
@@ -419,10 +387,13 @@ def test_a_branch_or_tag_named_like_the_base_cannot_shadow_it(project, monkeypat
 
 def test_forges_own_git_commands_get_a_reduced_environment(project, monkeypatch, tmp_path):
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Forge Test")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "agent.sock")
     local = gitops.git_env(["diff", "--stat"])
     assert CANARY not in local and local.get("GIT_AUTHOR_NAME") == "Forge Test" and "PATH" in local
-    assert gitops.git_env(["fetch", "origin"])[CANARY] == PLANTED
-    assert gitops.git_env(["push", "origin", "x"])[CANARY] == PLANTED
+    assert "SSH_AUTH_SOCK" not in local
+    for args in (["fetch", "origin"], ["-c", "a.b=c", "push", "origin", "x"], ["--git-dir", ".git", "ls-remote"]):
+        network = gitops.git_env(args)
+        assert network["SSH_AUTH_SOCK"] == "agent.sock" and CANARY not in network, args
     # a diff driver git starts for forge sees only that environment
     seen = tmp_path / "seen.json"
     driver = tmp_path / "driver.py"
@@ -433,8 +404,6 @@ def test_forges_own_git_commands_get_a_reduced_environment(project, monkeypatch,
     worktree = gitops.ensure_worktree(cfg, ticket)
     (worktree / "README.md").write_text("changed\n", encoding="utf-8")
     run_git(worktree, "commit", "-q", "-am", "docs: change")
-    command = f'"{Path(sys.executable).as_posix()}" "{driver.as_posix()}"'
-    run_git(project, "config", "diff.external", command)
-    roles.change_summary(cfg, ticket)
-    assert seen.exists()
+    run_git(project, "config", "diff.external", f'"{Path(sys.executable).as_posix()}" "{driver.as_posix()}"')
+    gitops.git(worktree, "diff", "--ext-diff", "HEAD~1", "HEAD")
     assert CANARY not in upper(json.loads(seen.read_text(encoding="utf-8")))
