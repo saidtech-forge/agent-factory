@@ -232,6 +232,58 @@ def check_runtimes(cfg: Any) -> list[Check]:
     return checks
 
 
+def check_env(cfg: Any) -> list[Check]:
+    """E-1: the base branch's `.forge/env.toml`, which used runtimes cannot restrict tools per role, and the variables
+    of this environment that reach no agent or verify command (names only, never values)."""
+    from agent_factory import envlist
+    from agent_factory.config import BUILTIN_ROLES
+    from agent_factory.runtimes.base import get_runtime
+
+    try:
+        listed = envlist.load(Path(cfg.project_root), cfg.base_branch)
+    except envlist.EnvListError as exc:
+        return [_fail("env list", f"{exc}; every agent attempt and verify run is refused")]
+    checks = [_ok("env list", f"{listed.source} (blob {listed.blob})")]
+    used = _role_runtimes(cfg)
+    configured = set(used) | set(cfg.runtimes or {})
+    unknown = sorted(set(listed.runtimes) - configured)
+    if unknown:
+        checks.append(_warn("env list", f"lists runtime(s) no role or group uses: {', '.join(unknown)}"))
+    # what some process really receives: each role's effective list on each runtime it may run on, the runtimes'
+    # own start and sign-in variables, and the verify list
+    passed = set(listed.verify)
+    for name in sorted({r for runtimes in used.values() for r in runtimes}):
+        try:
+            adapter = get_runtime(cfg, name)
+        except Exception:  # check_runtimes reports a misconfigured runtime
+            continue
+        passed |= set(getattr(adapter, "env_names", {}))
+        passed |= {n for role in BUILTIN_ROLES if name in used.get(role, ()) for n in listed.role(name, role).env}
+        if getattr(adapter, "restricts_tools", False):
+            checks.append(_ok(f"tools {name}", "each role runs with only its tools (--tools)"))
+            continue
+        note = f"{name} cannot restrict tools per role; read-only roles rely on its sandbox and the snapshot check"
+        listed_tools = sorted(r for r, p in listed.runtimes.get(name, {}).items() if p.tools is not None)
+        if listed_tools:
+            checks.append(_warn(f"tools {name}", f"{note}; the tools listed for {', '.join(listed_tools)} are ignored"))
+        else:
+            checks.append(_ok(f"tools {name}", note))
+    unpassed = envlist.unlisted(passed)
+    detail = f"{len(unpassed)} variable(s) here reach no agent or verify command: {', '.join(unpassed) or 'none'}"
+    checks.append(_ok("env not passed", detail))
+    return checks
+
+
+def _role_runtimes(cfg: Any) -> dict[str, set[str]]:
+    """The runtimes each role may run on: its own runtime, or every member runtime of its group."""
+    groups = getattr(cfg, "groups", None) or {}
+    out: dict[str, set[str]] = {}
+    for role, spec in (cfg.roles or {}).items():
+        group = groups.get(spec.get("group")) if spec.get("group") else None
+        out[role] = {m.runtime for m in group.members} if group is not None else {spec.get("runtime")} - {None}
+    return out
+
+
 def check_groups(cfg: Any) -> list[Check]:
     """Warn when a high-risk ticket could find no signer independent of the member that implemented it (5.5)."""
     from agent_factory import roles
@@ -451,16 +503,19 @@ def run_verify_checks(cfg: Any) -> list[Check]:
 
     Commands run exactly as the pipeline runs them (core's verify shell selection, timeout and tree kill).
     """
+    from agent_factory import envlist
     from agent_factory.verify import run_command
 
     root, base = Path(cfg.project_root), cfg.base_branch
     # Explicit destination: a single-branch clone of another branch would not create origin/<base> otherwise.
-    fetched = git(root, "fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", timeout=300)
+    fetched = git(
+        root, "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}", timeout=300
+    )
     if fetched.returncode != 0:
         return [_fail("run-checks", f"git fetch origin {base}: {_err(fetched)}")]
     holder = Path(tempfile.mkdtemp(prefix="forge-doctor-"))
     worktree = holder / "base"
-    added = git(root, "worktree", "add", "--detach", str(worktree), f"origin/{base}")
+    added = git(root, "worktree", "add", "--detach", str(worktree), f"refs/remotes/origin/{base}")
     if added.returncode != 0:
         shutil.rmtree(holder, ignore_errors=True)
         return [_fail("run-checks", f"git worktree add: {_err(added)}")]
@@ -468,10 +523,16 @@ def run_verify_checks(cfg: Any) -> list[Check]:
     try:
         commands, shell, note = _load_base_settings(worktree, cfg)
         checks += [note] if note else []
+        try:
+            commit = git(worktree, "rev-parse", "HEAD").stdout.strip()
+            env = envlist.verify_env(envlist.load(root, base, commit))
+        except envlist.EnvListError as exc:
+            checks.append(_fail("run-checks", str(exc)))
+            commands, env = [], {}
         if not commands:
             checks.append(_warn("run-checks", "no verify commands configured"))
         for command in commands:
-            code, output, seconds = run_command(shell, command, worktree)
+            code, output, seconds = run_command(shell, command, worktree, env=env)
             took = f"{seconds:.1f}s"
             if code == 0:
                 checks.append(_ok(f"check `{command}`", took))
@@ -597,6 +658,7 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
     checks.append(check_gitignore(root))
     if cfg is not None:
         checks += check_runtimes(cfg)
+        checks += check_env(cfg)
         checks.append(check_controlled_sources(cfg))
         checks += check_groups(cfg)
         checks += check_budget(cfg)
@@ -610,7 +672,28 @@ def collect(root: Path, cfg: Any | None, config_error: str | None = None, run_ch
         if run_checks:
             checks += run_verify_checks(cfg)
     checks += check_state(root)
+    checks += check_git_state(root, cfg)
     return checks
+
+
+def check_git_state(root: Path, cfg: Any | None) -> list[Check]:
+    """E-1: a run that found shared git state changed (`gitguard`) leaves a record; until the owner has looked and
+    removed it, `forge run` does not start (its baseline would take the change as the known-good state)."""
+    from agent_factory import gitguard
+
+    record = gitguard.tampered_record(root)
+    if record is None:
+        return []
+    found = ", ".join(record.get("changed") or []) or "unknown"
+    detail = f"changed during a run (names only): {found}"
+    if record.get("suspects"):
+        detail += f"; running then: {', '.join(record['suspects'])}"
+    baseline = gitguard.recorded_baseline(root)
+    if baseline and cfg is not None:
+        now = gitguard.diff(baseline, gitguard.snapshot(root, cfg.base_branch)) + gitguard.broken_links(root)
+        detail += f"; differs from that run's baseline now: {', '.join(now) or 'nothing'}"
+    where = gitguard.state_dir_of(root) / gitguard.TAMPERED_FILE
+    return [_fail("git state", f"{detail}; inspect .git, undo what you did not do, then delete {where}")]
 
 
 def report(checks: list[Check], as_json: bool = False) -> int:

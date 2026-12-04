@@ -31,10 +31,7 @@ READY = "VERDICT: READY\n\nDone."
 
 
 def runtime_table(name: str, mode: str = "reply", *, binary: str = EXE, extra: str = "") -> str:
-    return (
-        f"[runtimes.{name}]\nargv = ['{binary}', '{CLI}', '{{prompt_file}}']\n"
-        f'env = {{ FAKE_AGENT_MODE = "{mode}" }}\n{extra}'
-    )
+    return f"[runtimes.{name}]\nargv = ['{binary}', '{CLI}', '{{prompt_file}}', 'FAKE_AGENT_MODE={mode}']\n{extra}"
 
 
 def member(name: str, runtime: str) -> str:
@@ -220,14 +217,23 @@ def test_a_passing_auth_check_lets_the_attempt_run(project):
     assert not store.events(ticket.id, "preflight.failed")
 
 
-def test_the_auth_check_runs_with_the_runtime_env(project):
-    # the login lives in the runtime's own env table, like the attempt it guards
-    probe = "import os, sys; sys.exit(0 if os.environ.get('FORGE_P11_TOKEN') == 'yes' else 'Not logged in')"
-    table = (
-        f"[runtimes.envauth]\nargv = ['{EXE}', '{CLI}', '{{prompt_file}}']\n"
-        f"auth_argv = ['{EXE}', '-c', \"{probe}\"]\n"
-        'env = { FAKE_AGENT_MODE = "reply", FORGE_P11_TOKEN = "yes" }\n'
+def test_the_auth_check_runs_with_the_attempts_env(project, monkeypatch):
+    # E-1: the probe gets exactly the environment of the attempt it guards: the role's list, nothing inherited
+    monkeypatch.setenv("FORGE_P11_LOGIN", "yes")
+    monkeypatch.setenv("FORGE_P11_UNLISTED", "yes")
+    probe = (
+        "import os, sys; sys.exit(0 if os.environ.get('FORGE_P11_LOGIN') == 'yes'"
+        " and 'FORGE_P11_UNLISTED' not in os.environ else 'Not logged in')"
     )
+    table = (
+        f"[runtimes.envauth]\nargv = ['{EXE}', '{CLI}', '{{prompt_file}}']\nauth_argv = ['{EXE}', '-c', \"{probe}\"]\n"
+    )
+    env_list = project / ".forge" / "env.toml"
+    env_list.parent.mkdir(exist_ok=True)
+    env_list.write_text('[runtimes.envauth.defaults]\nenv = { FORGE_P11_LOGIN = "test login" }\n', encoding="utf-8")
+    run_git(project, "add", "-A")
+    run_git(project, "commit", "-q", "-m", "chore: env list")
+    run_git(project, "push", "-q", "origin", "main")
     cfg, store, ticket = setup(project, table + '[roles.reviewer-correctness]\nruntime = "envauth"\n')
     assert agent.run_role(cfg, store, ticket, "reviewer-correctness", 1) == ("ok", "PASS")
     assert not store.events(ticket.id, "preflight.failed")

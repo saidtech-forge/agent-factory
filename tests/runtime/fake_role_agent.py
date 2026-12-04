@@ -1,15 +1,17 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 """Fake agent used through the `command` runtime in orchestrator tests.
 
-argv: <prompt_file> <cwd>. The role is read from the FORGE-ROLE line of the prompt, outside every fenced data block
-(like a model that obeys the fence: data never names the role, seat or persona). The scenario file named by
-FORGE_FAKE_SCENARIO maps role -> list of steps; the n-th call of a role uses step n (the last step repeats).
+argv: <prompt_file> <cwd> <scenario_file>. The role is read from the FORGE-ROLE line of the prompt, outside every
+fenced data block (like a model that obeys the fence: data never names the role, seat or persona). The scenario file
+maps role -> list of steps; the n-th call of a role uses step n (the last step repeats).
 A step is either an artifact string or an object with keys:
   text    artifact to print (default per role)
   commit  {"path": ..., "content": ...}: write and commit the file in cwd (implementer)
   write   path to write WITHOUT committing (read-only violation / dirty tree)
   edit    {"path": ..., "content": ...}: write the file WITHOUT committing (runtimes whose changes the tool commits)
   sleep   seconds to sleep before answering
+  actions list of [op, arg], run first and in order: ["touch", path], ["wait", path] (until it exists, at most
+          60s) or ["shell", command] (run in cwd, like an agent with a shell)
 Every call writes {role, start, end, cwd} to <scenario dir>/calls/<role>-<n>-<pid>.json.
 
 A council seat (role `council`) looks up `council:<seat>` first (`council:r2:<seat>` in round 2), then `council`;
@@ -36,7 +38,7 @@ prompt = prompt_file.read_text(encoding="utf-8")
 prompt = re.sub(r"<<<BEGIN ([A-Z-]+-[0-9a-f]+)>>>\n.*?\n<<<END \1>>>", "", prompt, flags=re.S)
 role = re.search(r"^FORGE-ROLE: (\S+)", prompt, re.M).group(1)
 tag = re.search(r"Commit message tag: \((.+)\)", prompt)
-scenario_path = Path(os.environ["FORGE_FAKE_SCENARIO"])
+scenario_path = Path(sys.argv[3])
 scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
 key, seat, persona = role, None, None
 if role == "council":
@@ -69,6 +71,15 @@ if isinstance(step, str):
 start = time.time()
 if step.get("sleep"):
     time.sleep(float(step["sleep"]))
+for op, arg in step.get("actions", []):
+    if op == "touch":
+        Path(arg).touch()
+    elif op == "wait":
+        deadline = time.time() + 60
+        while not Path(arg).exists() and time.time() < deadline:
+            time.sleep(0.02)
+    else:
+        subprocess.run(arg, shell=True, cwd=cwd, check=True)
 if step.get("edit"):
     (cwd / step["edit"]["path"]).parent.mkdir(parents=True, exist_ok=True)
     (cwd / step["edit"]["path"]).write_text(step["edit"]["content"] + chr(10), encoding="utf-8")

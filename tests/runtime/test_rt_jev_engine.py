@@ -219,8 +219,8 @@ def test_a_group_rate_limit_backs_off_by_rule_and_falls_back_by_rule(project, mo
     monkeypatch.setenv("FAKE_AGENT_DIR", str(project.parent / "rec"))
     monkeypatch.setenv("FAKE_AGENT_FLAVOR", "plain")
     extra = (
-        f"[runtimes.flaky]\nargv = ['{exe}', '{fake_cli}', '{{prompt_file}}']\n"
-        'env = { FAKE_AGENT_MODE = "fail", FAKE_AGENT_STDERR = "Error: 429 Too Many Requests" }\n'
+        f"[runtimes.flaky]\nargv = ['{exe}', '{fake_cli}', '{{prompt_file}}', 'FAKE_AGENT_MODE=fail',"
+        " 'FAKE_AGENT_STDERR=Error: 429 Too Many Requests']\n"
         "[groups.coders]\nmembers = [{ name = 'a', runtime = 'flaky' }, { name = 'b', runtime = 'fake' }]\n"
         "[roles.implementer]\ngroup = 'coders'\n[jev]\n"
     )

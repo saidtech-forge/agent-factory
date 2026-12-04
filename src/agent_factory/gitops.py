@@ -41,6 +41,62 @@ def git_binary() -> str:
     return found
 
 
+# Git commands that reach the remote and may need the user's credentials (credential helper, ssh agent, tokens).
+NETWORK_COMMANDS = frozenset({"fetch", "push", "pull", "clone", "ls-remote"})
+# E-1: forge's own git commands start from the system and git identity defaults (`envlist.verify_env`), never from
+# forge's whole environment: the repository config can name programs git starts (diff drivers, credential helpers),
+# and they must not see forge's variables. Inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, object directories and
+# GIT_CONFIG_* entries are never passed. Network commands add only what reaching the remote can need.
+NETWORK_ENV = (
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "GIT_ASKPASS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    # `gh auth git-credential`, the helper `gh auth setup-git` installs, signs in with these
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+)
+NETWORK_ENV_PREFIXES = ("GCM_",)  # Git Credential Manager
+# Every forge git command reads the real objects and history: `git replace` refs and `info/grafts` an agent wrote
+# could otherwise show forge a different base tree (the env list, protected paths) than the one origin has.
+NEUTRAL_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"}
+_OPTIONS_WITH_VALUE = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+
+
+def subcommand(args: tuple[str, ...] | list[str]) -> str:
+    """The git subcommand of `args`, past global options (`-c k=v fetch` is a fetch)."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in _OPTIONS_WITH_VALUE:
+            skip = True
+        elif not arg.startswith("-"):
+            return arg
+    return ""
+
+
 # E-2: no git hook runs for forge or its agents. A ticket branch (or an agent with a shell) can change `.git/hooks`,
 # a `core.hooksPath` directory inside the tree (husky and the like) or `core.fsmonitor`. Command-line `-c` outranks
 # every config file. The literal `/dev/null` on every platform: on Windows `os.devnull` is `nul`, which git takes as
@@ -48,7 +104,10 @@ def git_binary() -> str:
 # while Git for Windows maps `/dev/null` to the null device and never to a `dev/null` folder (both checked on 2.55).
 HOOKS_PATH_OFF = "/dev/null"
 HOOKS_OFF_CONFIG = (("core.hooksPath", HOOKS_PATH_OFF), ("core.fsmonitor", "false"))
-HOOKS_OFF = tuple(arg for key, value in HOOKS_OFF_CONFIG for arg in ("-c", f"{key}={value}"))
+# E-1: forge's own commands also ignore `objects/info/commit-graph`, a cache an agent can forge (patched parents made
+# merge-base return the agent's commit, so a protected-path diff came back empty). Forge's commands only: on argv.
+FORGE_GIT_CONFIG = (*HOOKS_OFF_CONFIG, ("core.commitGraph", "false"))
+HOOKS_OFF = tuple(arg for key, value in FORGE_GIT_CONFIG for arg in ("-c", f"{key}={value}"))
 # Worktree administration (add, remove, prune) on the shared .git takes turns within one forge process: git does
 # not serialise it. Narrow on purpose: held only around those commands, never across a landing (the orchestrator's
 # own repo lock covers pushes and landing, which can run a whole verify), so review checkouts are never held up by
@@ -73,7 +132,73 @@ def hooks_off_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def git_env(args: tuple[str, ...] | list[str]) -> dict[str, str]:
+    """The environment of one of forge's own git commands."""
+    from agent_factory import envlist
+
+    env = envlist.verify_env(None)
+    if subcommand(args) in NETWORK_COMMANDS:
+        env |= envlist.pick(NETWORK_ENV)
+        env |= {k: v for k, v in os.environ.items() if k.upper().startswith(NETWORK_ENV_PREFIXES)}
+    return {**env, **NEUTRAL_ENV, **hooks_off_env(env)}
+
+
+GH_ENV = ("GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "GH_REPO", "GH_PAGER", "NO_COLOR")
+
+
+def gh_env() -> dict[str, str]:
+    """The environment of forge's `gh` calls (E-1): what a network git command gets (the `gh` sign-in variables,
+    `GH_HOST`, `GH_CONFIG_DIR`, proxies and CA bundles) and gh's own switches, never forge's whole environment."""
+    from agent_factory import envlist
+
+    return {**git_env(["fetch"]), **envlist.pick(GH_ENV)}
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) -> subprocess.CompletedProcess[str]:
+    return _guarded_git(cwd, args, check, timeout)
+
+
+def _guarded_git(
+    cwd: Path, args: tuple[str, ...], check: bool, timeout: float | None, accept_base: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """E-1: a network command runs only while shared git state matches the baseline, and is checked again right
+    after, under the guard's lock. Only `fetch_base` (`accept_base`) moves the recorded base ref, and only to the
+    commit that fetch itself reported (`--porcelain`); anything else that changed meanwhile is tampering."""
+    command = subcommand(args)
+    if command not in NETWORK_COMMANDS:
+        return _run_git(cwd, args, check, timeout)
+    from agent_factory import gitguard
+
+    guard = gitguard.lookup(cwd)
+    if guard is None:
+        return _run_git(cwd, args, check, timeout)
+    with guard.lock:
+        found = guard.check(f"git {command}")
+        if found.changed or guard.tampered:  # sticky: a change undone since is still a change
+            changed = found.changed or guard.tampered
+            raise GitError(list(args), 1, f"shared git state changed during this run: {', '.join(changed)}")
+        proc = _run_git(cwd, args, False, timeout)
+        if accept_base and proc.returncode == 0:
+            guard.accept_base(_fetched(proc.stdout).get(f"refs/remotes/origin/{guard.base_branch}"))
+        found = guard.check(f"after git {command}")
+        if found.changed:
+            raise GitError(list(args), 1, f"shared git state changed during this run: {', '.join(found.changed)}")
+    if check and proc.returncode != 0:
+        raise GitError(list(args), proc.returncode, proc.stdout + proc.stderr)
+    return proc
+
+
+def _fetched(porcelain: str) -> dict[str, str]:
+    """Local ref -> new commit, from `git fetch --porcelain` lines (`<flag> <old> <new> <ref>`; rejected ones `!`)."""
+    moved = {}
+    for line in porcelain.splitlines():
+        parts = line[2:].split(" ")
+        if len(line) > 2 and line[0] != "!" and len(parts) == 3:
+            moved[parts[2]] = parts[1]
+    return moved
+
+
+def _run_git(cwd: Path, args: tuple[str, ...], check: bool, timeout: float | None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [git_binary(), *HOOKS_OFF, *args],
         cwd=cwd,
@@ -83,10 +208,110 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float | None = 600) 
         errors="replace",
         timeout=timeout,
         stdin=subprocess.DEVNULL,
+        env=git_env(args),
     )
     if check and proc.returncode != 0:
         raise GitError(list(args), proc.returncode, proc.stdout + proc.stderr)
     return proc
+
+
+class ObjectMismatch(GitError):
+    """An object's content no longer hashes to its id: the object store was changed in place."""
+
+
+class VerifiedObjects:
+    """Objects read through one `git cat-file --batch`, each hashed again against its id (E-1): a loose object
+    rewritten in place (a commit, a tree on the path, the blob) keeps its id while git returns other content, which
+    raises ObjectMismatch. Trees are parsed here, so the walk from a commit to a path uses verified objects only."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.algorithm = git(root, "rev-parse", "--show-object-format").stdout.strip() or "sha1"
+        self.raw_size = hashlib.new(self.algorithm).digest_size
+        args = ["cat-file", "--batch"]
+        self.proc = subprocess.Popen(
+            [git_binary(), *HOOKS_OFF, *args],
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=git_env(args),
+        )
+
+    def __enter__(self) -> VerifiedObjects:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.close()
+        self.proc.wait(timeout=60)
+
+    def get(self, oid: str, kind: str) -> bytes:
+        stdin, stdout = self.proc.stdin, self.proc.stdout
+        assert stdin is not None and stdout is not None
+        stdin.write(oid.encode() + b"\n")
+        stdin.flush()
+        header = stdout.readline().decode("utf-8", "replace").split()
+        if len(header) != 3 or header[1] != kind:
+            raise GitError(["cat-file", "--batch"], 1, f"{oid}: expected a {kind}, got {' '.join(header[1:])}")
+        data = stdout.read(int(header[2]))
+        stdout.read(1)
+        actual = hashlib.new(self.algorithm, kind.encode() + b" %d\0" % len(data) + data).hexdigest()
+        if actual != oid:
+            raise ObjectMismatch(["cat-file", kind, oid], 1, f"object {oid} hashes to {actual}: the store was changed")
+        return data
+
+    def tree(self, oid: str) -> dict[str, tuple[str, str]]:
+        """name -> (mode, id) of a verified tree."""
+        data, entries, index = self.get(oid, "tree"), {}, 0
+        while index < len(data):
+            space = data.index(b" ", index)
+            nul = data.index(b"\0", space)
+            raw = data[nul + 1 : nul + 1 + self.raw_size]
+            entries[data[space + 1 : nul].decode("utf-8", "surrogateescape")] = (data[index:space].decode(), raw.hex())
+            index = nul + 1 + self.raw_size
+        return entries
+
+    def root_tree(self, commit: str) -> str:
+        first = self.get(commit, "commit").split(b"\n", 1)[0].decode()
+        if not first.startswith("tree "):
+            raise GitError(["cat-file", "commit", commit], 1, f"{commit}: no tree line")
+        return first.removeprefix("tree ")
+
+    def entry(self, commit: str, path: str) -> tuple[str, str] | None:
+        """(mode, id) of `path` at `commit`, walked through verified trees, or None when it is not there."""
+        oid, mode = self.root_tree(commit), "40000"
+        for part in path.split("/"):
+            if mode != "40000":
+                return None
+            found = self.tree(oid).get(part)
+            if found is None:
+                return None
+            mode, oid = found
+        return mode, oid
+
+    def files(self, commit: str) -> dict[str, str]:
+        """Every file at `commit` (path -> "mode id"), every tree on the way verified."""
+        out: dict[str, str] = {}
+        pending = [("", self.root_tree(commit))]
+        while pending:
+            prefix, oid = pending.pop()
+            for name, (mode, child) in self.tree(oid).items():
+                if mode == "40000":
+                    pending.append((f"{prefix}{name}/", child))
+                else:
+                    out[f"{prefix}{name}"] = f"{mode} {child}"
+        return out
+
+
+def read_blob(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
+    """The blob id and bytes of `path` at `commit`, or None when there is none. The commit, every tree on the path and
+    the blob are hashed again (`VerifiedObjects`); a changed object raises ObjectMismatch."""
+    with VerifiedObjects(root) as objects:
+        found = objects.entry(commit, path)
+        if found is None or found[0] == "40000":
+            return None
+        return found[1], objects.get(found[1], "blob")
 
 
 def _has_remote(root: Path, name: str = "origin") -> bool:
@@ -102,24 +327,39 @@ def _tracking_refspec(branch: str) -> str:
     return f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
 
 
+def base_ref(root: Path, base_branch: str) -> str:
+    """The base branch as a fully qualified ref, without fetching: `refs/remotes/origin/<base>`, else
+    `refs/heads/<base>`. Never a short name: a branch or tag an agent creates (`origin/main`) cannot shadow it."""
+    remote = f"refs/remotes/origin/{base_branch}"
+    return remote if _ref_exists(root, remote) else f"refs/heads/{base_branch}"
+
+
+def short_ref(ref: str) -> str:
+    """`origin/main` for `refs/remotes/origin/main`, `main` for `refs/heads/main`: for messages only."""
+    return ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+
+
+def resolve(root: Path, ref: str) -> str:
+    """The commit `ref` names now. Callers read files and diffs from this SHA, never from the ref again."""
+    return git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+
 def fetch_base(cfg: Config) -> str:
-    """Fetch the base branch and return the ref to compare against (`origin/<base>` or the local base).
+    """Fetch the base branch and return the fully qualified ref to compare against (`refs/remotes/origin/<base>`,
+    or `refs/heads/<base>`).
 
     A failed fetch raises GitError rather than silently comparing against a stale `origin/<base>`; only a base
     branch that does not exist on origin (e.g. a fresh repository) falls back to the local base branch.
     """
     if _has_remote(cfg.project_root):
-        args = ["fetch", "--quiet", "origin", _tracking_refspec(cfg.base_branch)]
-        proc = git(cfg.project_root, *args, check=False)
+        args = ["fetch", "--porcelain", "--no-tags", "origin", _tracking_refspec(cfg.base_branch)]
+        proc = _guarded_git(cfg.project_root, tuple(args), False, 600, accept_base=True)
         if proc.returncode != 0:
             output = proc.stdout + proc.stderr
             if "couldn't find remote ref" not in output.lower():
                 raise GitError(args, proc.returncode, output)
-            return cfg.base_branch
-        remote_ref = f"origin/{cfg.base_branch}"
-        if _ref_exists(cfg.project_root, remote_ref):
-            return remote_ref
-    return cfg.base_branch
+            return f"refs/heads/{cfg.base_branch}"
+    return base_ref(cfg.project_root, cfg.base_branch)
 
 
 def _is_worktree(path: Path) -> bool:
@@ -142,10 +382,10 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
     root = cfg.project_root
     base_ref = fetch_base(cfg)
     local = _ref_exists(root, f"refs/heads/{ticket.branch}")
-    remote_branch = f"origin/{ticket.branch}"
+    remote_branch = f"refs/remotes/origin/{ticket.branch}"
     if not local and _has_remote(root):
-        git(root, "fetch", "--quiet", "origin", _tracking_refspec(ticket.branch), check=False)
-    with WORKTREE_LOCK:
+        git(root, "fetch", "--quiet", "--no-tags", "origin", _tracking_refspec(ticket.branch), check=False)
+    with WORKTREE_LOCK, forge_worktree_admin(root):
         if _is_worktree(path):
             return path
         git(root, "worktree", "prune")
@@ -159,6 +399,22 @@ def ensure_worktree(cfg: Config, ticket: Ticket) -> Path:
             start = remote_branch if _ref_exists(root, remote_branch) else base_ref
             git(root, "worktree", "add", "--no-track", "-b", ticket.branch, str(path), start)
     return path
+
+
+@contextmanager
+def forge_worktree_admin(root: Path) -> Iterator[None]:
+    """Around forge's own `git worktree add/remove/prune`, under WORKTREE_LOCK: the admin directories those add or
+    remove (`.git/worktrees/<name>`, with the `config.worktree` git copies under worktreeConfig) are forge's, not a
+    change to shared git state (E-1). Admin directories that already existed stay checked against the baseline."""
+    from agent_factory import gitguard
+
+    guard = gitguard.lookup(root)
+    before = gitguard.admin_names(guard.common) if guard is not None else set()
+    try:
+        yield
+    finally:
+        if guard is not None:
+            guard.accept_admin(before)
 
 
 def _clear_readonly_and_retry(func, target, _exc) -> None:
@@ -191,7 +447,7 @@ def remove_checkout(
 ) -> list[str]:
     """Remove a linked worktree directory and prune it; returns the paths that could not be deleted."""
     if path.exists():
-        with WORKTREE_LOCK:
+        with WORKTREE_LOCK, forge_worktree_admin(root):
             git(root, "worktree", "remove", "--force", str(path), check=False)
     for attempt in range(attempts):
         if not path.exists():
@@ -202,7 +458,7 @@ def remove_checkout(
             _rmtree(path)
         except OSError:
             pass
-    with WORKTREE_LOCK:
+    with WORKTREE_LOCK, forge_worktree_admin(root):
         git(root, "worktree", "prune", check=check_prune)
     if not path.exists():
         return []
@@ -221,7 +477,7 @@ def add_review_checkout(worktree: Path, dest: Path) -> Path:
     """A throwaway detached checkout of the ticket worktree's HEAD for read-only roles (E-2): only committed files,
     none of the ignored or untracked ones a cycle left behind. Created with git hooks off, under WORKTREE_LOCK."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with WORKTREE_LOCK:
+    with WORKTREE_LOCK, forge_worktree_admin(Path(worktree)):
         git(Path(worktree), "worktree", "add", "--detach", str(dest), "HEAD")
     return dest
 
@@ -315,8 +571,8 @@ def sync_with_base(cfg: Config, ticket: Ticket) -> tuple[bool, str]:
         "merge",
         "--no-edit",
         "-m",
-        f"chore: merge {base_ref} into {ticket.branch}",
-        base_ref,
+        f"chore: merge {short_ref(base_ref)} into {ticket.branch}",
+        resolve(worktree, base_ref),
         check=False,
     )
     output = proc.stdout + proc.stderr
@@ -329,8 +585,15 @@ def sync_with_base(cfg: Config, ticket: Ticket) -> tuple[bool, str]:
 
 
 def push_branch(cfg: Config, ticket: Ticket) -> None:
-    """Push the ticket branch to origin. Never forced: a diverged remote raises GitError."""
-    git(Path(ticket.worktree), "push", "--porcelain", "origin", f"HEAD:refs/heads/{ticket.branch}")
+    """Push the ticket branch to origin. Never forced: a diverged remote raises GitError. Run from the project, never
+    the worktree, whose `.git` file an agent could point at a repository (and config) of its own (E-1)."""
+    ref = f"refs/heads/{ticket.branch}"
+    git(cfg.project_root, "push", "--porcelain", "origin", f"{ref}:{ref}")
+
+
+# Paths no ticket may add, modify or delete, whatever `[verify] protected` says: the agents' environment and tool
+# lists (E-1) are read from the base branch, and a branch must not be able to land a change to them.
+ALWAYS_PROTECTED = (".forge/env.toml",)
 
 
 @lru_cache(maxsize=256)
@@ -366,10 +629,9 @@ def path_matches(path: str, patterns: list[str]) -> bool:
 
 
 def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = None) -> list[str]:
-    """Protected paths that the ticket modified or deleted relative to the base (added files are allowed).
-    Committed and uncommitted changes to tracked files both count. Pass `base_ref` to skip the fetch."""
-    if not cfg.protected:
-        return []
+    """Protected paths that the ticket modified or deleted relative to the base (added files are allowed), plus any
+    change to an `ALWAYS_PROTECTED` path, additions included. Committed and uncommitted changes to tracked files both
+    count. Pass `base_ref` to skip the fetch."""
     worktree = ensure_worktree(cfg, ticket)
     base_ref = base_ref or fetch_base(cfg)
     merge_base = git(worktree, "merge-base", base_ref, "HEAD").stdout.strip()
@@ -377,6 +639,22 @@ def changed_protected(cfg: Config, ticket: Ticket, *, base_ref: str | None = Non
     parts = [part for part in raw.split("\0") if part]
     hits = []
     for status, name in zip(parts[0::2], parts[1::2], strict=False):
-        if status[:1] != "A" and path_matches(name, cfg.protected):
+        if name in ALWAYS_PROTECTED or (status[:1] != "A" and path_matches(name, cfg.protected)):
             hits.append(name)
+    head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    with VerifiedObjects(worktree) as objects:  # E-1: not through trees git reads unverified
+        hits += [name for name in ALWAYS_PROTECTED if objects.entry(merge_base, name) != objects.entry(head, name)]
     return sorted(set(hits))
+
+
+def protected_drift(cfg: Config, ticket: Ticket, base: str) -> list[str]:
+    """Protected paths whose entry at the ticket's HEAD differs from the base commit `base`, compared tree to tree
+    without history (E-1): a merge-base can be faked (a forged commit-graph, grafts), two trees cannot. Only right
+    after a sync with the base, when HEAD holds every base change: `ALWAYS_PROTECTED` paths must match exactly
+    (absent on both counts as a match), configured protected paths that exist on the base must be unchanged."""
+    worktree = ensure_worktree(cfg, ticket)
+    head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    with VerifiedObjects(worktree) as objects:  # every tree of both listings hashed again
+        on_base, on_head = objects.files(base), objects.files(head)
+    names = set(ALWAYS_PROTECTED) | {name for name in on_base if path_matches(name, cfg.protected)}
+    return sorted(name for name in names if on_base.get(name) != on_head.get(name))

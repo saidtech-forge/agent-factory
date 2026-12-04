@@ -19,13 +19,15 @@ from agent_factory.runtimes.base import (
     int_or_none,
 )
 
-# Read-only roles get only file-reading tools. Removing tools (--tools) is what actually holds: an allow-list alone
-# was bypassed on this host by user-level settings, see docs/RUNTIMES-facts.md.
+# Every run gets `--tools` (the built-in tools that exist at all): the capability's set below, narrowed by the role's
+# `tools` in .forge/env.toml, never widened. Removing tools is what actually holds: an allow-list alone was bypassed
+# on this host by user-level settings, see docs/RUNTIMES-facts.md. Config may not name tool flags (config.TOOL_FLAGS);
+# forge passes `--tools=<list>` (the `=` form: the option is variadic, so a following bare word would join the list).
+READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
+WRITE_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit", "Bash")
 READ_ONLY_ARGS = [
     "--permission-mode",
     "dontAsk",
-    "--tools",
-    "Read,Grep,Glob",
     "--disallowedTools",
     "Edit,Write,NotebookEdit,Bash,PowerShell",
     "--strict-mcp-config",
@@ -36,7 +38,7 @@ WRITE_ARGS = [
     "--permission-mode",
     "acceptEdits",
     "--allowedTools",
-    "Read,Grep,Glob,Edit,Write,NotebookEdit,Bash",
+    ",".join(WRITE_TOOLS),
     "--strict-mcp-config",
 ]
 # E-2, on every run and not replaceable by read_only_args/write_args: nothing in the worktree configures the agent.
@@ -131,6 +133,18 @@ class ClaudeRuntime(Adapter):
     # `usage.input_tokens` excludes cache reads and writes (recorded: 2 + 4,816 + 8,289 = 13,107 prompt tokens), and
     # `output_tokens` includes thinking (`output_tokens_details.thinking_tokens` is a part of it).
     input_includes_cache = False
+    restricts_tools = True
+    env_names = {
+        "CLAUDE_CONFIG_DIR": "claude: where its config and sign-in live",
+        "ANTHROPIC_API_KEY": "claude: model login by API key",
+        "CLAUDE_CODE_OAUTH_TOKEN": "claude: model login by token",
+        "CLAUDE_CODE_GIT_BASH_PATH": "claude on Windows: the Git Bash it needs to start",
+    }
+
+    def tools(self, capability: str) -> tuple[str, ...]:
+        allowed = READ_ONLY_TOOLS if capability == READ_ONLY else WRITE_TOOLS
+        listed = self.policy.tools if self.policy is not None else None
+        return allowed if listed is None else tuple(t for t in listed if t in allowed)
 
     def default_capability_args(self, capability: str) -> list[str]:
         return list(READ_ONLY_ARGS if capability == READ_ONLY else WRITE_ARGS)
@@ -138,11 +152,12 @@ class ClaudeRuntime(Adapter):
     def forced_env(self) -> dict[str, str]:
         return dict(CONTROLLED_SOURCES_ENV)
 
+    def env_problem(self, env: Mapping[str, str]) -> str | None:
+        return unsafe_env(env)
+
     def invocation(self, exe, prompt, prompt_path, cwd, capability, model, profile, work) -> Invocation:
         configured = self.capability_args(capability)
-        problem = unsafe_arg([*configured, *map(str, self.overrides.get("extra_args", []))]) or unsafe_env(
-            {str(k): str(v) for k, v in dict(self.overrides.get("env", {})).items()}
-        )
+        problem = unsafe_arg([*configured, *map(str, self.overrides.get("extra_args", []))])
         if problem:  # config load rejects these; a Config built another way must not get past them either
             raise RuntimeConfigError(f"runtime {self.name!r}: {problem}")
         argv = [exe, "-p", *CONTROLLED_SOURCES_ARGS]
@@ -151,6 +166,7 @@ class ClaudeRuntime(Adapter):
             argv.append("--disable-slash-commands")
         argv += ["--output-format", "json", "--no-session-persistence"]
         argv += [arg for arg in configured if arg != "--strict-mcp-config"]
+        argv.append(f"--tools={','.join(self.tools(capability))}")
         if model:
             argv += ["--model", model]
         return Invocation(argv=argv, stdin_path=prompt_path)

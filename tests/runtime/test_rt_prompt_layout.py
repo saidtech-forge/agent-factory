@@ -256,13 +256,12 @@ def council_config(project: Path, scenario: dict, layout: str, extra: str = "") 
     base = make_config(project, scenario)
     fake = base.runtimes["fake"]
     argv = ", ".join(lit(a) for a in fake["argv"])
-    env = f"env = {{ FORGE_FAKE_SCENARIO = {lit(fake['env']['FORGE_FAKE_SCENARIO'])} }}\n"
     return (
         '[defaults]\nruntime = "fake"\ntimeout_minutes = 2\nmax_cycles = 3\n'
         f"[verify]\ncommands = [{lit(base.verify_commands[0])}]\n"
         '[land]\nauto = true\nrequired_checks = "all"\n'
-        f"[runtimes.fake]\nargv = [{argv}]\n{env}"
-        f"[runtimes.seat]\nargv = [{argv}]\n{env}"
+        f"[runtimes.fake]\nargv = [{argv}]\n"
+        f"[runtimes.seat]\nargv = [{argv}]\n"
         '[roles.signer]\nruntime = "seat"\n'
         '[groups.council]\nmembers = [\n  { name = "c-one", runtime = "seat", provider = "acme", tier = "heavy" },\n]\n'
         f'[jev]\n[council]\ngroup = "council"\n{extra}[prompts]\nlayout = "{layout}"\n'

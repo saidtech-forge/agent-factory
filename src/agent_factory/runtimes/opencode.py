@@ -56,6 +56,10 @@ def parse_events(stdout: str) -> tuple[str, dict | None, bool]:
 class OpenCodeRuntime(Adapter):
     name = "opencode"
     binary = "opencode"
+    env_names = {
+        "OPENCODE_CONFIG": "opencode: its config file",
+        "OPENCODE_CONFIG_DIR": "opencode: its config directory",
+    }
     # `tokens.input` excludes the cache and `tokens.output` excludes reasoning: recorded step_finish `total` 29,455 =
     # 27,553 input + 83 output + 27 reasoning + 1,792 cache read + 0 cache write.
     input_includes_cache = False

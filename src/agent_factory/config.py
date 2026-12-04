@@ -16,7 +16,8 @@ Schema (every table and key is optional unless noted):
     [roles.panel]      low|medium|high|security|ui|data|infra = ["reviewer-...", ...]  (review panel overrides)
     [roles.weight_timeouts]  light|standard|heavy = <seconds>  (fast-fail cap for read-only steps; 0 = none)
     [preflight] enabled = true; tools = ["..."]; lock_wait_seconds = 5  (checks before every paid attempt, P1.1)
-    [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, env, ... (see RUNTIME_*_KEYS)
+    [runtimes.<name>]  adapter overrides: kind, binary, model, argv*, extra_args, ... (see RUNTIME_*_KEYS); agent
+                       environment variables are listed in `.forge/env.toml` instead (agent_factory.envlist)
     [sources.<name>]   source settings (free-form, interpreted by the sources layer)
     [prompts]   layout = "persona-first" | "shared-prefix"  (prompt order, design 7.3.3; owner decision W8)
     [roles.<role>]     group = "<group>"   (instead of runtime/model/profile; see agent_factory.ext.settings)
@@ -220,9 +221,39 @@ RUNTIME_BOOL_KEYS = frozenset({"native_skills", "exclusive_skills"})
 RUNTIME_KINDS = ("claude", "codex", "hermes", "opencode", "command")
 
 
+# Tool selection belongs to forge (E-1): `--tools` gets each role's list, so configured arguments may not name tools.
+TOOL_FLAGS = ("--tools", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools")
+TOOL_ARG_KEYS = ("read_only_args", "write_args", "extra_args")
+# E-1: configured args may not add tools (tool servers, settings with permission rules) or skip permission checks.
+WIDENING_FLAGS = ("--mcp-config", "--settings")
+BYPASS_FLAGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions")
+
+
+def tool_arg_problem(args: list[str]) -> str | None:
+    """Why a configured argument list would change a role's tools or permissions, or None."""
+    for index, arg in enumerate(args):
+        name, inline, value = arg.partition("=")
+        if name in TOOL_FLAGS:
+            return f"{name} is set by forge from each role's tools in .forge/env.toml; remove it here"
+        if name in WIDENING_FLAGS:
+            return f"{name} would add tools or permissions beyond the role's list in .forge/env.toml (E-1)"
+        if name in BYPASS_FLAGS:
+            return f"{name} is not allowed: it skips the permission checks that hold a role to its tools (E-1)"
+        if name == "--permission-mode":
+            mode = value if inline else (args[index + 1] if index + 1 < len(args) else "")
+            if mode.strip().lower() == "bypasspermissions":
+                return "--permission-mode bypassPermissions is not allowed: it skips every permission check (E-1)"
+    return None
+
+
 def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> None:
     where = f"runtimes.{name}"
-    allowed = RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | RUNTIME_BOOL_KEYS | {"env"}
+    if "env" in overrides:
+        raise reader.fail(
+            f"[{where}] env is not supported: list each variable, with its reason, per runtime and role in"
+            " .forge/env.toml on the base branch"
+        )
+    allowed = RUNTIME_STRING_KEYS | RUNTIME_LIST_KEYS | RUNTIME_INT_KEYS | RUNTIME_BOOL_KEYS
     reader.only_keys(overrides, set(allowed), f"[{where}]")
     for key in overrides:
         if key in RUNTIME_STRING_KEYS:
@@ -233,9 +264,10 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
             reader.integer(overrides, key, where, 1, 1)
         elif key in RUNTIME_BOOL_KEYS:
             reader.boolean(overrides, key, where, False)
-    env = overrides.get("env", {})
-    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
-        raise reader.fail(f"{where}.env must be a table of strings")
+    for key in TOOL_ARG_KEYS:
+        problem = tool_arg_problem([str(a) for a in overrides.get(key, [])])
+        if problem:
+            raise reader.fail(f"{where}.{key}: {problem}")
     if overrides.get("commit") not in (None, "agent", "tool"):
         raise reader.fail(f'{where}.commit must be "agent" or "tool"')
     kind = overrides.get("kind")
@@ -244,15 +276,12 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
     if kind == "command" and not any(k in overrides for k in ("argv", "argv_read_only", "argv_write")):
         raise reader.fail(f'{where}: kind = "command" needs argv (or argv_read_only and argv_write)')
     if (kind or name) == "claude":
-        from agent_factory.runtimes.claude import unsafe_arg, unsafe_env
+        from agent_factory.runtimes.claude import unsafe_arg
 
         for key in ("read_only_args", "write_args", "extra_args"):
             problem = unsafe_arg(overrides.get(key, []))
             if problem:
                 raise reader.fail(f"{where}.{key}: {problem}")
-        problem = unsafe_env(env)
-        if problem:
-            raise reader.fail(f"{where}.env: {problem}")
 
 
 def parse_config(project_root: Path, text: str, path: Path | None = None) -> Config:

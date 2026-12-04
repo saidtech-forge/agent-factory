@@ -37,8 +37,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import gitops, roles
-from agent_factory.gitops import HOOKS_OFF
+from agent_factory import envlist, gitops, roles
+from agent_factory.gitops import HOOKS_OFF, git_env
 
 FIELDS = (
     "ticket",
@@ -210,6 +210,7 @@ def reviewed_commit(project: Path, ticket_id: str, change: str) -> str | None:
                 ["git", *HOOKS_OFF, "-C", str(project), "merge-base", "--is-ancestor", tip, ref],
                 capture_output=True,
                 check=False,
+                env=git_env(["merge-base"]),
             ).returncode
             == 0
         ):
@@ -277,7 +278,7 @@ def recorded_cases(project: Path, count: int) -> list[Case]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *HOOKS_OFF, "-C", str(cwd), *args], check=True, capture_output=True)
+    subprocess.run(["git", *HOOKS_OFF, "-C", str(cwd), *args], check=True, capture_output=True, env=git_env(args))
 
 
 def _rev(repo: Path, ref: str) -> str | None:
@@ -286,6 +287,7 @@ def _rev(repo: Path, ref: str) -> str | None:
         capture_output=True,
         text=True,
         check=False,
+        env=git_env(["rev-parse"]),
     )
     return proc.stdout.strip() or None
 
@@ -301,10 +303,14 @@ def scratch_project(folder: Path, source: Path | None = None, base: str | None =
             ["git", *HOOKS_OFF, "clone", "-q", "--no-hardlinks", str(source), str(project)],
             check=True,
             capture_output=True,
+            env=git_env(["clone"]),
         )
         if base:
             done = subprocess.run(
-                ["git", *HOOKS_OFF, "-C", str(project), "checkout", "-q", base], capture_output=True, text=True
+                ["git", *HOOKS_OFF, "-C", str(project), "checkout", "-q", base],
+                capture_output=True,
+                text=True,
+                env=git_env(["checkout"]),
             )
             if done.returncode != 0:
                 raise ValueError(f"the base branch {base!r} of {source} is not in its clone: {done.stderr.strip()}")
@@ -314,9 +320,12 @@ def scratch_project(folder: Path, source: Path | None = None, base: str | None =
             handle.write("\n.forge/state/\n")
         return project
     subprocess.run(
-        ["git", *HOOKS_OFF, "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True
+        ["git", *HOOKS_OFF, "init", "-q", "--bare", "-b", "main", str(origin)],
+        check=True,
+        capture_output=True,
+        env=git_env(["init"]),
     )
-    subprocess.run(["git", *HOOKS_OFF, "init", "-q", "-b", "main", str(project)], check=True, capture_output=True)
+    _git(folder, "init", "-q", "-b", "main", str(project))
     (project / ".gitignore").write_text(".forge/state/\n", encoding="utf-8", newline="\n")
     (project / "README.md").write_text("A/B scratch project\n", encoding="utf-8", newline="\n")
     for args in (
@@ -324,7 +333,7 @@ def scratch_project(folder: Path, source: Path | None = None, base: str | None =
         ("-c", "user.name=forge-ab", "-c", "user.email=forge-ab@example.invalid", "commit", "-q", "-m", "chore: init"),
         ("remote", "add", "origin", str(origin)),
         ("push", "-q", "origin", "main"),
-        ("fetch", "-q", "origin"),
+        ("fetch", "-q", "--no-tags", "origin"),
     ):
         _git(project, *args)
     return project
@@ -469,12 +478,13 @@ def run_case(
         label = f"{case.name}-{layout}-{call.fanout}{positions[call.fanout]}-{call.seat or call.role}"
         log_path = logs / f"{label}.log"
         states = {path: checkout_state(path) for path in watched}
+        policy = envlist.load(Path(cfg.project_root), cfg.base_branch).role(runtime.name, call.role)
         # like production (E-2), the call runs in a throwaway checkout of the replayed head, hooks off
         dest = gitops.review_checkout_dir(Path(cfg.project_root) / ".forge" / "state") / f"ab-{secrets.token_hex(3)}"
         with gitops.review_checkout(Path(cfg.project_root), worktree, dest) as review:
             before = agent.snapshots([review, *watched])
             started = time.perf_counter()
-            result = runtime.run(prompt, review, READ_ONLY, model, profile, timeout_s, log_path)
+            result = runtime.run(prompt, review, READ_ONLY, model, profile, timeout_s, log_path, policy=policy)
             latency = time.perf_counter() - started
             changed = agent.changed_since(before, [review, *watched])
         context = {"persona": call.seat} if call.role == "council" else None
@@ -633,6 +643,7 @@ def run_ab(
         capture_output=True,
         text=True,
         check=True,
+        env=git_env(["rev-parse"]),
     ).stdout.strip()
     scratch_cfg = dataclasses.replace(
         cfg, project_root=project, base_branch=base, verify_commands=[], prompt_layout=roles.PERSONA_FIRST

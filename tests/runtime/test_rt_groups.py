@@ -27,11 +27,11 @@ LOGGED_OUT = "Error: 401 Unauthorized - invalid API key"
 
 
 def runtime_table(name: str, mode: str = "reply", stderr: str = "", reply: str | None = None) -> str:
-    env = {"FAKE_AGENT_MODE": mode, "FAKE_AGENT_STDERR": stderr}
+    settings = {"FAKE_AGENT_MODE": mode, "FAKE_AGENT_STDERR": stderr}
     if reply is not None:
-        env["FAKE_AGENT_REPLY"] = reply
-    pairs = ", ".join(f"{key} = {json.dumps(value)}" for key, value in env.items())
-    return f"[runtimes.{name}]\nargv = ['{EXE}', '{CLI}', '{{prompt_file}}']\nenv = {{ {pairs} }}\n"
+        settings["FAKE_AGENT_REPLY"] = reply
+    args = ", ".join(json.dumps(f"{key}={value}") for key, value in settings.items())
+    return f"[runtimes.{name}]\nargv = ['{EXE}', '{CLI}', '{{prompt_file}}', {args}]\n"
 
 
 @pytest.fixture
@@ -115,8 +115,8 @@ def test_only_the_cli_output_classifies_a_failure_not_the_prompt_in_the_log_head
     # a ticket about "401 Unauthorized" handling, passed as an argument, lands in the log's argv header
     text = (
         "[runtimes.argfail]\n"
-        f"argv = ['{EXE}', '{CLI}', '{{prompt}}']\nprompt = \"argument\"\n"
-        'env = { FAKE_AGENT_MODE = "fail", FAKE_AGENT_STDERR = "boom" }\n'
+        f"argv = ['{EXE}', '{CLI}', '{{prompt}}', 'FAKE_AGENT_MODE=fail', 'FAKE_AGENT_STDERR=boom']\n"
+        'prompt = "argument"\n'
         f"[groups.g]\nmembers = [{member('a', 'argfail')}]\n"
         '[roles.reviewer-correctness]\ngroup = "g"\n'
     )
@@ -172,10 +172,7 @@ def orchestrate(project: Path, scenario: dict, groups_toml: str, roles: dict[str
     base = make_config(project, scenario)
     flaky = runtime_table("flaky", "fail", RATE_LIMITED) + runtime_table("locked", "fail", LOGGED_OUT)
     fake = base.runtimes["fake"]
-    fake_toml = (
-        f"[runtimes.fake]\nargv = {json.dumps([a.replace(chr(92), '/') for a in fake['argv']])}\n"
-        f"env = {{ FORGE_FAKE_SCENARIO = {json.dumps(fake['env']['FORGE_FAKE_SCENARIO'].replace(chr(92), '/'))} }}\n"
-    )
+    fake_toml = f"[runtimes.fake]\nargv = {json.dumps([a.replace(chr(92), '/') for a in fake['argv']])}\n"
     parsed = parse_config(project, flaky + fake_toml + groups_toml)
     cfg = dataclasses.replace(
         base,

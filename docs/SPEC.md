@@ -149,7 +149,9 @@ light = 120               # seconds; 0 = no cap
 `[verify] commands = [...]` in config: lint, type-check, tests, build — non-interactive, no auto-fix flags.
 The tool runs the commands as defined on the base branch (not the ticket branch), so a ticket cannot weaken its own
 checks. `protected = [".forge/**", ".github/workflows/**", ...]`: modifying or deleting a protected path fails verify;
-adding new files does not. On Windows, shell commands run through Git for Windows bash when a command needs a POSIX
+adding new files does not, except `.forge/env.toml`, which no ticket may add, modify or delete. Verify commands
+start from an empty environment plus the `[verify]` list of `.forge/env.toml` on the base branch (see RUNTIMES,
+"Environment and tools per role"). On Windows, shell commands run through Git for Windows bash when a command needs a POSIX
 shell (configurable `shell`).
 
 ## 7. Landing conditions

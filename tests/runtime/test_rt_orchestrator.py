@@ -275,7 +275,16 @@ def test_review_panel_runs_in_parallel(project):
 
 
 def test_two_tickets_advance_concurrently(project):
-    scenario = {"implementer": [{"sleep": 2, **GOOD}]}
+    # each implementer waits (at most 60s) until the other has started: overlap is proven, not left to a sleep that
+    # a slow runner's worktree setup could outlast
+    folder = project.parent / "fake-agent"
+    one, two = str(folder / "one-started"), str(folder / "two-started")
+    scenario = {
+        "implementer": [
+            {"actions": [["touch", one], ["wait", two]], **GOOD},
+            {"actions": [["touch", two], ["wait", one]], **GOOD},
+        ]
+    }
     code, store, ticket, _, _ = start(project, scenario, concurrency=2, extra_tickets=["Second feature"])
     assert code == EXIT_DONE
     assert [t.phase for t in store.list()] == ["landed", "landed"]

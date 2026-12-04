@@ -34,7 +34,8 @@ from itertools import takewhile
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from agent_factory.gitops import HOOKS_OFF
+from agent_factory import envlist
+from agent_factory.gitops import HOOKS_OFF, git_env
 from agent_factory.opsutil import resolve_shell
 from agent_factory.runtimes import WRITE
 
@@ -84,16 +85,24 @@ def clear_cache() -> None:
 
 
 def check(
-    cfg: Any, store: Any, ticket_id: str, runtime: Any, runtime_name: str, capability: str, cwd: Path
+    cfg: Any,
+    store: Any,
+    ticket_id: str,
+    runtime: Any,
+    runtime_name: str,
+    capability: str,
+    cwd: Path,
+    policy: envlist.RolePolicy | None = None,
 ) -> Refusal | None:
-    """The first failing check before an attempt of `runtime` in `cwd`, or None when the attempt may start."""
+    """The first failing check before an attempt of `runtime` in `cwd`, or None when the attempt may start. `policy`
+    is the role's env list entry: the login probe runs with the same environment as the attempt (E-1)."""
     if not getattr(cfg, "preflight_enabled", True):
         return None
     if capability == WRITE:
         refusal = _checkout(cfg, store, ticket_id, Path(cwd)) or _tools(cfg)
         if refusal is not None:
             return refusal
-    return _runtime(cfg, runtime, runtime_name)
+    return _runtime(cfg, runtime, runtime_name, policy)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -108,7 +117,7 @@ def _git_dir(cwd: Path) -> Path | None:
             text=True,
             timeout=PROBE_TIMEOUT_S,
             check=False,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env={**git_env(["rev-parse"]), "GIT_OPTIONAL_LOCKS": "0"},  # E-1: no forge env for git
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -351,9 +360,13 @@ def _tools(cfg: Any) -> Refusal | None:
 # runtime
 
 
-def _runtime(cfg: Any, runtime: Any, name: str) -> Refusal | None:
+def _runtime(cfg: Any, runtime: Any, name: str, policy: envlist.RolePolicy | None = None) -> Refusal | None:
     overrides = (getattr(cfg, "runtimes", None) or {}).get(name) or {}
-    key = ("runtime", name, json.dumps(overrides, sort_keys=True, default=str))
+    env = envlist.agent_env(getattr(runtime, "env_names", {}), policy)
+    problem = getattr(runtime, "env_problem", lambda _env: None)(env)
+    if problem:  # e.g. a relative CLAUDE_CONFIG_DIR inherited from forge's own environment
+        return Refusal("runtime", f"runtime {name}: {problem}")
+    key = ("runtime", name, json.dumps(overrides, sort_keys=True, default=str), *sorted(env))
     if _cached(key):
         return None
     try:
@@ -365,8 +378,8 @@ def _runtime(cfg: Any, runtime: Any, name: str) -> Refusal | None:
     auth = [str(a) for a in overrides.get("auth_argv") or []]
     if auth:
         exe = shutil.which(auth[0]) or auth[0]
-        # the environment the attempt itself gets (`[runtimes.<name>] env`), so the probe checks the same login
-        env = {**os.environ, **{str(k): str(v) for k, v in dict(overrides.get("env") or {}).items()}}
+        # exactly the environment the attempt itself gets (defaults, the runtime's own, the role's list), so the
+        # probe checks the same login
         try:
             proc = subprocess.run(
                 [exe, *auth[1:]],

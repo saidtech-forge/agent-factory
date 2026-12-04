@@ -73,7 +73,7 @@ def test_claude_read_only_argv_stdin_final_and_usage(env):
         "json",
         "--no-session-persistence",
     ]
-    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--tools=Read,Grep,Glob" in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert "Bash" in argv[argv.index("--disallowedTools") + 1]
     assert "--strict-mcp-config" in argv
@@ -101,7 +101,8 @@ def test_claude_write_capability_allows_edits(env):
     argv = calls()[0]["argv"]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     assert "--strict-mcp-config" in argv, "user MCP servers must not run inside the ticket worktree"
-    assert "--tools" not in argv and "--model" not in argv
+    assert "--tools=Read,Grep,Glob,Edit,Write,NotebookEdit,Bash" in argv  # E-1: always restricted
+    assert "--model" not in argv
 
 
 def test_claude_unparseable_output_is_failure(env, monkeypatch):

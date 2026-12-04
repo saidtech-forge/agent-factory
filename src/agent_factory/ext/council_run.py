@@ -890,7 +890,7 @@ def vote(
             if outcome == "wait":
                 waits.append(detail)
                 continue
-            if outcome == "budget-hold":
+            if outcome in ("budget-hold", "git-hold"):  # git-hold: shared git state changed (E-1)
                 holds.append(detail)
                 continue
             persona = library.personas[seat.persona]

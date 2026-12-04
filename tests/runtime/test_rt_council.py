@@ -43,13 +43,12 @@ def config_text(project: Path, scenario: dict, extra: str, *, max_cycles: int = 
     base = make_config(project, scenario)
     fake = base.runtimes["fake"]
     argv = ", ".join(lit(a) for a in fake["argv"])
-    env = f"env = {{ FORGE_FAKE_SCENARIO = {lit(fake['env']['FORGE_FAKE_SCENARIO'])} }}\n"
     return (
         f'[defaults]\nruntime = "fake"\ntimeout_minutes = 2\nmax_cycles = {max_cycles}\n'
         f"[verify]\ncommands = [{lit(base.verify_commands[0])}]\n"
         '[land]\nauto = true\nrequired_checks = "all"\n'
-        f"[runtimes.fake]\nargv = [{argv}]\n{env}"
-        f"[runtimes.seat]\nargv = [{argv}]\n{env}"
+        f"[runtimes.fake]\nargv = [{argv}]\n"
+        f"[runtimes.seat]\nargv = [{argv}]\n"
         '[roles.signer]\nruntime = "seat"\n'
         "[groups.council]\nmembers = [\n"
         '  { name = "c-one", runtime = "seat", provider = "acme", tier = "heavy" },\n'
@@ -341,9 +340,9 @@ def test_every_runtime_gets_its_persona_in_layout_order_and_hermes_runs_the_prof
     }
     for flavor, persona in personas.items():
         shim = make_shim(tmp_path / "bin", flavor, FAKE_CLI)
-        reply = f"VERDICT: APPROVE persona={persona}\\n\\nok"
-        env = f'FAKE_AGENT_FLAVOR = {lit(flavor)}, FAKE_AGENT_REPLY = "{reply}"'
-        tables += f"[runtimes.{flavor}]\nbinary = {lit(str(shim))}\nenv = {{ {env} }}\n"
+        reply = f"VERDICT: APPROVE persona={persona}\\\\n\\\\nok"  # escaped: a cmd shim cuts an argument at a newline
+        extra = f'{lit("FAKE_AGENT_FLAVOR=" + flavor)}, "FAKE_AGENT_REPLY={reply}"'
+        tables += f"[runtimes.{flavor}]\nbinary = {lit(str(shim))}\nextra_args = [{extra}]\n"
     text = (
         tables + "[groups.council]\nmembers = [\n"
         '  { name = "h-sec", runtime = "hermes", profile = "security-engineer", provider = "acme" },\n'

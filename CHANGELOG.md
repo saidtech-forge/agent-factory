@@ -6,6 +6,92 @@ list the merged pull requests of each release.
 
 ## [Unreleased]
 
+### Agent environments built from empty, tools per role (E-1)
+
+- Every agent process starts from an empty environment. It receives only the operating system's own variables, git's
+  identity and config variables, what its runtime needs to start and sign in (for Claude Code `CLAUDE_CONFIG_DIR`,
+  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`), and the variables its runtime and
+  role list in `.forge/env.toml`, each with a reason. The sign-in probe of preflight uses the same environment.
+- **Breaking:** `[runtimes.<name>] env` is removed; config with it fails to load and points to `.forge/env.toml`.
+- Verify commands also start from empty and get only the `[verify]` list of the same file, never an agent's list.
+- Every git command forge runs gets the same built-in defaults plus `GIT_NO_REPLACE_OBJECTS=1` and
+  `GIT_GRAFT_FILE=/dev/null` and `-c core.commitGraph=false`, so `git replace` refs, `info/grafts` and a forged
+  commit-graph cannot show forge a different base tree, env list or protected-path diff. Inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object directories and
+  `GIT_CONFIG_*` entries are never passed. `fetch`, `push`, `pull`, `clone` and `ls-remote` (also after global options
+  such as `-c k=v`) add only what reaching the remote needs: the ssh agent, askpass programs, Git Credential Manager
+  (`GCM_*`), proxies, CA bundles and the `gh` credential helper's `GH_TOKEN`/`GITHUB_TOKEN`. Forge's fetches take no
+  tags, and a ticket branch is pushed from the project, never from its worktree. Forge's `gh` calls get the same
+  network environment (plus `GH_PROMPT_DISABLED`, `GH_NO_UPDATE_NOTIFIER`, `GH_REPO`, `GH_PAGER`, `NO_COLOR`).
+- `.forge/env.toml` and `.forge/config.toml` are read from the base commit through one `git cat-file --batch`: the
+  commit, the root tree, every subtree on the path and the blob are each hashed again (SHA-1 or SHA-256) and forge
+  walks the path from its own parse of those trees. Verify's post-sync check lists both trees the same way, and both
+  protected checks compare `.forge/env.toml` at the merge base and the head through verified trees. An object
+  rewritten in place (same id, other content) refuses the attempt or fails verify.
+- After the sync before landing, verify also compares trees without history: `.forge/env.toml` at the ticket's HEAD
+  must be the base's own blob (absent on both counts), and configured protected paths that exist on the base must be
+  unchanged.
+- `.forge/env.toml` is read from the base commit only, so a ticket branch that edits it changes nothing for that
+  ticket. Adding, modifying or deleting it fails verify, whatever `[verify] protected` says (additions included).
+- The base is always a fully qualified ref (`refs/remotes/origin/<base>`, else `refs/heads/<base>`), resolved to a
+  commit once per verify run; the list, the base config and the protected-path diff are read from that commit. An
+  attempt reads the list from the base commit the shared git state check recorded and accepted, never from the ref
+  as it is now. A branch or tag named `origin/<base>` cannot shadow it. `forge run` fetches the base once per run.
+- Shared git state is recorded once at `forge run` start, before any agent, and checked (never restored) after
+  every agent attempt, after every verify run, and before and after every network git command: the effective values
+  of the repository, global and system config (includes followed) and the files they come from, per-worktree config,
+  `info/attributes`, `info/exclude`, `info/grafts`, `objects/info/alternates`, `shallow`, hooks, each linked
+  worktree's `gitdir`, `commondir` and `.git` link, the global ignore and attributes files (and
+  `core.excludesFile`/`core.attributesFile`), `refs/replace/*`, the remote-tracking base ref, and refs named like
+  the base (the local base branch only when there is no remote-tracking base). A change fails closed: a
+  `git.tampered` event names what changed (names only), the run starts no new attempt, no push or fetch runs, and
+  `.forge/state/git-tampered.json` makes `forge doctor` fail (`git state`, with the names) so `forge run` does not
+  start again until the owner has looked and removed it. The attempt is a `violation` only when no other agent or
+  verify run was running since the last clean check and the change can run code or redirect forge (hooks, config
+  such as `core.*`, `url.*`, `credential.*`, `remote.*`, files, refs other than the local base); otherwise it is
+  `git-hold` and nobody is blamed. Not recorded: local config keys that run nothing (`branch.*.merge`,
+  `branch.*.vscode-merge-base`, `gc.*`, `maintenance.*`); `remote.*.fetch` is recorded, since a refspec can steer a
+  fetch into the base. Accepted as forge's own: the base ref `fetch_base` moved, to the commit that fetch reported,
+  and the worktree admin directories forge's own `git worktree add/remove/prune` created or removed (review
+  checkouts under `extensions.worktreeConfig` included); both are saved to the recorded baseline `forge doctor`
+  reads. When the only change is the remote-tracking base (an owner's fetch or pull, an editor's auto-fetch), it is
+  accepted if `git ls-remote origin` shows it is origin's tip, and otherwise holds the run without blame. The global
+  ignore and attributes files are found the way git finds them (`$XDG_CONFIG_HOME/git`, else `$HOME/.config/git`;
+  on Windows `HOME`, then `HOMEDRIVE`+`HOMEPATH`, then `USERPROFILE`).
+- The name check is default-deny and matches whole words of the name: `TOKEN`, `SECRET`, `PASSWORD`, `PASS`,
+  `KEY`, `CREDENTIAL`, `AUTH`, `PAT`, `PRIVATE`, `PROD`, `DSN` and similar, words that contain an unambiguous one
+  (`KEYSTOREPASS`), signing, store, cloud and registry prefixes (`CSC_`, `APPLE_`, `AWS_`, `KEYCHAIN`, `ANDROID_KEY`,
+  `DOCKER_`, `NPM_`, `GITHUB_`, ...), credential files and sessions (`KUBECONFIG`, `NETRC`, `BW_SESSION`,
+  `CLOUDSDK_CONFIG`), vendor and key-file phrases anywhere in the name (`LIVE_STRIPE`, `RELEASE_STORE_FILE`,
+  `GOOGLE_SERVICE_ACCOUNT_JSON`, `GCLOUD_KEYFILE_JSON`, `PLAY_STORE_JSON`), and URLs, URIs, DSNs or connection
+  strings of a datastore or webhook (`DATABASE_URL`, `REDIS_URL`, `SLACK_WEBHOOK_URL`). Well-known harmless names (`SSH_AUTH_SOCK`, `DOCKER_HOST`, `NPM_CONFIG_REGISTRY`,
+  `TOKENIZERS_PARALLELISM`, `GIT_ASKPASS`, ...) are allowed. A `TEST_`, `LOCAL_` or `DEV_` name passes unless it
+  holds `PROD`, `LIVE`, `SECRET`, `PRIVATE` or a credential prefix; a runtime's own model login passes only in that
+  runtime's tables. Names that change how the agent CLI, git or a shell starts are refused (`CLAUDE_CODE_SIMPLE`,
+  `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
+  `LD_PRELOAD`, `DYLD_*`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `GIT_*` other than the identity names,
+  `PS4`, `PROMPT_COMMAND`); `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, `PERL5OPT`, `RUBYOPT`, `PYTHONHOME`
+  and `LD_LIBRARY_PATH` only in `[verify]`, `ANTHROPIC_BASE_URL` only in Claude's tables; camelCase names are split
+  into words (`signingKey`); `NEXT_PUBLIC_*` and `EXPO_PUBLIC_*` (public by design) pass. An invalid list on the base refuses every attempt
+  (`preflight.failed`, check `env-list`) and fails verify. The check reads names only. `version` must be the integer 1.
+- Claude Code runs always get `--tools=<list>`: `Read,Grep,Glob` for read-only roles, `Read,Grep,Glob,Edit,Write,
+  NotebookEdit,Bash` for the implementer (it had only an `--allowedTools` permission list before), narrowed by the
+  role's `tools` list, never widened; a role's list also narrows the runtime's `defaults` list. `--tools`,
+  `--allowedTools`, `--disallowedTools`, `--mcp-config`, `--settings`, `--dangerously-skip-permissions`,
+  `--allow-dangerously-skip-permissions` and `--permission-mode bypassPermissions` in configured `read_only_args`,
+  `write_args` or `extra_args` fail config load.
+- The `attempt-start` event records `env_list_blob` (the git blob id of `.forge/env.toml` at the base commit, or
+  `absent`) and `env_list_base` (that commit); the verify report names both.
+- `forge status --json` lists `"E-1"` in `features`, and `forge --version` (or `forge version`) prints a second line
+  `features: E-1,E-2` (the enhancements in the build), so a caller can check at run time that this build has them.
+- `forge doctor` reports the list (`env list`, FAIL when invalid), per used runtime whether it can restrict tools
+  (`tools <name>`; codex, hermes, opencode and command templates cannot), and the names of the variables in its own
+  environment that reach no agent or verify command (`env not passed`, names only, never values), counted from the
+  effective lists of the configured runtimes and roles. It warns about runtimes the list names that no role uses.
+- **Upgrade note:** verify commands and agents no longer see `JAVA_HOME`, `ANDROID_HOME`, `VIRTUAL_ENV`,
+  `NODE_OPTIONS`, proxies (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or CA bundles (`SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) unless `.forge/env.toml` lists them (`NODE_OPTIONS` and `PYTHONPATH`
+  in `[verify]` only). Run `forge doctor`: `env not passed` names every variable that is now held back. Changing
+  the repository's git config, hooks or the global git config while `forge run` runs now pauses the run.
 ### Settings, hooks and instructions never come from the ticket worktree (E-2)
 
 - Every Claude Code run gets `--setting-sources user --strict-mcp-config`, after the capability args, so
@@ -18,8 +104,9 @@ list the merged pull requests of each release.
   repository and still loaded under `--setting-sources user`.
 - A Claude runtime's `read_only_args`, `write_args` or `extra_args` with `--setting-sources`, `--settings`,
   `--safe-mode`, `--bare`, a bare `--`, or a relative `--mcp-config`/`--plugin-dir`/`--add-dir`/`--agents`/system-prompt
-  file, and an `env` with `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`,
-  a relative `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_DISABLE_AUTO_MEMORY` other than `1`, are refused at config load.
+  file are refused at config load. `CLAUDE_CODE_SAFE_MODE`, `CLAUDE_CODE_SIMPLE`,
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` are refused in
+  `.forge/env.toml` (E-1), and a relative `CLAUDE_CONFIG_DIR` inherited from forge's environment refuses the attempt.
 - No git hook or fsmonitor command runs: forge's own git commands pass `-c core.hooksPath=/dev/null
   -c core.fsmonitor=false`, and every agent process gets the same settings through `GIT_CONFIG_COUNT`, appended after
   inherited or configured entries, and at the end of `GIT_CONFIG_PARAMETERS` (which git applies after them), so a hook planted in `.git/hooks`, in a `core.hooksPath` directory on the branch

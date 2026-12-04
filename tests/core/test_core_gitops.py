@@ -188,7 +188,7 @@ def test_snapshot_detects_staged_only_changes(setup):
 
 def test_fetch_failure_is_an_error_not_a_stale_base(setup):
     repo, cfg, store, ticket = setup
-    assert fetch_base(cfg) == "origin/main"
+    assert fetch_base(cfg) == "refs/remotes/origin/main"
     repo.git("remote", "set-url", "origin", str(repo.workspace / "missing.git"))
     with pytest.raises(GitError):
         fetch_base(cfg)
@@ -198,7 +198,7 @@ def test_fetch_falls_back_to_the_local_base_when_origin_lacks_it(make_forge_repo
     repo = make_forge_repo()
     repo.git("config", "receive.denyDeleteCurrent", "ignore", cwd=repo.origin)
     repo.git("push", "-q", "origin", "--delete", "main")
-    assert fetch_base(repo.config()) == "main"
+    assert fetch_base(repo.config()) == "refs/heads/main"
 
 
 def test_sync_with_base_uses_a_normal_merge(setup):

@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from agent_factory.gitops import HOOKS_OFF
+from agent_factory.gitops import HOOKS_OFF, gh_env, git_env
 
 INTAKE_LABEL = "forge"
 INTAKE_LABEL_SPEC = ("1d76db", "Queue this issue for Agent Factory")
@@ -36,6 +36,7 @@ def run(
     cwd: Path | str | None = None,
     stdin: str | None = None,
     timeout: float | None = 120,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run argv without a shell. A missing binary or a timeout becomes a non-zero result, never an exception."""
     exe = shutil.which(argv[0]) or argv[0]
@@ -49,6 +50,7 @@ def run(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            env=env,
         )
     except FileNotFoundError:
         return subprocess.CompletedProcess(list(argv), 127, "", f"{argv[0]}: command not found")
@@ -57,13 +59,13 @@ def run(
 
 
 def git(root: Path, *args: str, timeout: float | None = 120) -> subprocess.CompletedProcess[str]:
-    return run(["git", *HOOKS_OFF, *args], cwd=root, timeout=timeout)
+    return run(["git", *HOOKS_OFF, *args], cwd=root, timeout=timeout, env=git_env(args))
 
 
 def gh(
     root: Path, *args: str, stdin: str | None = None, timeout: float | None = 120
 ) -> subprocess.CompletedProcess[str]:
-    return run([gh_binary(), *args], cwd=root, stdin=stdin, timeout=timeout)
+    return run([gh_binary(), *args], cwd=root, stdin=stdin, timeout=timeout, env=gh_env())
 
 
 def find_project_root(start: Path | str | None = None) -> Path:

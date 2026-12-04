@@ -595,7 +595,12 @@ def diffstat(cfg: Any, ticket: Any) -> Diffstat:
     from agent_factory.gitops import git
 
     out = git(
-        Path(ticket.worktree), "diff", "--numstat", "-z", "--no-renames", f"origin/{cfg.base_branch}...HEAD"
+        Path(ticket.worktree),
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        f"refs/remotes/origin/{cfg.base_branch}...HEAD",
     ).stdout
     lines, paths = 0, []
     for row in out.split("\0"):

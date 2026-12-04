@@ -859,10 +859,9 @@ def native_hermes(cfg: Any, runtime: str, profile: str | None) -> bool:
     overrides = (getattr(cfg, "runtimes", None) or {}).get(runtime) or {}
     configured = settings_of(cfg).source.get("hermes")
     default_home = configured is None or not configured.path
-    # a runtime env that points Hermes at another home would not know the indexed names (exit 1, unknown_skill)
-    same_home = (overrides.get("env") or {}).get("HERMES_HOME") in (None, str(hermes_home()))
+    # Hermes gets forge's own HERMES_HOME (E-1: runtimes have no env override), the home the `hermes` source indexes
     enabled = bool(overrides.get("native_skills"))
-    return enabled and runtime_identity(cfg, runtime) == "hermes" and not profile and default_home and same_home
+    return enabled and runtime_identity(cfg, runtime) == "hermes" and not profile and default_home
 
 
 def plan_delivery(cfg: Any, selection: Selection | None, runtime: str, profile: str | None = None) -> DeliveryPlan:

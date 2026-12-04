@@ -19,7 +19,7 @@ from typing import Any
 
 from agent_factory.config import DEFAULT_WEIGHT_TIMEOUTS, PROMPT_LAYOUTS
 from agent_factory.ext import vocab
-from agent_factory.gitops import HOOKS_OFF
+from agent_factory.gitops import HOOKS_OFF, git_env
 
 LIFECYCLE_ROLES = (
     "triager",
@@ -512,7 +512,9 @@ def cycle_nonce(state_dir: Path, ticket_id: str, cycle: int) -> str:
 
 def _git(cwd: Path, *args: str) -> str:
     try:
-        proc = subprocess.run(["git", *HOOKS_OFF, "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
+        proc = subprocess.run(
+            ["git", *HOOKS_OFF, "-C", str(cwd), *args], capture_output=True, timeout=120, check=False, env=git_env(args)
+        )
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
@@ -522,7 +524,7 @@ def change_summary(cfg: Any, ticket: Any) -> str:
     worktree = Path(ticket.worktree)
     if not (worktree / ".git").exists():
         return ""
-    base = f"origin/{cfg.base_branch}"
+    base = f"refs/remotes/origin/{cfg.base_branch}"
     log = _git(worktree, "log", "--oneline", "--no-decorate", f"{base}..HEAD")
     # E-2: no external diff or textconv program from the repository config runs while forge builds the summary
     stat = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--stat", f"{base}...HEAD")
