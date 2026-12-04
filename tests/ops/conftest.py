@@ -18,6 +18,12 @@ if "--version" in sys.argv:
     print("fakeagent 1.2.3")
 """
 
+FAKE_CLAUDE = """\
+import sys
+if "--version" in sys.argv:
+    print("2.1.302 (Claude Code)")
+"""
+
 FAKE_HERMES = """\
 import os, sys
 args = sys.argv[1:]
@@ -75,4 +81,5 @@ def fake_agents(tmp_path: Path, bin_dir: Path) -> Path:
     scripts.mkdir()
     install_tool(bin_dir, "fakeagent", write_script(scripts / "fakeagent.py", FAKE_AGENT))
     install_tool(bin_dir, "hermes", write_script(scripts / "hermes.py", FAKE_HERMES))
+    install_tool(bin_dir, "fakeclaude", write_script(scripts / "fakeclaude.py", FAKE_CLAUDE))
     return bin_dir

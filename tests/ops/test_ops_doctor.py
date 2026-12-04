@@ -40,9 +40,10 @@ def test_exit_code_mapping() -> None:
 
 
 def controlled_cfg(root: Path) -> object:
-    """BASE_CONFIG with the fake agent run as a Claude-kind runtime, the only kind E-2 controls."""
+    """BASE_CONFIG with the fake agent run as a Claude-kind runtime (the only kind E-2 controls), on a fake Claude
+    binary that reports a recent enough version."""
     cfg = make_cfg(root)
-    return make_cfg(root, runtimes={**cfg.runtimes, "fakeagent": {"kind": "claude", "binary": "fakeagent"}})
+    return make_cfg(root, runtimes={**cfg.runtimes, "fakeagent": {"kind": "claude", "binary": "fakeclaude"}})
 
 
 def test_doctor_all_pass(ready: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -71,6 +72,13 @@ def test_doctor_warns_about_a_runtime_e2_does_not_control(ready: Path) -> None:
     checks = collect(ready, make_cfg(ready))
     assert statuses(checks, "WARN") == ["controlled sources"]
     assert "fakeagent" in by_name(checks)["controlled sources"].detail
+
+
+def test_doctor_warns_about_a_claude_version_older_than_e2_needs(ready: Path) -> None:
+    cfg = make_cfg(ready)
+    cfg = make_cfg(ready, runtimes={**cfg.runtimes, "fakeagent": {"kind": "claude", "binary": "fakeagent"}})
+    check = by_name(collect(ready, cfg))["controlled sources"]
+    assert check.status == "WARN" and "fakeagent 1.2.3, older than 2.1.211" in check.detail
 
 
 def test_doctor_reports_runtime_version(ready: Path) -> None:
