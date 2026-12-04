@@ -20,9 +20,12 @@ start and sign in (`Adapter.env_names`).
     env = { TEST_DATABASE_URL = "local test database of the integration tests" }
 
 A list may hold the runtime's own model login and local or test credentials, never a production, store or signing
-credential. The check is default-deny by name (`forbidden_reason`): a name that looks like any secret or production
-setting makes the list invalid unless it is a built-in runtime's own login variable or starts with `TEST_`, `LOCAL_`
-or `DEV_`. It reads names only, so a production secret under an innocent name is not caught; the list's reviewers are.
+credential. The check is default-deny by name (`forbidden_reason`): a name that looks like any secret, production
+setting, credential file or datastore address makes the list invalid unless it is the runtime's own login variable
+(in that runtime's tables only) or starts with `TEST_`, `LOCAL_` or `DEV_` (which never excuses PROD, LIVE, SECRET,
+PRIVATE or a cloud, store or signing prefix). Names that change how the agent CLI, git or a shell starts are refused
+too; `NODE_OPTIONS` and `PYTHONPATH` only in `[verify]`. It reads names only, so a production secret under an innocent
+name is not caught; the list's reviewers are.
 """
 
 from __future__ import annotations
@@ -95,13 +98,25 @@ GIT_ENV: dict[str, str] = {
 }
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-# Default-deny for names that look like a secret or a production setting (substrings of the upper-cased name), whole
-# words for the ones that are common inside harmless names, and prefixes of signing, store, cloud and CI credentials.
-_SECRET_PARTS = ("TOKEN", "SECRET", "PASSWORD", "PASS", "KEY", "CREDENTIAL", "AUTH", "PRIVATE", "PROD")
-_SECRET_WORDS = frozenset(
-    {"PAT", "LIVE", "SIGNING", "SIGN", "CODESIGN", "STORE", "APPSTORE", "CERTIFICATE", "P12", "PFX", "PROVISIONING"}
-    | {"DEPLOY", "RELEASE", "PUBLISH"}
+
+# Name rules (`forbidden_reason`). Words are the parts between underscores; most rules match whole words, so KEYBOARD,
+# AUTHOR or BYPASS are not secrets. Well-known harmless names that would still match are allowed outright.
+_ALLOWED_NAMES = frozenset(
+    {"TOKENIZERS_PARALLELISM", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS", "DOCKER_HOST"}
+    | {"NPM_CONFIG_REGISTRY", "NPM_CONFIG_CACHE", "PNPM_STORE_DIR", "GH_PAGER", "GITHUB_ACTIONS", "EXPO_NO_TELEMETRY"}
+    | {"BYPASS_CACHE", "AUTHOR", "PRODUCT_NAME", "REPRODUCIBLE_BUILD"}
 )
+_SECRET_WORDS = frozenset(
+    {"TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PASS", "PASSPHRASE", "KEY", "KEYS"}
+    | {"APIKEY", "CREDENTIAL", "CREDENTIALS", "CREDS", "AUTH", "PAT", "PRIVATE", "SK", "JWT", "COOKIE", "OTP", "DSN"}
+    | {"SIGNING", "CODESIGN", "KEYSTORE", "KEYCHAIN", "P12", "PFX", "PROVISIONING", "PROD", "PRODUCTION"}
+)
+# Inside a longer word (KEYSTOREPASS, GITHUBTOKEN), where they cannot mean anything harmless.
+_SECRET_INFIXES = ("PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "CREDENTIAL", "APIKEY", "ACCESSKEY", "PRIVATEKEY")
+_SECRET_INFIXES += ("KEYSTORE", "STOREPASS", "KEYPASS", "AUTHTOKEN", "TOKEN")
+_NOT_PASS = ("BYPASS", "COMPASS", "ENCOMPASS", "SURPASS", "TRESPASS")  # words ending in PASS that are not one
+_SECRET_NAMES = frozenset({"KUBECONFIG", "NETRC", "BW_SESSION", "CLOUDSDK_CONFIG", "STRIPE_SK", "PGPASSFILE"})
+_SECRET_NAMES |= {"DOCKER_CONFIG", "PGPASS"}
 _SECRET_PREFIXES = (
     "CSC_",
     "APPLE_",
@@ -132,7 +147,27 @@ _SECRET_PREFIXES = (
     "GPG_",
     "COSIGN_",
 )
+# A URL, URI or DSN of a datastore or webhook carries its password or its signing secret.
+_ENDPOINT_SUFFIXES = ("_URL", "_URI", "_URLS")
+_ALWAYS_SECRET_SUFFIXES = ("_DSN", "_CONNECTION_STRING", "_CONNECTIONSTRING", "_CONN_STRING")
+_DATASTORE_INFIXES = (
+    "DATABASE", "SQL", "POSTGRES", "MARIA", "MONGO", "REDIS", "VALKEY", "MEMCACHE", "ELASTIC", "OPENSEARCH", "AMQP",
+    "RABBIT", "KAFKA", "NATS", "CASSANDRA", "NEO4J", "COUCH", "SUPABASE", "FIREBASE", "DYNAMO", "STORAGE", "BUCKET",
+    "WEBHOOK", "HOOK", "SENTRY", "SLACK", "DISCORD", "SMTP", "MAIL", "BROKER", "CELERY", "CACHE", "QUEUE", "SNOWFLAKE",
+    "CLICKHOUSE", "TURSO", "NEON", "PLANETSCALE", "INFLUX",
+)  # fmt: skip
+_DATASTORE_WORDS = ("DB", "PG", "DBS")
 _ALLOWED_PREFIXES = ("TEST_", "LOCAL_", "DEV_")
+# A TEST_, LOCAL_ or DEV_ prefix does not make these safe.
+_STRONG_WORDS = frozenset({"PROD", "PRODUCTION", "LIVE", "PRIVATE", "SECRET", "SECRETS"})
+# Names that change how the agent CLI, git or a shell starts, never listed; and toolchain settings for verify only.
+_CONTROL_NAMES = frozenset(
+    {"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"}
+    | {"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "ENV", "PYTHONSTARTUP"}
+)
+_CONTROL_PREFIXES = ("DYLD_", "GIT_")
+_GIT_IDENTITY = frozenset({"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"})
+_VERIFY_ONLY = frozenset({"NODE_OPTIONS", "PYTHONPATH"})
 
 
 class EnvListError(ValueError):
@@ -171,27 +206,75 @@ class EnvList:
         return RolePolicy({**shared.env, **own.env}, tools, self.blob, self.base)
 
 
-def model_logins() -> frozenset[str]:
-    """The built-in adapters' own start and sign-in variables, the only secret-looking names a runtime list may hold."""
+def runtime_logins(runtime: str) -> frozenset[str]:
+    """The start and sign-in variables of the built-in adapter named `runtime`: the only secret-looking names its
+    table may hold. A runtime with another name gets no exemption."""
     from agent_factory.runtimes import BUILTINS
 
-    return frozenset(name.upper() for adapter in BUILTINS.values() for name in adapter.env_names)
+    adapter = BUILTINS.get(runtime)
+    return frozenset(name.upper() for name in getattr(adapter, "env_names", {}))
 
 
-def forbidden_reason(name: str, logins: frozenset[str] = frozenset()) -> str | None:
-    upper = name.upper()
-    if upper in logins or upper.startswith(_ALLOWED_PREFIXES):
-        return None
-    if upper.startswith(_SECRET_PREFIXES):
-        return "a signing, store, cloud, registry or platform credential"
-    part = next((p for p in _SECRET_PARTS if p in upper), None)
-    word = next(iter(sorted(set(re.split(r"[^A-Z0-9]+", upper)) & _SECRET_WORDS)), None)
-    if part or word:
-        return f"looks like a secret or production setting ({part or word})"
+def _words(name: str) -> list[str]:
+    return [w for w in re.split(r"[^A-Z0-9]+", name) if w]
+
+
+def _secret_word(words: list[str]) -> str | None:
+    for word in words:
+        if word in _SECRET_WORDS:
+            return word
+        if word.endswith("PASS") and word not in _NOT_PASS:
+            return word
+        bare = word.replace("TOKENIZER", "")
+        found = next((infix for infix in _SECRET_INFIXES if infix in bare), None)
+        if found:
+            return found
     return None
 
 
-def _env_table(value: object, where: str, logins: frozenset[str]) -> dict[str, str]:
+def _endpoint(upper: str) -> str | None:
+    if upper.endswith(_ALWAYS_SECRET_SUFFIXES):
+        return "a DSN or connection string"
+    suffix = next((s for s in _ENDPOINT_SUFFIXES if upper.endswith(s)), None)
+    if suffix is None:
+        return None
+    stem = upper[: -len(suffix)]
+    words = _words(stem)
+    hint = next((i for i in _DATASTORE_INFIXES if i in stem), None) or next(
+        (w for w in words for d in _DATASTORE_WORDS if w == d or w.endswith(d)), None
+    )
+    return f"the address of a datastore or webhook ({hint})" if hint else None
+
+
+def forbidden_reason(name: str, logins: frozenset[str] = frozenset(), *, verify: bool = False) -> str | None:
+    """Why `name` may not be listed, or None. `logins` are the runtime's own sign-in variables (none for verify)."""
+    upper = name.upper()
+    if upper in _ALLOWED_NAMES:
+        return None
+    if upper in _CONTROL_NAMES or (upper.startswith(_CONTROL_PREFIXES) and upper not in _GIT_IDENTITY):
+        return "it changes how the agent CLI, git or a shell starts"
+    if upper in _VERIFY_ONLY:
+        return None if verify else "a toolchain setting for verify commands only ([verify]), never for an agent"
+    if upper in logins:
+        return None
+    if upper.startswith(_ALLOWED_PREFIXES):
+        rest = upper.split("_", 1)[1]
+        words = _words(rest)
+        strong = next((w for w in words if w in _STRONG_WORDS), None) or ("SECRET" if "SECRET" in rest else None)
+        if strong or rest.startswith(_SECRET_PREFIXES):
+            return f"a TEST_, LOCAL_ or DEV_ prefix does not make a production, live or secret value safe ({rest})"
+        return None
+    if upper in _SECRET_NAMES:
+        return "a credential file or session"
+    if upper.startswith(_SECRET_PREFIXES):
+        return "a signing, store, cloud, registry or platform credential"
+    word = _secret_word(_words(upper))
+    if word:
+        return f"looks like a secret or production setting ({word})"
+    return _endpoint(upper)
+
+
+def _env_table(value: object, where: str, logins: frozenset[str], verify: bool = False) -> dict[str, str]:
     if not isinstance(value, dict):
         raise EnvListError(f'{where}.env must be a table of NAME = "reason"')
     env: dict[str, str] = {}
@@ -200,11 +283,11 @@ def _env_table(value: object, where: str, logins: frozenset[str]) -> dict[str, s
             raise EnvListError(f"{where}.env: {name!r} is not a variable name")
         if not isinstance(reason, str) or not reason.strip():
             raise EnvListError(f"{where}.env.{name}: give the reason it is passed")
-        forbidden = forbidden_reason(name, logins)
+        forbidden = forbidden_reason(name, logins, verify=verify)
         if forbidden:
             raise EnvListError(
-                f"{where}.env.{name}: never passed: {forbidden}; only a runtime's own model login or a TEST_, LOCAL_"
-                " or DEV_ name may look like a credential"
+                f"{where}.env.{name}: never passed: {forbidden}; only the runtime's own model login or a TEST_,"
+                " LOCAL_ or DEV_ name may look like a credential"
             )
         env[name] = reason
     return env
@@ -233,7 +316,7 @@ def parse(text: str, source: str, roles: tuple[str, ...], blob: str = ABSENT, ba
     version = data.get("version", 1)
     if isinstance(version, bool) or version != 1:
         raise EnvListError(f"{source}: version must be 1")
-    logins = model_logins()
+    logins = runtime_logins
     runtimes: dict[str, dict[str, RolePolicy]] = {}
     tables = data.get("runtimes", {})
     if not isinstance(tables, dict):
@@ -244,11 +327,11 @@ def parse(text: str, source: str, roles: tuple[str, ...], blob: str = ABSENT, ba
         for role, value in entries.items():
             if role != DEFAULTS_KEY and role not in roles:
                 raise EnvListError(f"{source}: [runtimes.{runtime}.{role}]: unknown role (known: {', '.join(roles)})")
-            runtimes.setdefault(runtime, {})[role] = _policy(value, f"runtimes.{runtime}.{role}", logins)
+            runtimes.setdefault(runtime, {})[role] = _policy(value, f"runtimes.{runtime}.{role}", logins(runtime))
     verify = data.get("verify", {})
     if not isinstance(verify, dict) or sorted(set(verify) - {"env"}):
         raise EnvListError(f"{source}: [verify] may only hold env")
-    return EnvList(blob, source, runtimes, _env_table(verify.get("env", {}), "verify", frozenset()), base)
+    return EnvList(blob, source, runtimes, _env_table(verify.get("env", {}), "verify", frozenset(), verify=True), base)
 
 
 def load(project_root: Path, base_branch: str, base: str | None = None) -> EnvList:
