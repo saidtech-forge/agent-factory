@@ -193,9 +193,10 @@ and to follow any project rules; model `haiku`.
   refuses the args and that env again for a config built another way.
 - Claude Code before 2.1.211 loaded nested `.claude/rules/*.md` even when the setting sources excluded the project
   (its changelog: "Fixed nested `.claude/rules/*.md` files loading even when setting sources exclude project
-  settings"). `forge doctor` warns about an older installed version and `status --json` then leaves E-2 out. Its
-  2.1.314 entry also fixes "a settings file excluded with `--setting-sources` still supplying some settings, such as
-  auto mode rules and saved permission consents"; the probe above ran on 2.1.302 and saw no planted setting apply.
+  settings"), and before 2.1.314 "a settings file excluded with `--setting-sources` still suppl[ied] some settings,
+  such as auto mode rules and saved permission consents". E-2 therefore needs 2.1.314 or later: `forge doctor` warns
+  about an older installed version and `status --json` then leaves E-2 out. The probe above ran on 2.1.302 and saw no
+  planted setting apply, but it did not probe saved permission consents.
 - Read-only roles run in a throwaway detached checkout of the ticket's HEAD under `.forge/state/r/<id>-<hex>`, created
   only after the attempt passes preflight and budget admission and removed after the step: ignored or untracked files
   a cycle left in the ticket worktree (`.claude/settings.local.json`, `CLAUDE.local.md`) are not there. The ticket
@@ -214,7 +215,7 @@ and to follow any project rules; model `haiku`.
   maps `/dev/null` to its null device; with a `subst` drive as the working directory it still did not resolve to
   `X:\dev\null` (a control with `X:/dev/null` did run a hook planted there).
 - `forge status --json` lists `"E-2"` in `features` only when every runtime a role, the signer alternate or a group
-  member can start is a Claude runtime, not known to be older than 2.1.211; otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor`
+  member can start is a Claude runtime, not known to be older than 2.1.314; otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor`
   warns. Codex, OpenCode, Hermes and command-template runtimes are not controlled by E-2.
 - Not controlled, by design: user-level plugins (a memory plugin, for one) still add context, because user settings
   load; and an implementer with a shell can still write user-level files (`~/.gitconfig`, `~/.claude/settings.json`),

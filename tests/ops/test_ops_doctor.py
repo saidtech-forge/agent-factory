@@ -78,7 +78,7 @@ def test_doctor_warns_about_a_claude_version_older_than_e2_needs(ready: Path) ->
     cfg = make_cfg(ready)
     cfg = make_cfg(ready, runtimes={**cfg.runtimes, "fakeagent": {"kind": "claude", "binary": "fakeagent"}})
     check = by_name(collect(ready, cfg))["controlled sources"]
-    assert check.status == "WARN" and "fakeagent 1.2.3, older than 2.1.211" in check.detail
+    assert check.status == "WARN" and "fakeagent 1.2.3, older than 2.1.314" in check.detail
 
 
 def test_doctor_reports_runtime_version(ready: Path) -> None:

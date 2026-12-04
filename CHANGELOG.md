@@ -93,7 +93,8 @@ list the merged pull requests of each release.
   ticket worktree stays watched by the read-only guard. A checkout that could not be removed is a `worktree.leftover`
   event, is swept at the start of the next `forge run` and is listed by `forge doctor`.
 - `forge status --json` lists `"E-2"` in `features` only when every configured runtime is controlled (a Claude older
-  than 2.1.211 is not); otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor` warns.
+  than 2.1.314 is not: before it, a settings file excluded by `--setting-sources` still supplied some settings);
+  otherwise `e2_uncontrolled_runtimes` names the others and `forge doctor` warns.
 
 ### Preflight and fast-fail before paid attempts (context economy P1.1)
 

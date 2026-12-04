@@ -64,8 +64,9 @@ PATH_ARGS = (
     "--system-prompt-file",
     "--append-system-prompt-file",
 )
-# Before 2.1.211 path-scoped and nested `.claude/rules` loaded even with the project source excluded.
-E2_MIN_VERSION = (2, 1, 211)
+# Before 2.1.211 path-scoped and nested `.claude/rules` loaded even with the project source excluded; before 2.1.314
+# a settings file excluded by `--setting-sources` still supplied some settings (auto mode rules, saved consents).
+E2_MIN_VERSION = (2, 1, 314)
 JSON_ARGS = ("--mcp-config", "--agents")  # these also take inline JSON instead of a path
 # The env forms of the refused flags, and env that adds instruction files.
 FORBIDDEN_ENV = ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
