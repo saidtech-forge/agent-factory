@@ -174,7 +174,7 @@ and to follow any project rules; model `haiku`.
   User settings still load; they are not influenced by a ticket branch.
 - Auto memory is per repository and shared by every worktree of it, and `--setting-sources user` does not turn it
   off (row above), so an implementer could write a "rule" there that every later reviewer and signer loads. Every
-  Claude run gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, applied after the inherited and configured env.
+  Claude run gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, applied after every listed variable (E-1).
 - `--safe-mode` is not used: it also turns off user-level hooks. With the owner's user-level `PreToolUse` guard
   (asks before a push to main), the same prompt to run `git push origin main` was refused under forge's flags
   (`permission_denials: ["git push origin main"]`) and went through under `--safe-mode`.
@@ -186,10 +186,11 @@ and to follow any project rules; model `haiku`.
   `read_only_args`, `write_args` or `extra_args` of a Claude runtime are refused at config load, as is a relative path
   after `--mcp-config`, `--plugin-dir`, `--add-dir`, `--agents`, `--system-prompt-file` or
   `--append-system-prompt-file` (it would resolve inside the checkout the agent runs in; inline JSON is accepted
-  only for `--mcp-config` and `--agents`), and a bare `--`. Its `env` may not hold `CLAUDE_CODE_SAFE_MODE`,
-  `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, a relative `CLAUDE_CONFIG_DIR`, or
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` set to anything but `1`. The adapter refuses all of these again for a config
-  built another way.
+  only for `--mcp-config` and `--agents`), and a bare `--`. E-1 also refuses `--mcp-config` and `--settings`
+  outright. Config has no `env` table any more (E-1): `.forge/env.toml` refuses `CLAUDE_CODE_SAFE_MODE`,
+  `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and a
+  relative `CLAUDE_CONFIG_DIR` inherited from forge's environment refuses the attempt at preflight. The adapter
+  refuses the args and that env again for a config built another way.
 - Claude Code before 2.1.211 loaded nested `.claude/rules/*.md` even when the setting sources excluded the project
   (its changelog: "Fixed nested `.claude/rules/*.md` files loading even when setting sources exclude project
   settings"). `forge doctor` warns about an older installed version and `status --json` then leaves E-2 out. Its
