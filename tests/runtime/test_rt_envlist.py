@@ -208,18 +208,21 @@ REVIEWED = (  # named in review: refused in every table
     " TEST_PROD_DB_PASSWORD DEV_AWS_SECRET_ACCESS_KEY LOCAL_STRIPE_LIVE_KEY DEV_GITHUB_TOKEN"
     " PROD_DATABASE_URL NPM_TOKEN GITHUB_TOKEN ANDROID_KEYSTORE_PASSWORD APP_STORE_CONNECT_KEY CI_JOB_TOKEN GL_TOKEN"
     " KEYCHAIN_PATH DB_PASS SIGNING_IDENTITY MY_PRIVATE_URL"
+    " ORG_GRADLE_PROJECT_signingKey MYSQL_PWD OP_SESSION_myacct CONNECTION_STRING DB_CONN AZURE_STORAGE_SAS"
 ).split()
 CONTROL = (  # change how the agent CLI, git or a shell starts: refused in every table
     "CLAUDE_CODE_SIMPLE CLAUDE_CODE_SAFE_MODE CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"
     " CLAUDE_CODE_DISABLE_AUTO_MEMORY LD_PRELOAD DYLD_INSERT_LIBRARIES BASH_ENV ENV PYTHONSTARTUP GIT_DIR"
-    " GIT_CONFIG_PARAMETERS GIT_SSH_COMMAND GIT_CONFIG_GLOBAL"
+    " GIT_CONFIG_PARAMETERS GIT_SSH_COMMAND GIT_CONFIG_GLOBAL PS4 PROMPT_COMMAND"
 ).split()
 HARMLESS = (  # look like secrets by a part of the name, but are not
     "KEYBOARD PASSAGE MONKEY AUTHOR AUTHORITY TOKENIZERS_PARALLELISM SSH_AUTH_SOCK COMPASS_HOME"
     " BYPASS_CACHE KEYCLOAK_URL DOCKER_HOST GH_PAGER NPM_CONFIG_CACHE NPM_CONFIG_REGISTRY PRODUCT_NAME"
     " REPRODUCIBLE_BUILD SIGN_IN_URL STORE_PATH PNPM_STORE_DIR PNPM_HOME EXPO_NO_TELEMETRY GITHUB_ACTIONS"
     " PASSTHROUGH GIT_ASKPASS SSH_ASKPASS PIP_INDEX_URL UV_INDEX_URL HTTPS_PROXY NODE_EXTRA_CA_CERTS"
-    " GIT_AUTHOR_NAME TEST_DATABASE_PASSWORD LOCAL_API_KEY DEV_TOKEN"
+    " GIT_AUTHOR_NAME TEST_DATABASE_PASSWORD LOCAL_API_KEY DEV_TOKEN DOCKER_BUILDKIT EXPO_PUBLIC_API_URL"
+    " NEXT_PUBLIC_SUPABASE_URL NPM_CONFIG_PREFIX NPM_CONFIG_USERCONFIG NUGET_PACKAGES GITHUB_WORKSPACE AUTH_TRUST_HOST"
+    " OTP_VERSION PRIMARY_KEY_ID"
 ).split()
 TABLES = ["runtimes.claude.implementer", "runtimes.fake.defaults", "verify"]
 
@@ -241,7 +244,9 @@ def test_harmless_names_are_allowed_in_every_table(name, table):
     envlist.parse(listing(table, name), "env.toml", BUILTIN_ROLES)
 
 
-@pytest.mark.parametrize("name", ["NODE_OPTIONS", "PYTHONPATH"])
+@pytest.mark.parametrize(
+    "name", ["NODE_OPTIONS", "PYTHONPATH", "JAVA_TOOL_OPTIONS", "PERL5OPT", "RUBYOPT", "PYTHONHOME", "LD_LIBRARY_PATH"]
+)
 def test_toolchain_settings_are_for_verify_only(name):
     assert envlist.parse(listing("verify", name), "env.toml", BUILTIN_ROLES).verify == {name: "why"}
     with pytest.raises(envlist.EnvListError, match="verify commands only"):
@@ -252,9 +257,12 @@ def test_a_model_login_is_allowed_only_for_its_own_runtime():
     listed = envlist.parse(listing("runtimes.claude.defaults", "ANTHROPIC_API_KEY"), "env.toml", BUILTIN_ROLES)
     assert listed.role("claude", "signer").env == {"ANTHROPIC_API_KEY": "why"}
     assert envlist.parse(listing("runtimes.codex.signer", "OPENAI_API_KEY"), "env.toml", BUILTIN_ROLES)
+    gateway = envlist.parse(listing("runtimes.claude.signer", "ANTHROPIC_BASE_URL"), "env.toml", BUILTIN_ROLES)
+    assert gateway.role("claude", "signer").env == {"ANTHROPIC_BASE_URL": "why"}
     for table in ("runtimes.codex.defaults", "runtimes.fake.defaults", "verify"):
-        with pytest.raises(envlist.EnvListError, match="ANTHROPIC_API_KEY"):
-            envlist.parse(listing(table, "ANTHROPIC_API_KEY"), "env.toml", BUILTIN_ROLES)
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+            with pytest.raises(envlist.EnvListError, match=name):
+                envlist.parse(listing(table, name), "env.toml", BUILTIN_ROLES)
 
 
 def test_a_role_tool_list_narrows_the_defaults_list():

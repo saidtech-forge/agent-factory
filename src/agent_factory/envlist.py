@@ -24,8 +24,10 @@ credential. The check is default-deny by name (`forbidden_reason`): a name that 
 setting, credential file or datastore address makes the list invalid unless it is the runtime's own login variable
 (in that runtime's tables only) or starts with `TEST_`, `LOCAL_` or `DEV_` (which never excuses PROD, LIVE, SECRET,
 PRIVATE or a cloud, store or signing prefix). Names that change how the agent CLI, git or a shell starts are refused
-too; `NODE_OPTIONS` and `PYTHONPATH` only in `[verify]`. It reads names only, so a production secret under an innocent
-name is not caught; the list's reviewers are.
+too; interpreter and loader options (`NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, ...) only in `[verify]`, and a
+runtime's model endpoint (`ANTHROPIC_BASE_URL`) only in that runtime's tables. Names of variables that frameworks ship
+to every user (`NEXT_PUBLIC_*`, `EXPO_PUBLIC_*`) are allowed. It reads names only, so a production secret under an
+innocent name is not caught; the list's reviewers are.
 """
 
 from __future__ import annotations
@@ -65,6 +67,10 @@ SYSTEM_ENV: dict[str, str] = {
     "PROGRAMW6432": "Windows: program directory",
     "COMMONPROGRAMFILES": "Windows: shared program files",
     "COMMONPROGRAMFILES(X86)": "Windows: shared program files",
+    "COMMONPROGRAMW6432": "Windows: shared program files",
+    "ALLUSERSPROFILE": "Windows: machine-wide profile directory",
+    "PUBLIC": "Windows: public profile directory",
+    "PSMODULEPATH": "Windows: PowerShell module lookup",
     "COMPUTERNAME": "Windows: host name",
     "USERNAME": "Windows: account name",
     "USERDOMAIN": "Windows: account domain",
@@ -104,12 +110,17 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ALLOWED_NAMES = frozenset(
     {"TOKENIZERS_PARALLELISM", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS", "DOCKER_HOST"}
     | {"NPM_CONFIG_REGISTRY", "NPM_CONFIG_CACHE", "PNPM_STORE_DIR", "GH_PAGER", "GITHUB_ACTIONS", "EXPO_NO_TELEMETRY"}
-    | {"BYPASS_CACHE", "AUTHOR", "PRODUCT_NAME", "REPRODUCIBLE_BUILD"}
+    | {"BYPASS_CACHE", "AUTHOR", "PRODUCT_NAME", "REPRODUCIBLE_BUILD", "DOCKER_BUILDKIT", "NPM_CONFIG_PREFIX"}
+    | {"NPM_CONFIG_USERCONFIG", "NUGET_PACKAGES", "GITHUB_WORKSPACE", "AUTH_TRUST_HOST", "OTP_VERSION"}
+    | {"PRIMARY_KEY_ID", "PWD", "OLDPWD"}
 )
+# Values the build ships to every browser or app user (public by design).
+_PUBLIC_PREFIXES = ("EXPO_PUBLIC_", "NEXT_PUBLIC_")
 _SECRET_WORDS = frozenset(
     {"TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWORDS", "PASSWD", "PASS", "PASSPHRASE", "KEY", "KEYS"}
     | {"APIKEY", "CREDENTIAL", "CREDENTIALS", "CREDS", "AUTH", "PAT", "PRIVATE", "SK", "JWT", "COOKIE", "OTP", "DSN"}
-    | {"SIGNING", "CODESIGN", "KEYSTORE", "KEYCHAIN", "P12", "PFX", "PROVISIONING", "PROD", "PRODUCTION"}
+    | {"SIGNING", "CODESIGN", "KEYSTORE", "KEYCHAIN", "P12", "PFX", "PROVISIONING", "PROD", "PRODUCTION", "PWD"}
+    | {"SAS", "SALT", "CERTIFICATE"}
 )
 # Inside a longer word (KEYSTOREPASS, GITHUBTOKEN), where they cannot mean anything harmless.
 _SECRET_INFIXES = ("PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "CREDENTIAL", "APIKEY", "ACCESSKEY", "PRIVATEKEY")
@@ -146,10 +157,14 @@ _SECRET_PREFIXES = (
     "GITLAB_",
     "GPG_",
     "COSIGN_",
+    "OP_SESSION_",
+    "STRIPE_",
+    "SUPABASE_SERVICE",
 )
 # A URL, URI or DSN of a datastore or webhook carries its password or its signing secret.
 _ENDPOINT_SUFFIXES = ("_URL", "_URI", "_URLS")
-_ALWAYS_SECRET_SUFFIXES = ("_DSN", "_CONNECTION_STRING", "_CONNECTIONSTRING", "_CONN_STRING")
+_ALWAYS_SECRET_SUFFIXES = ("_DSN", "_CONNECTION_STRING", "_CONNECTIONSTRING", "_CONN_STRING", "_CONN")
+_ALWAYS_SECRET_NAMES = frozenset({"DSN", "CONNECTION_STRING", "CONNECTIONSTRING", "CONN_STRING", "DATABASE_URL"})
 _DATASTORE_INFIXES = (
     "DATABASE", "SQL", "POSTGRES", "MARIA", "MONGO", "REDIS", "VALKEY", "MEMCACHE", "ELASTIC", "OPENSEARCH", "AMQP",
     "RABBIT", "KAFKA", "NATS", "CASSANDRA", "NEO4J", "COUCH", "SUPABASE", "FIREBASE", "DYNAMO", "STORAGE", "BUCKET",
@@ -164,10 +179,14 @@ _STRONG_WORDS = frozenset({"PROD", "PRODUCTION", "LIVE", "PRIVATE", "SECRET", "S
 _CONTROL_NAMES = frozenset(
     {"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"}
     | {"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "ENV", "PYTHONSTARTUP"}
+    | {"PS4", "PROMPT_COMMAND"}
 )
 _CONTROL_PREFIXES = ("DYLD_", "GIT_")
 _GIT_IDENTITY = frozenset({"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"})
-_VERIFY_ONLY = frozenset({"NODE_OPTIONS", "PYTHONPATH"})
+_VERIFY_ONLY = frozenset({"NODE_OPTIONS", "PYTHONPATH", "JAVA_TOOL_OPTIONS", "PERL5OPT", "RUBYOPT", "PYTHONHOME"})
+_VERIFY_ONLY |= {"LD_LIBRARY_PATH"}
+# Where a runtime's model traffic goes: every prompt and the code it reads. Only in that runtime's own tables.
+_RUNTIME_ENDPOINTS: dict[str, frozenset[str]] = {"claude": frozenset({"ANTHROPIC_BASE_URL"})}
 
 
 class EnvListError(ValueError):
@@ -212,7 +231,8 @@ def runtime_logins(runtime: str) -> frozenset[str]:
     from agent_factory.runtimes import BUILTINS
 
     adapter = BUILTINS.get(runtime)
-    return frozenset(name.upper() for name in getattr(adapter, "env_names", {}))
+    own = frozenset(name.upper() for name in getattr(adapter, "env_names", {}))
+    return own | _RUNTIME_ENDPOINTS.get(runtime, frozenset()) if adapter is not None else own
 
 
 def _words(name: str) -> list[str]:
@@ -233,7 +253,7 @@ def _secret_word(words: list[str]) -> str | None:
 
 
 def _endpoint(upper: str) -> str | None:
-    if upper.endswith(_ALWAYS_SECRET_SUFFIXES):
+    if upper in _ALWAYS_SECRET_NAMES or upper.endswith(_ALWAYS_SECRET_SUFFIXES):
         return "a DSN or connection string"
     suffix = next((s for s in _ENDPOINT_SUFFIXES if upper.endswith(s)), None)
     if suffix is None:
@@ -249,7 +269,7 @@ def _endpoint(upper: str) -> str | None:
 def forbidden_reason(name: str, logins: frozenset[str] = frozenset(), *, verify: bool = False) -> str | None:
     """Why `name` may not be listed, or None. `logins` are the runtime's own sign-in variables (none for verify)."""
     upper = name.upper()
-    if upper in _ALLOWED_NAMES:
+    if upper in _ALLOWED_NAMES or upper.startswith(_PUBLIC_PREFIXES):
         return None
     if upper in _CONTROL_NAMES or (upper.startswith(_CONTROL_PREFIXES) and upper not in _GIT_IDENTITY):
         return "it changes how the agent CLI, git or a shell starts"
@@ -257,6 +277,8 @@ def forbidden_reason(name: str, logins: frozenset[str] = frozenset(), *, verify:
         return None if verify else "a toolchain setting for verify commands only ([verify]), never for an agent"
     if upper in logins:
         return None
+    if any(upper in names for names in _RUNTIME_ENDPOINTS.values()):
+        return "where a runtime's model traffic goes: only in that runtime's own tables"
     if upper.startswith(_ALLOWED_PREFIXES):
         rest = upper.split("_", 1)[1]
         words = _words(rest)
@@ -268,7 +290,7 @@ def forbidden_reason(name: str, logins: frozenset[str] = frozenset(), *, verify:
         return "a credential file or session"
     if upper.startswith(_SECRET_PREFIXES):
         return "a signing, store, cloud, registry or platform credential"
-    word = _secret_word(_words(upper))
+    word = _secret_word(_words(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()))  # signingKey too
     if word:
         return f"looks like a secret or production setting ({word})"
     return _endpoint(upper)
