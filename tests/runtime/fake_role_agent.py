@@ -10,6 +10,8 @@ A step is either an artifact string or an object with keys:
   write   path to write WITHOUT committing (read-only violation / dirty tree)
   edit    {"path": ..., "content": ...}: write the file WITHOUT committing (runtimes whose changes the tool commits)
   sleep   seconds to sleep before answering
+  actions list of [op, arg], run first and in order: ["touch", path], ["wait", path] (until it exists, at most
+          60s) or ["shell", command] (run in cwd, like an agent with a shell)
 Every call writes {role, start, end, cwd} to <scenario dir>/calls/<role>-<n>-<pid>.json.
 
 A council seat (role `council`) looks up `council:<seat>` first (`council:r2:<seat>` in round 2), then `council`;
@@ -69,6 +71,15 @@ if isinstance(step, str):
 start = time.time()
 if step.get("sleep"):
     time.sleep(float(step["sleep"]))
+for op, arg in step.get("actions", []):
+    if op == "touch":
+        Path(arg).touch()
+    elif op == "wait":
+        deadline = time.time() + 60
+        while not Path(arg).exists() and time.time() < deadline:
+            time.sleep(0.02)
+    else:
+        subprocess.run(arg, shell=True, cwd=cwd, check=True)
 if step.get("edit"):
     (cwd / step["edit"]["path"]).parent.mkdir(parents=True, exist_ok=True)
     (cwd / step["edit"]["path"]).write_text(step["edit"]["content"] + chr(10), encoding="utf-8")
