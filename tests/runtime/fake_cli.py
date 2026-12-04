@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Mahmoud Said Hassan. All rights reserved.
 """Fake agent CLI for adapter tests. Behaviour comes from environment variables:
 
-FAKE_AGENT_DIR     directory where each invocation is recorded as calls.jsonl (argv, cwd, stdin)
+FAKE_AGENT_DIR     directory where each invocation is recorded as calls.jsonl (argv, cwd, stdin, the files under cwd
+                   outside .git, and the GIT_CONFIG_* environment)
 FAKE_AGENT_FLAVOR  claude | codex | hermes | opencode | plain  (output format to imitate)
 FAKE_AGENT_REPLY   final message to return (default "VERDICT: PASS\n\nok")
 FAKE_AGENT_MODE    reply | sleep | write | bad-then-good | fail
@@ -28,12 +29,18 @@ def option(name):
 
 
 if "--version" in argv:
-    print(f"fake-{flavor} 9.9.9")
+    print(os.environ.get("FAKE_AGENT_VERSION") or f"fake-{flavor} 9.9.9")
     sys.exit(0)
 
 stdin_text = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read().decode("utf-8")
 with (record_dir / "calls.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin_text}) + "\n")
+    here = Path.cwd()
+    files = sorted(p.relative_to(here).as_posix() for p in here.rglob("*") if p.is_file() and ".git" not in p.parts)
+    git_config = {k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG_")}
+    claude_env = {k: v for k, v in os.environ.items() if k.startswith("CLAUDE_")}
+    record = {"argv": argv, "cwd": os.getcwd(), "stdin": stdin_text, "files": files, "git_config": git_config}
+    record["claude_env"] = claude_env
+    fh.write(json.dumps(record) + "\n")
 calls = sum(1 for _ in (record_dir / "calls.jsonl").open(encoding="utf-8"))
 
 if mode == "sleep":

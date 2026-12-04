@@ -19,6 +19,7 @@ from typing import Any
 
 from agent_factory.config import DEFAULT_WEIGHT_TIMEOUTS, PROMPT_LAYOUTS
 from agent_factory.ext import vocab
+from agent_factory.gitops import HOOKS_OFF
 
 LIFECYCLE_ROLES = (
     "triager",
@@ -328,6 +329,50 @@ def runtime_identity(cfg: Any, runtime: str) -> str:
     return str(runtime_cfg.get("kind") or runtime)
 
 
+# E-2 holds only for adapters that keep worktree settings, hooks, tool servers and instruction files out of the
+# agent: today only the Claude adapter (Codex, Hermes and OpenCode load their own project config and AGENTS.md).
+E2_CONTROLLED_KINDS = ("claude",)
+
+
+def configured_runtimes(cfg: Any) -> set[str]:
+    """Every runtime a role, the signer alternate or a group member can start."""
+    from agent_factory.config import BUILTIN_ROLES
+
+    names = {role_settings(cfg, role).runtime for role in BUILTIN_ROLES}
+    names |= {str(signer_alternate(cfg)["runtime"])} if signer_alternate(cfg).get("runtime") else set()
+    return names | {m.runtime for group in (getattr(cfg, "groups", None) or {}).values() for m in group.members}
+
+
+def uncontrolled_runtimes(cfg: Any, *, check_versions: bool = False) -> list[str]:
+    """Runtimes a role, the signer alternate or a group member runs on that E-2 does not control. Empty means
+    every agent forge can start takes its settings and instructions only from forge (`status --json` features).
+    With `check_versions`, a Claude runtime whose installed version is known to be too old counts as uncontrolled."""
+    return sorted(
+        name
+        for name in configured_runtimes(cfg)
+        if not _e2_controlled(cfg, name) or (check_versions and e2_version_too_old(cfg, name))
+    )
+
+
+def e2_version_too_old(cfg: Any, runtime: str) -> str | None:
+    """The installed version of a Claude runtime when it is known and older than E-2 needs, else None."""
+    from agent_factory.runtimes import get_runtime
+    from agent_factory.runtimes.claude import E2_MIN_VERSION, parse_version
+
+    if not _e2_controlled(cfg, runtime):
+        return None
+    ok, version = get_runtime(cfg, runtime).available()
+    found = parse_version(version) if ok else None
+    return version if found is not None and found < E2_MIN_VERSION else None
+
+
+def _e2_controlled(cfg: Any, runtime: str) -> bool:
+    runtime_cfg = (getattr(cfg, "runtimes", None) or {}).get(runtime) or {}
+    if any(k in runtime_cfg for k in ("argv", "argv_read_only", "argv_write")):
+        return False  # a command template runs whatever CLI it names, with that CLI's own config loading
+    return str(runtime_cfg.get("kind") or runtime) in E2_CONTROLLED_KINDS
+
+
 def _same_agent(cfg: Any, one: RoleSettings, other: RoleSettings) -> bool:
     def identity(s: RoleSettings) -> tuple[str, str | None]:
         return runtime_identity(cfg, s.runtime), effective_model(cfg, s)
@@ -467,7 +512,7 @@ def cycle_nonce(state_dir: Path, ticket_id: str, cycle: int) -> str:
 
 def _git(cwd: Path, *args: str) -> str:
     try:
-        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
+        proc = subprocess.run(["git", *HOOKS_OFF, "-C", str(cwd), *args], capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
@@ -479,8 +524,9 @@ def change_summary(cfg: Any, ticket: Any) -> str:
         return ""
     base = f"origin/{cfg.base_branch}"
     log = _git(worktree, "log", "--oneline", "--no-decorate", f"{base}..HEAD")
-    stat = _git(worktree, "diff", "--stat", f"{base}...HEAD")
-    diff = _git(worktree, "diff", f"{base}...HEAD")
+    # E-2: no external diff or textconv program from the repository config runs while forge builds the summary
+    stat = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--stat", f"{base}...HEAD")
+    diff = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", f"{base}...HEAD")
     if len(diff) > DIFF_LIMIT:
         diff = diff[:DIFF_LIMIT] + f"\n[diff truncated at {DIFF_LIMIT} characters; read the files directly]\n"
     return f"Commits on the branch:\n{log or '(none)'}\n\nDiffstat:\n{stat or '(none)'}\n\nDiff:\n{diff or '(empty)'}"
