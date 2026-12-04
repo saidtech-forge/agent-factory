@@ -35,6 +35,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from agent_factory import envlist
+from agent_factory.gitops import HOOKS_OFF, git_env
 from agent_factory.opsutil import resolve_shell
 from agent_factory.runtimes import WRITE
 
@@ -111,12 +112,12 @@ def check(
 def _git_dir(cwd: Path) -> Path | None:
     try:
         proc = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--absolute-git-dir"],
+            ["git", *HOOKS_OFF, "-C", str(cwd), "rev-parse", "--absolute-git-dir"],
             capture_output=True,
             text=True,
             timeout=PROBE_TIMEOUT_S,
             check=False,
-            env={**envlist.verify_env(None), "GIT_OPTIONAL_LOCKS": "0"},  # E-1: no forge env for git
+            env={**git_env(["rev-parse"]), "GIT_OPTIONAL_LOCKS": "0"},  # E-1: no forge env for git
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -362,6 +363,9 @@ def _tools(cfg: Any) -> Refusal | None:
 def _runtime(cfg: Any, runtime: Any, name: str, policy: envlist.RolePolicy | None = None) -> Refusal | None:
     overrides = (getattr(cfg, "runtimes", None) or {}).get(name) or {}
     env = envlist.agent_env(getattr(runtime, "env_names", {}), policy)
+    problem = getattr(runtime, "env_problem", lambda _env: None)(env)
+    if problem:  # e.g. a relative CLAUDE_CONFIG_DIR inherited from forge's own environment
+        return Refusal("runtime", f"runtime {name}: {problem}")
     key = ("runtime", name, json.dumps(overrides, sort_keys=True, default=str), *sorted(env))
     if _cached(key):
         return None

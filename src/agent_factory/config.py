@@ -275,6 +275,13 @@ def _check_runtime_overrides(reader: _Reader, name: str, overrides: dict) -> Non
         raise reader.fail(f"{where}.kind must be one of {', '.join(RUNTIME_KINDS)}")
     if kind == "command" and not any(k in overrides for k in ("argv", "argv_read_only", "argv_write")):
         raise reader.fail(f'{where}: kind = "command" needs argv (or argv_read_only and argv_write)')
+    if (kind or name) == "claude":
+        from agent_factory.runtimes.claude import unsafe_arg
+
+        for key in ("read_only_args", "write_args", "extra_args"):
+            problem = unsafe_arg(overrides.get(key, []))
+            if problem:
+                raise reader.fail(f"{where}.{key}: {problem}")
 
 
 def parse_config(project_root: Path, text: str, path: Path | None = None) -> Config:

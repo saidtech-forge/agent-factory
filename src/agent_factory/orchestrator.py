@@ -25,11 +25,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from agent_factory import agent, connectors, gitguard, roles
+from agent_factory import agent, connectors, gitguard, gitops, roles
 from agent_factory.ext import budget, council_run, engine, groups, jev, signoff
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Ballot, CouncilOutcome
-from agent_factory.gitops import git_env
+from agent_factory.gitops import HOOKS_OFF, git_env
 from agent_factory.runtimes.base import stop_orphan
 
 EXIT_DONE, EXIT_ERROR, EXIT_ENV, EXIT_WAITING = 0, 1, 2, 3
@@ -90,7 +90,7 @@ def issue_number(ticket: Any) -> int | None:
 
 def _git(cwd: Path, *args: str) -> str:
     proc = subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, timeout=120, check=False, env=git_env(args)
+        ["git", *HOOKS_OFF, "-C", str(cwd), *args], capture_output=True, timeout=120, check=False, env=git_env(args)
     )
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
@@ -249,6 +249,13 @@ class Orchestrator:
                     f"[{attempt['ticket_id']}] attempt {attempt['id']} ({attempt['role']}) was interrupted by an "
                     "earlier run; its step is redone"
                 )
+        # E-2: review checkouts a dead runner left behind (its agents were stopped above)
+        state_dir = Path(self.cfg.project_root) / ".forge" / "state"
+        for path, leftover in gitops.sweep_review_checkouts(Path(self.cfg.project_root), state_dir).items():
+            self.main_store.event(None, "review-checkout.swept", {"path": path})
+            if leftover:
+                self.main_store.event(None, "worktree.leftover", gitops.leftover_event(Path(path), leftover))
+            self.say(f"forge run: removed review checkout {path} left by an earlier run")
 
     def next_wake(self) -> Any:
         """Earliest `next_check_at` of an active ticket (landing re-check or agent-group cooldown), or None."""

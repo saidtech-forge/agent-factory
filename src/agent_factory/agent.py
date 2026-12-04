@@ -11,13 +11,15 @@ no attempt; a runtime refusal counts as that member's infra failure, any other o
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+import secrets
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from agent_factory import envlist, gitguard, preflight, roles
+from agent_factory import envlist, gitguard, gitops, preflight, roles
 from agent_factory.ext import budget, engine, groups, jev
 from agent_factory.ext import skills as skill_search
 from agent_factory.ext.protocols import Member, SkillRecord
@@ -140,17 +142,58 @@ def run_role(
     except jev.MissingGroup as missing:
         store.event(ticket.id, "group.unavailable", {"role": role, "group": str(missing), "reason": "not configured"})
         return "no-member", f"group {missing} named by the ticket's route no longer exists"
-    if group is None:
-        settings = settings or roles.role_settings(cfg, role)
-        if member is not None:
-            settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
-        timeout_s = roles.weight_timeout(cfg, role, weight or jev.task_weight(cfg, role, ticket), settings.timeout_s)
-        settings = replace(settings, timeout_s=timeout_s)
-        outcome, detail, _failure, _ = _attempt_slot(
-            cfg, store, ticket, role, cycle, settings, member, [0], False, seat=seat, **extra
-        )
-        return outcome, detail
-    return _run_group(cfg, store, ticket, role, cycle, group, implementer, weight, seat, extra)
+    with _review_checkout(cfg, store, ticket, role) as review:
+        extra["review"] = review
+        if group is None:
+            settings = settings or roles.role_settings(cfg, role)
+            if member is not None:
+                settings = roles.RoleSettings(role, member.runtime, member.model, member.profile, settings.timeout_s)
+            step_weight = weight or jev.task_weight(cfg, role, ticket)
+            timeout_s = roles.weight_timeout(cfg, role, step_weight, settings.timeout_s)
+            settings = replace(settings, timeout_s=timeout_s)
+            outcome, detail, _failure, _ = _attempt_slot(
+                cfg, store, ticket, role, cycle, settings, member, [0], False, seat=seat, **extra
+            )
+            return outcome, detail
+        return _run_group(cfg, store, ticket, role, cycle, group, implementer, weight, seat, extra)
+
+
+class ReviewCheckout:
+    """E-2: the throwaway detached checkout of the ticket's HEAD that a read-only step runs in, so files a cycle left
+    uncommitted or ignored in the ticket worktree (settings, hooks, instructions) never reach it. Created on the
+    first attempt that passed its budget and member checks, shared by the step's later attempts, removed after."""
+
+    def __init__(self, cfg: Any, store: Any, ticket: Any, worktree: Path) -> None:
+        self.cfg, self.store, self.ticket, self.worktree = cfg, store, ticket, worktree
+        self.path: Path | None = None
+
+    def get(self) -> Path:
+        if self.path is None:
+            state = getattr(self.store, "state_dir", None) or Path(self.cfg.project_root) / ".forge" / "state"
+            dest = gitops.review_checkout_dir(Path(state)) / f"{self.ticket.id}-{secrets.token_hex(3)}"
+            self.path = gitops.add_review_checkout(self.worktree, dest)
+        return self.path
+
+    def close(self) -> None:
+        if self.path is None:
+            return
+        leftover = gitops.drop_review_checkout(Path(self.cfg.project_root), self.path)
+        if leftover:
+            self.store.event(self.ticket.id, "worktree.leftover", gitops.leftover_event(self.path, leftover))
+
+
+@contextmanager
+def _review_checkout(cfg: Any, store: Any, ticket: Any, role: str) -> Iterator[ReviewCheckout | None]:
+    """None for the implementer and for tickets without a worktree (those run in the project checkout)."""
+    worktree = _cwd_for(cfg, ticket)
+    if role in roles.WRITE_ROLES or worktree == Path(cfg.project_root):
+        yield None
+        return
+    review = ReviewCheckout(cfg, store, ticket, worktree)
+    try:
+        yield review
+    finally:
+        review.close()
 
 
 def _record_skills(store: Any, ticket: Any, role: str, cycle: int, seat: str | None, selection: Any) -> None:
@@ -398,9 +441,11 @@ def _attempt_slot(
     max_attempts: int = MAX_ATTEMPTS,
     persona: str | None = None,
     weight: str | None = None,
+    review: ReviewCheckout | None = None,
 ) -> tuple[str, str, groups.Failure | None, int | None]:
     """Validity attempts of one step on one runtime. Returns (outcome, detail, infra failure or None, attempt id).
-    `weight` is the task weight a group member was chosen for; it is recorded on the attempt's events."""
+    `weight` is the task weight a group member was chosen for; it is recorded on the attempt's events.
+    `review` is the step's throwaway checkout (`_review_checkout`); the ticket worktree stays watched too."""
     context = dict(verdict_context or {})
     if role == "council" and seat:
         context["persona"] = roles.seat_persona(seat)
@@ -415,8 +460,7 @@ def _attempt_slot(
         recorded["weight"] = weight
     runtime = get_runtime(cfg, settings.runtime)
     capability = WRITE if role in roles.WRITE_ROLES else READ_ONLY
-    cwd = _cwd_for(cfg, ticket)
-    watched = list(dict.fromkeys([cwd, Path(cfg.project_root)])) if capability == READ_ONLY else []
+    ticket_cwd = _cwd_for(cfg, ticket)
     tool_commits = capability == WRITE and bool(getattr(runtime, "tool_commits", False))
     # skill delivery depends on the runtime of this slot (a group member may differ from the configured runtime)
     delivery = skill_search.plan_delivery(cfg, selection, settings.runtime, settings.profile)
@@ -453,10 +497,9 @@ def _attempt_slot(
     while used[0] < max_attempts:
         if guard.tampered:
             return GIT_HOLD, f"shared git state changed during this run: {', '.join(guard.tampered)}", None, attempt_id
-        refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, cwd, policy)
+        refusal = preflight.check(cfg, store, ticket.id, runtime, settings.runtime, capability, ticket_cwd, policy)
         if refusal is not None:
             return _refused(store, ticket, role, cycle, member, refusal, classify)
-        before = snapshots(watched)
         with budget.ADMISSION:  # preflight and start are one step: parallel attempts see each other's reservation
             block = budget.preflight(cfg, store, ticket) if enforce else None
             if block is None:
@@ -470,6 +513,10 @@ def _attempt_slot(
         who = f"attempt:{attempt_id}"
         guard.begin(who)
         try:
+            # the review checkout is made only now that budget, group wait and member checks have passed (E-2)
+            cwd = review.get() if review is not None else ticket_cwd
+            watched = list(dict.fromkeys([cwd, ticket_cwd, Path(cfg.project_root)])) if capability == READ_ONLY else []
+            before = snapshots(watched)
             result = runtime.run(
                 prompt,
                 cwd,

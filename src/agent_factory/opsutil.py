@@ -9,6 +9,8 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from agent_factory.gitops import HOOKS_OFF
+
 INTAKE_LABEL = "forge"
 INTAKE_LABEL_SPEC = ("1d76db", "Queue this issue for Agent Factory")
 STATUS_LABELS: dict[str, tuple[str, str]] = {
@@ -55,7 +57,7 @@ def run(
 
 
 def git(root: Path, *args: str, timeout: float | None = 120) -> subprocess.CompletedProcess[str]:
-    return run(["git", *args], cwd=root, timeout=timeout)
+    return run(["git", *HOOKS_OFF, *args], cwd=root, timeout=timeout)
 
 
 def gh(

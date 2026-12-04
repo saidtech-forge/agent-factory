@@ -63,7 +63,16 @@ def test_claude_read_only_argv_stdin_final_and_usage(env):
     result = setup("claude").run(PROMPT, work, READ_ONLY, "sonnet", None, 60, log)
     call = calls()[0]
     argv = call["argv"]
-    assert argv[:4] == ["-p", "--output-format", "json", "--no-session-persistence"]
+    # E-2's controlled-source flags come first, so no configured arg can turn them into prompt text or a value
+    assert argv[:7] == [
+        "-p",
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+    ]
     assert "--tools=Read,Grep,Glob" in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert "Bash" in argv[argv.index("--disallowedTools") + 1]

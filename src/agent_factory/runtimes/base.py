@@ -15,12 +15,13 @@ import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from agent_factory import envlist
+from agent_factory.gitops import hooks_off_env
 
 READ_ONLY = "read-only"
 WRITE = "write"
@@ -414,6 +415,14 @@ class Adapter:
     def default_capability_args(self, capability: str) -> list[str]:
         raise NotImplementedError
 
+    def forced_env(self) -> dict[str, str]:
+        """Env the adapter always sets, applied after the configured env so it cannot be overridden."""
+        return {}
+
+    def env_problem(self, env: Mapping[str, str]) -> str | None:
+        """Why the agent's environment (as built, inherited values included) is unsafe for this CLI, or None."""
+        return None
+
     def invocation(
         self,
         exe: str,
@@ -460,6 +469,13 @@ class Adapter:
         inv = self.invocation(exe, prompt, prompt_path, Path(cwd), capability, model, profile, work)
         inv.argv.extend(str(a) for a in self.overrides.get("extra_args", []))
         env = {**envlist.agent_env(self.env_names, policy), **inv.env}
+        # E-2: the agent's own git commands run no hook either. The env is built from empty (E-1), so no inherited
+        # GIT_CONFIG_* entry reaches the agent; forge's are merged last.
+        env.update(hooks_off_env(env))
+        env.update(self.forced_env())
+        problem = self.env_problem(env)
+        if problem:  # preflight refuses this first; a caller that skips preflight must not get past it either
+            raise RuntimeConfigError(f"runtime {self.name!r}: {problem}")
         outcome = run_process(inv.argv, Path(cwd), timeout_s, log_path, inv.stdin_path, env)
         exit_code, final_text, usage = self.parse(outcome, inv)
         record = self.normalise(usage) if usage else None

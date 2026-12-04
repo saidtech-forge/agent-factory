@@ -109,6 +109,20 @@ def cmd_version(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _features(root: Path) -> dict[str, Any]:
+    """`features` for callers that check enhancements at run time. E-2 is listed only when every runtime the config
+    can start is one E-2 controls, in a version known to be recent enough; `e2_uncontrolled_runtimes` names the
+    others (null: the config does not load)."""
+    from agent_factory.roles import uncontrolled_runtimes
+
+    try:
+        uncontrolled: list[str] | None = uncontrolled_runtimes(load_config(root), check_versions=True)
+    except ConfigError:
+        uncontrolled = None
+    features = [f for f in FEATURES if f != "E-2" or uncontrolled == []]
+    return {"features": features, "e2_uncontrolled_runtimes": uncontrolled}
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     with open_store(args.project_root) as store:
         tickets = store.list()
@@ -118,7 +132,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         counts[ticket.phase] = counts.get(ticket.phase, 0) + 1
     if args.json:
         listing = {"tickets": [t.to_dict() for t in tickets], "counts": counts, "run_lock": lock}
-        print(json.dumps({**listing, "features": list(FEATURES)}, indent=2))
+        print(json.dumps({**listing, **_features(args.project_root)}, indent=2))
         return EXIT_OK
     if not tickets:
         print("No tickets.")
